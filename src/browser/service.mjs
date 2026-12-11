@@ -11,13 +11,10 @@ const execFileP = promisify(execFile);
 const DEFAULTS = {
   allowedDomains: ["*"], // 2026-11-27 使用者：允許各網頁（仍只限 https；可改成網域清單收緊）
   denyDomains: [],
-  cli: "C:/Projects/browser-tools/node_modules/chrome-devtools-mcp/out/Default/gen/src/bin/chrome-devtools.js",
-  geminiPage: "C:/Dev/browser-pages/src/gemini_page.mjs",
-  chatgptPage: "C:/Dev/browser-pages/src/chatgpt_page.mjs",
-  // chrome-devtools daemon 的 pid 檔放在「啟動它的程序」的暫存資料夾（os.tmpdir()/chrome-devtools-mcp）。
-  // 平台重啟後暫存資料夾若和啟動 daemon 時不同，status 會誤報 daemon 未執行（2026-12-04 實例）。
-  // 所以平台呼叫 CLI 時固定用這個暫存資料夾；現行 daemon（12/1 啟動）在 E:/Temp/claude。
-  cliTempDir: "E:/Temp/claude",
+  cli: null, // 沒設定時用 scripts/browser-setup.mjs --install 裝在 data/browser 的版本
+  geminiPage: "gemini_page.mjs", // 生圖腳本不隨公開版提供（要用就在 data/browser-config.json 指定實際位置）
+  chatgptPage: "chatgpt_page.mjs",
+  cliTempDir: null,
   // Gemini 工作失敗／結果不明時，把登記的分頁留著（前景、可看到視窗內容）這麼多分鐘，並存下當下快照（2026-12-04 範例網站請求）
   keepOpenMinutes: 10,
   maxSteps: 30,
@@ -56,6 +53,8 @@ const cliEnv = (dir) => (dir ? { ...process.env, TMP: dir, TEMP: dir, TMPDIR: di
 export function createBrowserService({ dataDir, logsDir, runCli, runScript, runStatus, notify, isDraining = () => false, pageWaitMs = 2000 }) {
   // 只有用預設的真 CLI（沒注入假的 runCli）時才強制檢查連線模式；測試注入 runStatus 可驗證
   const guardActive = Boolean(runStatus) || !runCli;
+  const realScript = !runScript; // 用真的生圖腳本（公開版不附，要自己放）
+  const realCli = !runCli && !runStatus; // 用真的 chrome-devtools CLI（選用功能，要先安裝）
   const configFile = path.join(dataDir, "browser-config.json");
   const jobsFile = path.join(dataDir, "browser-jobs.json");
   const resultsDir = path.join(dataDir, "browser");
@@ -63,6 +62,11 @@ export function createBrowserService({ dataDir, logsDir, runCli, runScript, runS
   fs.mkdirSync(logsDir, { recursive: true });
   const readJson = (f, d) => { try { return JSON.parse(fs.readFileSync(f, "utf8").replace(/^﻿/, "")); } catch { return d; } };
   const cfg = () => ({ ...DEFAULTS, ...readJson(configFile, {}) });
+  // 沒設定 cli／暫存資料夾時，用 scripts/browser-setup.mjs --install 裝在 data/browser 裡的那份
+  const cliPath = () => cfg().cli || path.join(resultsDir, "node_modules", "chrome-devtools-mcp", "out", "Default", "gen", "src", "bin", "chrome-devtools.js");
+  const tempDir = () => { const d = cfg().cliTempDir ?? path.join(resultsDir, "tmp"); try { fs.mkdirSync(d, { recursive: true }); } catch {} return d; };
+  const installed = () => fs.existsSync(cliPath());
+  const NOT_INSTALLED = "網頁操作功能是選用的，這個平台還沒安裝。需要時請照 platform-browser 技能的「安裝」步驟（node scripts/browser-setup.mjs --install），裝好後再送工作。";
   if (!fs.existsSync(configFile)) fs.writeFileSync(configFile, JSON.stringify({ allowedDomains: DEFAULTS.allowedDomains, denyDomains: [] }, null, 2));
   const audit = (job, event, extra = {}) => {
     try { fs.appendFileSync(path.join(logsDir, "browser.log"), JSON.stringify({ at: new Date().toISOString(), jobId: job?.id, owner: job?.owner, event, ...extra }) + "\n"); } catch {}
@@ -72,7 +76,7 @@ export function createBrowserService({ dataDir, logsDir, runCli, runScript, runS
   // （使用者看不到、沒登入）。所以工作開始前先用 status（不會起 daemon）確認 daemon 在跑且是 --auto-connect（連到使用者的 Chrome）；
   // 否則立刻失敗，標成「需要使用者處理」，絕不讓 CLI 靜默開出孤立瀏覽器。
   runStatus ??= async () => {
-    try { const { stdout } = await execFileP(process.execPath, [cfg().cli, "status"], { timeout: 15000, windowsHide: true, env: cliEnv(cfg().cliTempDir) }); return parseDaemonStatus(stdout); }
+    try { const { stdout } = await execFileP(process.execPath, [cliPath(), "status"], { timeout: 15000, windowsHide: true, env: cliEnv(tempDir()) }); return parseDaemonStatus(stdout); }
     catch (e) { return parseDaemonStatus(String(e.stdout || "")); }
   };
   async function requireConnection(job) {
@@ -87,13 +91,13 @@ export function createBrowserService({ dataDir, logsDir, runCli, runScript, runS
 
   // 預設執行器：chrome-devtools CLI（隨用隨起連線）與 gemini_page.mjs（子程序）；測試可注入假的
   runCli ??= async (args, timeout = 70000) => {
-    const { stdout } = await execFileP(process.execPath, [cfg().cli, ...args, "--output-format", "json"], { timeout, maxBuffer: 8 * 1024 * 1024, windowsHide: true, env: cliEnv(cfg().cliTempDir) });
+    const { stdout } = await execFileP(process.execPath, [cliPath(), ...args, "--output-format", "json"], { timeout, maxBuffer: 8 * 1024 * 1024, windowsHide: true, env: cliEnv(tempDir()) });
     let p; try { p = JSON.parse(stdout.trim()); } catch { throw new Error(`DevTools 回覆無法解析：${stdout.slice(0, 200)}`); }
     if (p.isError || p.error) throw new Error(`DevTools 操作失敗：${JSON.stringify(p).slice(0, 300)}`);
     return p;
   };
   runScript ??= (args, timeout, script) => new Promise((resolve) => {
-    execFile(process.execPath, [script || cfg().geminiPage, ...args], { timeout, windowsHide: true, maxBuffer: 4 * 1024 * 1024, env: cliEnv(cfg().cliTempDir) }, (err, stdout, stderr) => resolve({ code: err ? (err.killed ? "timeout" : err.code ?? 1) : 0, stdout, stderr }));
+    execFile(process.execPath, [script || cfg().geminiPage, ...args], { timeout, windowsHide: true, maxBuffer: 4 * 1024 * 1024, env: cliEnv(tempDir()) }, (err, stdout, stderr) => resolve({ code: err ? (err.killed ? "timeout" : err.code ?? 1) : 0, stdout, stderr }));
   });
 
   let jobs = readJson(jobsFile, []);
@@ -137,8 +141,10 @@ export function createBrowserService({ dataDir, logsDir, runCli, runScript, runS
   }
 
   function submit(body) {
+    if (realCli && !installed()) return { code: 503, body: { error: NOT_INSTALLED, installed: false } };
     const v = validate(body || {});
     if (v.error) return { code: 400, body: { error: v.error } };
+    if (realScript && v.type && PRESETS.has(v.type) && !fs.existsSync(String(providerOf(v.type).script(cfg()) || ""))) return { code: 400, body: { error: "這個安裝沒有提供 Gemini／ChatGPT 生圖腳本，只能用一般的網頁步驟（steps）" } };
     // 冪等：同一個 owner 帶同一個 clientRequestId 重送，回傳原工作，不重複執行（客戶端因連線中斷重送時，避免重複生圖；2026-12-10）
     if (v.clientRequestId) { const dup = jobs.find((j) => j.owner === v.owner && j.clientRequestId === v.clientRequestId); if (dup) return { code: 200, body: { ...pub(dup), duplicate: true } }; }
     const job = { id: `bj-${Date.now().toString(36)}-${(++seq).toString(36)}`, seq, status: "queued", createdAt: new Date().toISOString(), pages: [], ...v };
@@ -323,7 +329,7 @@ export function createBrowserService({ dataDir, logsDir, runCli, runScript, runS
   async function handle(req, res, url, { send, readBody }) {
     const p = url.pathname;
     if (!p.startsWith("/api/v1/browser/")) return false;
-    if (req.method === "GET" && p === "/api/v1/browser/status") { const conn = await runStatus().catch(() => ({ running: false, args: [] })); send(res, 200, { connection: { ready: conn.running && isAutoConnect(conn.args), daemonRunning: conn.running, autoConnect: isAutoConnect(conn.args) }, running: jobs.find((j) => j.status === "running")?.id || null, queued: jobs.filter((j) => j.status === "queued").length, allowedDomains: cfg().allowedDomains, openPages: jobs.flatMap((j) => j.pages.filter((x) => !x.releasedAt).map((x) => ({ ...x, jobId: j.id, owner: j.owner }))) }); return true; }
+    if (req.method === "GET" && p === "/api/v1/browser/status") { const conn = await runStatus().catch(() => ({ running: false, args: [] })); send(res, 200, { installed: installed() || !realCli, ...(installed() || !realCli ? {} : { message: NOT_INSTALLED }), connection: { ready: conn.running && isAutoConnect(conn.args), daemonRunning: conn.running, autoConnect: isAutoConnect(conn.args) }, running: jobs.find((j) => j.status === "running")?.id || null, queued: jobs.filter((j) => j.status === "queued").length, allowedDomains: cfg().allowedDomains, openPages: jobs.flatMap((j) => j.pages.filter((x) => !x.releasedAt).map((x) => ({ ...x, jobId: j.id, owner: j.owner }))) }); return true; }
     if (req.method === "GET" && p === "/api/v1/browser/jobs") { const owner = url.searchParams.get("owner"), crid = url.searchParams.get("clientRequestId"); send(res, 200, { items: jobs.filter((j) => (!owner || j.owner === owner) && (!crid || j.clientRequestId === crid)).slice(-50).reverse().map(pub) }); return true; }
     if (req.method === "POST" && p === "/api/v1/browser/jobs") { const r = submit(await readBody(req)); send(res, r.code, r.body); return true; }
     const m = p.match(/^\/api\/v1\/browser\/jobs\/([^/]+?)(\/cancel)?$/);

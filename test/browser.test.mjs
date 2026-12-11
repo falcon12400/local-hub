@@ -200,3 +200,24 @@ test("插隊優先權：高優先的排隊工作先做，同級照先後；queue
   const startedAt = (id) => svc.get(id).startedAt;
   assert.ok(startedAt(first) <= startedAt(high) && startedAt(high) <= startedAt(low) && startedAt(low) <= startedAt(low2));
 });
+
+test("選用功能：沒安裝時狀態講明、送工作回 503；裝了狀態就變已安裝", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hub-browser-opt-"));
+  try {
+    const cli = path.join(dir, "fake-cli.js");
+    fs.writeFileSync(path.join(dir, "browser-config.json"), JSON.stringify({ cli }));
+    const svc = createBrowserService({ dataDir: dir, logsDir: dir, pageWaitMs: 5 });
+    const r = svc.submit({ owner: "claude:x", domain: "example.com", steps: [{ action: "open", url: "https://example.com/" }] });
+    assert.equal(r.code, 503);
+    assert.match(r.body.error, /選用/);
+    assert.match(r.body.error, /browser-setup/);
+    const status = async () => { let body; await svc.handle({ method: "GET" }, {}, new URL("http://x/api/v1/browser/status"), { send: (res, code, b) => { body = b; } }); return body; };
+    const before = await status();
+    assert.equal(before.installed, false);
+    assert.match(before.message, /browser-setup/);
+    fs.writeFileSync(cli, "");
+    const after = await status();
+    assert.equal(after.installed, true);
+    assert.equal(after.message, undefined);
+  } finally { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); }
+});
