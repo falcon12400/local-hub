@@ -46,7 +46,9 @@ export function createDecisions({ dataDir }) {
     if (!question) return { code: 400, error: "需要 body（或舊欄位 question）" };
     if (question.length > 2000) return { code: 400, error: "body 最多 2000 字" };
     if (!["decision", "task", "note"].includes(kind)) return { code: 400, error: "kind 必須是 decision、task 或 note" };
-    const p = resolveProject(project, from);
+    let p = resolveProject(project, from);
+    // 還沒建立任何專案（新安裝），或專案寫「-」：不歸專案，只顯示在提問對話的頁面上方
+    if (!p && (!String(project || "").trim() || String(project).trim() === "-" || !projectsList().length)) p = { id: null, name: null, conversations: [] };
     if (!p) return { code: 404, error: "找不到專案（用專案名稱、id，或負責對話指定）" };
     const fromId = String(from || "").trim();
     const conv = /^(claude|codex|agy):/.test(fromId) ? fromId

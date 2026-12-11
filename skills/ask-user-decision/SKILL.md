@@ -10,7 +10,7 @@ description: Use whenever you need the user to choose, approve, confirm or answe
 ## 登記
 
 ```
-node <local-hub>/src/cli.mjs decision add "<專案名稱>" --from "<你的對話>" --question "<一句話講清楚要決定什麼>" --background "<背景>" --next "<回答後要做什麼>" --file "<相關檔案>" --option "<選項 A（建議）>" --option "<選項 B>"
+node <local-hub>/src/cli.mjs decision add "<專案名稱，沒有專案就寫 ->" --from "<你的對話>" --question "<一句話講清楚要決定什麼>" --background "<背景>" --next "<回答後要做什麼>" --file "<相關檔案>" --option "<選項 A（建議）>" --option "<選項 B>"
 ```
 
 - `--background`、`--next` 必填，缺了平台會退回。寫給**沒看過前文的另一個 AI**：發生什麼事、為什麼要問、做到哪了；回答每個選項後要做哪些步驟。使用者可能在同專案的另一個對話回答，由那個對話接手。
