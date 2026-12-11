@@ -42,6 +42,9 @@ export function unixProcessTable() {
   }));
 }
 
+// 開 Claude 前要求的最少可用記憶體。Mac 會壓縮記憶體、可用量本來就偏低，8 GB 機型常在 2 GB 以下
+export const defaultMinFreeMB = () => (process.platform === "darwin" ? 1024 : 2048);
+
 // 同名程式加總，取最吃記憶體的前幾名
 export function topByName(rows, count = 10) {
   const sum = new Map();

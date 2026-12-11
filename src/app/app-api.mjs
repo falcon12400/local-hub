@@ -35,7 +35,7 @@ import { createActivityLog } from "./activity-log.mjs";
 import { classifyScreen } from "./screen-classify.mjs";
 import { createIncidentReview } from "./incident-review.mjs";
 import { findClaudeExe, peekClaudeScreen } from "../relay/deliver.mjs";
-import { codexHomeDir, availableMemoryMB } from "../platform.mjs";
+import { codexHomeDir, availableMemoryMB, defaultMinFreeMB } from "../platform.mjs";
 
 const sha = (s) => crypto.createHash("sha256").update(s).digest("hex");
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // 去掉易混淆的 0/O、1/I
@@ -858,7 +858,7 @@ ${body}`, "local-hub 代轉回覆"); }
         const items = (await listConversations()).map((c) => ({ ...c, group: groupOf(c.id, g, cg) }));
         const body = { items, groups: groupOrder(items) };
         // 記憶體不足警告（2026-11-23 使用者：不凍結，記憶體不夠時提醒）：只在低於門檻時附上，數字取到 100 MB 避免 ETag 一直變
-        const minFree = readJsonSafe(path.join(dataDir, "lifecycle-config.json"))?.minFreeMemoryMB ?? 2048;
+        const minFree = readJsonSafe(path.join(dataDir, "lifecycle-config.json"))?.minFreeMemoryMB ?? defaultMinFreeMB();
         const freeMB = Math.round(memFreeMB() / 100) * 100;
         if (freeMB < minFree) body.memoryWarning = { freeMB, minFreeMB: minFree, running: items.filter((c) => c.provider === "claude" && !["sleeping", "frozen"].includes(c.state)).length };
         const etag = `"${sha(JSON.stringify(body)).slice(0, 16)}"`;

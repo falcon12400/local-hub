@@ -18,7 +18,7 @@ import { memoryVerdict, recentLowMemory } from "./decide.mjs";
 import { claudeModelFromFlags } from "../model-tier.mjs";
 import { claudeAttachSend } from "../relay/deliver.mjs";
 import { historyUrl } from "../history.mjs";
-import { findClaude, claudeHomeDir, codexHomeDir, workRoot, sharedDir, startDocPath, availableMemoryMB } from "../platform.mjs";
+import { findClaude, claudeHomeDir, codexHomeDir, workRoot, sharedDir, startDocPath, availableMemoryMB, defaultMinFreeMB } from "../platform.mjs";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const claudeConfigDir = claudeHomeDir();
@@ -193,7 +193,8 @@ export function createConversations({ dataDir, logsDir, configPath, enqueuePlatf
     const cfg = config().wake || {};
     let files = (cfg.contextFiles || {})[c.name] || [];
     if (!files.length) {
-      const wl = path.join("C:/Dev/shared-notes/claude-handover", `${c.name}-Claude工作紀錄.md`);
+      // 和建立對話時告訴它的位置一致
+      const wl = path.join(config().newConversation?.workLogDir || path.join(sharedDir(), "claude-handover"), `${c.name}-Claude工作紀錄.md`);
       if (fs.existsSync(wl)) files = [wl];
     }
     const hist = [c.sessionId, ...(c.sessionHistory || [])].filter(Boolean).slice(0, 3).map((s) => s.slice(0, 8)).join("、");
@@ -229,7 +230,7 @@ export function createConversations({ dataDir, logsDir, configPath, enqueuePlatf
     if (c.pid) { saveState(state); return { result: "already-awake", sessionId: c.sessionId }; }
     if (c.lastWakeAt && Date.now() - Date.parse(c.lastWakeAt) < cd * 1000) { saveState(state); return { result: "failed", reason: `冷卻中（${cd} 秒內剛叫醒過）` }; }
     // 記憶體檢查（沿用 keeper 規則）
-    const mv = memoryVerdict({ freeMB: availableMemoryMB(), minFreeMB: config().minFreeMemoryMB ?? 2048, daemonLow: recentLowMemory(readDaemonTail(), Date.now(), 15) });
+    const mv = memoryVerdict({ freeMB: availableMemoryMB(), minFreeMB: config().minFreeMemoryMB ?? defaultMinFreeMB(), daemonLow: recentLowMemory(readDaemonTail(), Date.now(), 15) });
     if (!mv.ok) { saveState(state); log(`「${c.name}」記憶體不足，暫不叫醒：${mv.reason}`); return { result: "deferred-memory", reason: mv.reason }; }
     if (rows.some((r) => r.pid && r.name === c.name)) { saveState(state); return { result: "failed", reason: "有同名對話在跑，可能是副本，不動作" }; }
     const info = summarize(c.sessionId);
@@ -467,7 +468,7 @@ export function createConversations({ dataDir, logsDir, configPath, enqueuePlatf
       if (!rows) return { result: "failed", code: 503, reason: "claude agents 讀取失敗" };
       if (rows.some((r) => r.name === name)) return { result: "failed", code: 409, reason: "已經有同名的 Claude 對話" };
       try { if (fs.existsSync(dir) && fs.readdirSync(dir).length) return { result: "failed", code: 409, reason: `資料夾 ${dir} 已存在且不是空的` }; } catch {}
-      const mv = memoryVerdict({ freeMB: availableMemoryMB(), minFreeMB: cfgAll.minFreeMemoryMB ?? 2048, daemonLow: recentLowMemory(readDaemonTail(), Date.now(), 15) });
+      const mv = memoryVerdict({ freeMB: availableMemoryMB(), minFreeMB: cfgAll.minFreeMemoryMB ?? defaultMinFreeMB(), daemonLow: recentLowMemory(readDaemonTail(), Date.now(), 15) });
       fs.mkdirSync(dir, { recursive: true });
       const flags = [...(Array.isArray(nc.flags) ? nc.flags : DEFAULT_FLAGS)];
       const mi = flags.indexOf("--model"); if (mi >= 0) flags.splice(mi, 2, "--model", model); else flags.push("--model", model);

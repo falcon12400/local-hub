@@ -151,4 +151,4 @@ ul.s{padding-left:1.2em}ul.s li{margin:8px 0}
 }
 
 // 叫醒訊息裡附的舊紀錄網址
-export function historyUrl(base, name) { return `${String(base || "http://hub.localhost:8700").replace(/\/$/, "")}/history/${encodeURIComponent(name)}`; }
+export function historyUrl(base, name) { return `${String(base || "http://127.0.0.1:8702").replace(/\/$/, "")}/history/${encodeURIComponent(name)}`; }
