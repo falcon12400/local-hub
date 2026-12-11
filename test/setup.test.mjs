@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -8,6 +9,8 @@ import { createKeepAwake } from "../src/keep-awake.mjs";
 import http from "node:http";
 import { createLocalWeb } from "../src/local-web.mjs";
 import { serveTargets } from "../scripts/uninstall.mjs";
+import { spawn } from "node:child_process";
+import { isTrusted } from "../scripts/claude-trust.mjs";
 import { createSetupPage } from "../src/setup-page.mjs";
 import { applyConfig, doAction, fillRemoteConfig, installSkills, installStatusLine, installStopHook, launchAgentPlist, uninstall } from "../scripts/setup.mjs";
 
@@ -152,4 +155,21 @@ test("移除程式只關指向本平台的 tailscale serve", () => {
   } };
   assert.deepEqual(serveTargets(status, 8706), [{ port: "8706", scheme: "https" }, { port: "8708", scheme: "http" }]);
   assert.deepEqual(serveTargets({}, 8706), []);
+});
+
+test("信任視窗：偵測到使用者按了信任就自動結束", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lh-trust-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
+  const config = path.join(dir, ".claude.json");
+  assert.equal(isTrusted(dir, config), false);
+  // 假的 claude：過一下寫下信任紀錄，然後一直開著
+  const fake = path.join(dir, "fake.cjs");
+  fs.writeFileSync(fake, "setTimeout(() => require('fs').writeFileSync(process.argv[2], JSON.stringify({ projects: { [process.cwd().split(require('path').sep).join('/')]: { hasTrustDialogAccepted: true } } })), 300); setInterval(() => {}, 1000);");
+  const script = fileURLToPath(new URL("../scripts/claude-trust.mjs", import.meta.url));
+  const run = spawn(process.execPath, [script, process.execPath, fake, config], { cwd: dir, env: { ...process.env, CLAUDE_CONFIG_DIR: dir }, stdio: "ignore" });
+  const timer = setTimeout(() => run.kill(), 15000);
+  const code = await new Promise((r) => run.on("exit", r));
+  clearTimeout(timer);
+  assert.equal(code, 0);
+  assert.equal(isTrusted(path.join(dir, "sub"), config), true);
 });

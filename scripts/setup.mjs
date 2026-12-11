@@ -11,6 +11,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { isTrusted } from "./claude-trust.mjs";
 import { WIN, findClaudeSync, findCodexUnix, agyExePath, workRoot } from "../src/platform.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -199,7 +200,7 @@ export function status({ root = ROOT } = {}) {
   const cfg = readJson(path.join(root, "data", "app-config.json"), {});
   return {
     platform: process.platform,
-    claude: { installed: Boolean(claude), loggedIn: Boolean(claude) && /"loggedIn":\s*true/.test(run(claude, ["auth", "status"]) || "") },
+    claude: { installed: Boolean(claude), loggedIn: Boolean(claude) && /"loggedIn":\s*true/.test(run(claude, ["auth", "status"]) || ""), trusted: isTrusted(path.join(workRoot(), "ClaudeSessions")) },
     codex: { installed: Boolean(codex), loggedIn: Boolean(codex) && /^Logged in/m.test((codex.endsWith(".cmd") ? capture("cmd.exe", ["/c", "codex", "login", "status"]) : capture(codex, ["login", "status"])).text) },
     agy: agyState(cfg),
     tailscale: { installed: Boolean(findTailscale()), login: ts?.login || null },
@@ -226,10 +227,10 @@ const detach = (exe, args, opts = {}) => spawn(exe, args, { detached: true, stdi
 const openThing = (target) => (WIN ? detach("rundll32", ["url.dll,FileProtocolHandler", target]) : detach(process.platform === "darwin" ? "open" : "xdg-open", [target]));
 const shellQuote = (s) => `'${String(s).replaceAll("'", `'\\''`)}'`;
 // 需要使用者自己輸入的指令：開一個看得到的終端機視窗
-function openTerminal(exe, args, { cwd = ROOT, root = ROOT, name } = {}) {
+function openTerminal(exe, args, { cwd = ROOT, root = ROOT, name, pause = true } = {}) {
   if (WIN) {
     const script = path.join(root, "data", `setup-${name}.cmd`);
-    writeFile(script, `@echo off\r\nchcp 65001 >nul\r\ncd /d "${cwd}"\r\ncall "${exe}" ${args.join(" ")}\r\npause\r\n`);
+    writeFile(script, `@echo off\r\nchcp 65001 >nul\r\ncd /d "${cwd}"\r\ncall "${exe}" ${args.map((a) => (/\s/.test(a) ? `"${a}"` : a)).join(" ")}\r\n${pause ? "pause\r\n" : ""}`);
     return detach("cmd.exe", ["/c", "start", '""', `"${script}"`], { windowsVerbatimArguments: true });
   }
   const file = path.join(root, "data", `setup-${name}.command`);
@@ -244,8 +245,9 @@ const ACTIONS = {
   "claude-trust": () => {
     const exe = findClaudeSync(); if (!exe) return { ok: false, message: "找不到 Claude Code" };
     const cwd = path.join(workRoot(), "ClaudeSessions"); fs.mkdirSync(cwd, { recursive: true });
-    openTerminal(exe, [], { cwd, name: "claude-trust" });
-    return { message: `已打開終端機（${cwd}）。出現信任提示由你自己選，之後輸入 /exit。` };
+    if (isTrusted(cwd)) return { message: "已經信任過了", refresh: true };
+    openTerminal(process.execPath, [path.join(ROOT, "scripts", "claude-trust.mjs"), exe], { cwd, name: "claude-trust", pause: false });
+    return { message: "已打開終端機。選「Yes（信任）」之後視窗會自己關掉。" };
   },
   "claude-trust-close": () => {
     if (WIN) return { message: "" };

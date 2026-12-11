@@ -15,14 +15,28 @@ function copyButton(text) {
 }
 // 網址：可以點開，也可以複製
 const linkWithCopy = (url) => el("span", {}, el("a", { href: url, target: "_blank", rel: "noopener" }, url), " ", copyButton(url));
-const say = (text, link) => { const m = $("#message"); m.textContent = text || ""; if (link) m.append(el("br"), linkWithCopy(link)); };
+// 結果顯示在按下去的那一格裡（重新檢查後也留在原處）
+const message = $("#message");
+let anchor = null;
+const titleOf = (row) => row.firstElementChild.firstElementChild.textContent;
+function place() {
+  const row = anchor && [...document.querySelectorAll("#steps .item")].find((r) => titleOf(r) === anchor);
+  (row || document.body).append(message);
+}
+const from = (button) => { const row = button.closest(".item"); anchor = row ? titleOf(row) : null; place(); };
+const say = (text, link) => { message.textContent = text || ""; if (link) message.append(el("br"), linkWithCopy(link)); };
 
+// 開過登入／信任視窗後，回到這頁就自動重新檢查
+let waiting = false;
+addEventListener("focus", () => { if (waiting) load(); });
 async function act(action, button) {
-  button.disabled = true; say("處理中…");
+  if (/-(login|trust)$/.test(action)) waiting = true;
+  button.disabled = true; from(button); say("處理中…");
   try {
     const r = await (await fetch("/api/setup/action", { method: "POST", headers: { "content-type": "application/json", "x-requested-with": "local-hub" }, body: JSON.stringify({ action }) })).json();
     say(r.message || (r.ok ? "完成" : "沒有成功"), r.url);
-    if (r.code) $("#message").append(el("br"), "配對碼：", el("code", {}, r.code), " ", copyButton(r.code));
+    if (r.code) message.append(el("br"), "配對碼：", el("code", {}, r.code), " ", copyButton(r.code));
+    message.scrollIntoView({ block: "nearest", behavior: "smooth" });
     if (r.ok && r.refresh) await load();
   } catch (e) { say(`連不上平台：${e.message}`); }
   button.disabled = false;
@@ -31,12 +45,13 @@ async function post(url, body) {
   return (await fetch(url, { method: "POST", headers: { "content-type": "application/json", "x-requested-with": "local-hub" }, body: JSON.stringify(body) })).json();
 }
 async function setAdmin(body, button) {
-  button.disabled = true; say(body.create ? "建立中，約半分鐘…" : "設定中…");
+  button.disabled = true; from(button); say(body.create ? "建立中，約半分鐘…" : "設定中…");
   try {
     const r = await post("/api/setup/steward", body);
     if (r.needTrust) {
       await post("/api/setup/action", { action: "claude-trust" });
-      say("已打開終端機。選「信任這個資料夾」，再輸入 /exit，然後回來按一次「建立管理員」。");
+      say("已打開終端機。選「Yes（信任）」後視窗會自己關掉，再按一次「建立管理員」。");
+      waiting = true;
     } else { if (r.ok) await load(); say(r.message || r.error); }
   } catch (e) { say(`連不上平台：${e.message}`); }
   button.disabled = false;
@@ -56,7 +71,7 @@ function adminItem(s) {
   const help = more([
     "管理員是一個普通的對話，專門在別的對話沒回應時幫你查原因。平常不用理它。",
     "按「建立管理員」後約半分鐘打勾。會用掉一點 Claude 額度。",
-    "第一次會跳出黑色視窗問要不要信任資料夾：用方向鍵選 Yes（信任）按 Enter，再輸入 /exit 按 Enter，回這頁再按一次「建立管理員」。",
+    "第一次會跳出黑色視窗問要不要信任資料夾：用方向鍵選 Yes（信任）按 Enter，視窗會自己關掉，再按一次「建立管理員」。",
   ]);
   return el("div", { class: "item" }, el("div", {}, el("div", { class: s.steward ? "ok" : "todo" }, "管理員對話"), el("div", { class: "hint" }, hint), help, advanced), el("div", {}, s.steward ? null : create));
 }
@@ -169,9 +184,9 @@ async function load() {
     ]),
     item(s.codex.loggedIn || (s.claude.loggedIn ? null : false), "Codex", s.codex.installed ? "用 ChatGPT 帳號登入。" : "這台電腦找不到 Codex（沒有就略過）。", s.codex.installed && !s.codex.loggedIn ? [["登入", "codex-login"]] : [], ["Codex 是 OpenAI 的版本，用 ChatGPT 帳號。沒有訂閱或不打算用，可以略過。"]),
     agyItem(s.agy),
-    s.claude.installed ? item(null, "讓 Claude 信任工作資料夾", "打開終端機後，出現「是否信任這個資料夾」由你自己選，再輸入 /exit。登入 Claude 之後做一次。", [["打開", "claude-trust"]], [
+    s.claude.installed ? item(s.claude.trusted || (s.claude.loggedIn ? false : null), "讓 Claude 信任工作資料夾", s.claude.trusted ? "已信任" : "打開後在提示選「Yes（信任）」，視窗會自己關掉。登入 Claude 之後做一次。", s.claude.trusted ? [] : [["打開", "claude-trust"]], [
       "Claude 第一次在某個資料夾工作前，要你本人同意。這裡的資料夾是平台放新對話的地方。",
-      "黑色視窗出現問題時，用方向鍵選 Yes（信任）按 Enter；看到輸入框後打 /exit 按 Enter。",
+      "黑色視窗出現問題時，用方向鍵選 Yes（信任）按 Enter，剩下的會自動完成。想取消就直接關掉視窗。",
       "建立管理員時若需要，會自動打開這個視窗，不一定要先按。",
     ]) : null);
     section("讓手機連得到", tailscaleRow(), remoteRow(), pairRow());
@@ -192,6 +207,7 @@ async function load() {
   // 設定頁只在一次性項目缺了的時候提醒
   missing = !(s.claude.loggedIn || s.codex.loggedIn) || !s.tailscale.login || !s.skills || !(s.stopHook && s.statusLine);
   show(step);
+  place();
   setTimeout(summarize, 0);
 }
 $("#back").addEventListener("click", () => { show(step - 1); scrollTo(0, 0); });

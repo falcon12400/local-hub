@@ -35,7 +35,7 @@ fs.writeFileSync(path.join(ROOT, "data", "installed-by-installer"), new Date().t
 say("3/3 啟動平台…");
 const startCommand = path.join(ROOT, "scripts", "mac", "start.command");
 if (process.platform === "darwin") {
-  for (const f of fs.readdirSync(path.dirname(startCommand))) fs.chmodSync(path.join(path.dirname(startCommand), f), 0o755);
+  for (const f of fs.readdirSync(path.dirname(startCommand)).filter((n) => n.endsWith(".command"))) fs.chmodSync(path.join(path.dirname(startCommand), f), 0o755);
   // 要在桌面工作階段啟動才讀得到鑰匙圈裡的登入
   if (process.env.SSH_CONNECTION) { say(`套件裝好了。你是從遠端連線執行的，請使用者在 Mac 上按兩下：${startCommand}`); process.exit(0); }
   execFileSync("open", [startCommand]);
