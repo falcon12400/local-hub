@@ -11,7 +11,7 @@ description: 在 local-hub 對使用者提及可開啟的網址或其他對話�
 [開啟圍棋服務](https://example.com)
 ```
 
-提及 local-hub 裡另一個可跳轉的對話時，先從目前對話清單或 `C:\Dev\shared-notes\專案與負責對話.md` 找到**確切** conversation ID，再輸出：
+提及 local-hub 裡另一個可跳轉的對話時，先從目前對話清單或 專案文件 找到**確切** conversation ID，再輸出：
 
 ```markdown
 [前往排程管理](local-hub://conversation/codex%3A01a19a6a-685c-7e00-80cc-b51694c0007e)

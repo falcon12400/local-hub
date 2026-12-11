@@ -12,6 +12,8 @@ import { serveTargets } from "../scripts/uninstall.mjs";
 import { spawn } from "node:child_process";
 import { isTrusted } from "../scripts/claude-trust.mjs";
 import { startWithoutUntrusted } from "../src/lifecycle/conversations.mjs";
+import { check as checkUpdate, apply as applyUpdate } from "../scripts/update.mjs";
+import { execFileSync } from "node:child_process";
 import { createSetupPage } from "../src/setup-page.mjs";
 import { applyConfig, doAction, fillRemoteConfig, installSkills, installStatusLine, installStopHook, launchAgentPlist, uninstall } from "../scripts/setup.mjs";
 
@@ -198,4 +200,35 @@ test("建立管理員失敗：只有工作資料夾沒信任才要求去按信�
   const added = await ask("啟動失敗：Added folder not trusted: ~/Desktop.");
   assert.equal(added.needTrust, undefined);
   assert.match(added.message, /Desktop/);
+});
+
+test("更新：有新版才更新；改過的檔案不蓋掉；新版啟動失敗就退回", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lh-update-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
+  const g = (cwd, ...a) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "core.autocrlf=false", "-C", cwd, ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  const source = path.join(dir, "source"), install = path.join(dir, "install"), app = path.join(install, "app.txt");
+  fs.mkdirSync(source);
+  g(source, "init", "-q", "-b", "main");
+  const release = (text) => { fs.writeFileSync(path.join(source, "app.txt"), text); g(source, "add", "-A"); g(source, "commit", "-q", "-m", text); };
+  release("v1");
+  execFileSync("git", ["clone", "-q", "-c", "core.autocrlf=false", source, install]);
+  assert.equal(checkUpdate({ root: install }).behind, 0);
+  release("v2");
+  assert.deepEqual(checkUpdate({ root: install }).changes, ["v2"]);
+  const steps = { install: () => {}, restart: async () => true };
+
+  fs.writeFileSync(app, "改過");
+  assert.equal((await applyUpdate({ root: install, ...steps })).ok, false);
+  assert.equal(fs.readFileSync(app, "utf8"), "改過");
+  fs.writeFileSync(app, "v1");
+
+  let tries = 0;
+  const failed = await applyUpdate({ root: install, install: () => {}, restart: async () => ++tries > 1 });
+  assert.equal(failed.ok, false);
+  assert.match(failed.message, /已退回/);
+  assert.equal(fs.readFileSync(app, "utf8"), "v1");
+
+  assert.equal((await applyUpdate({ root: install, ...steps })).ok, true);
+  assert.equal(fs.readFileSync(app, "utf8"), "v2");
+  assert.equal(checkUpdate({ root: dir }).supported, false);
 });

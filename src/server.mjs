@@ -6,7 +6,7 @@ import { ensurePtyHelper } from "./platform.mjs";
 import { createKeepAwake } from "./keep-awake.mjs";
 import { createSetupPage } from "./setup-page.mjs";
 import http from "node:http";
-import { spawn } from "node:child_process";
+import { spawn, execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -99,6 +99,9 @@ const keepAwake = createKeepAwake({ flag: path.join(dataDir, "keep-awake") });
 keepAwake.sync();
 setInterval(() => keepAwake.sync(), 5000).unref();
 const setupPage = createSetupPage({ root: projectRoot, admin: { setSteward: (b) => appApi.setSteward(b), listConversations: () => appApi.listConversations() } });
+
+// 裝過的技能跟著平台版本更新（沒裝過就不動）
+if (fs.existsSync(path.join(dataDir, "setup-installed.json"))) execFile(process.execPath, [path.join(projectRoot, "scripts", "setup.mjs"), "--refresh-skills"], { cwd: projectRoot, windowsHide: true, timeout: 60000 }, (e) => e && console.error(`技能更新失敗：${e.message}`));
 
 let appGateway = null;
 function startAppGateway() {

@@ -12,6 +12,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isTrusted } from "./claude-trust.mjs";
+import { check as checkUpdate, writeStatus } from "./update.mjs";
 import { WIN, findClaudeSync, findCodexUnix, agyExePath, workRoot } from "../src/platform.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -254,6 +255,8 @@ const ACTIONS = {
     for (const pid of capture("pgrep", ["-f", path.join(ROOT, "data", "setup-claude-trust.command")]).text.split(/\s+/).filter(Boolean)) capture("pkill", ["-P", pid]);
     return { message: "" };
   },
+  "update-check": () => checkUpdate(),
+  "update-apply": () => { writeStatus({ state: "updating" }); detach(process.execPath, [path.join(ROOT, "scripts", "update.mjs"), "--apply"]); return { message: "更新中，平台會自己重啟，約一分鐘。" }; },
   "agy-download": () => { openThing("https://antigravity.google/download"); return { message: "已打開下載頁。裝好指令版（agy）後回來按頁首的「檢查並帶我到下一項」。" }; },
   "agy-login": () => { const exe = agyExePath(); if (!fs.existsSync(exe)) return { ok: false, message: "找不到 agy" }; setAgyEnabled(true); openTerminal(exe, ["login"], { name: "agy-login" }); return { message: "已打開登入視窗，登入完回來按頁首的「檢查並帶我到下一項」。" }; },
   "agy-enable": () => { setAgyEnabled(true); return { message: "平台會列出 Antigravity 對話", refresh: true }; },
@@ -301,6 +304,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
   if (args[0] === "--status") out.push(JSON.stringify(status()));
   else if (args[0] === "--do") out.push(JSON.stringify(doAction(args[1])));
   else if (args.includes("--uninstall")) out.push(...uninstall());
+  // 平台啟動時呼叫：使用者裝過技能的話，跟著程式換成新版
+  else if (args[0] === "--refresh-skills") { if (loadManifest(ROOT).skills.length) out.push(...installSkills()); }
   else {
     if (args.includes("--apply")) out.push(...applyConfig(), ...installSkills());
     if (args.includes("--stop-hook")) out.push(...installStopHook(), ...installStatusLine());

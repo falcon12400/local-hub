@@ -16,6 +16,7 @@ export function createSetupPage({ root, run = null, admin = null }) {
       const p = url.pathname;
       if (req.method === "GET" && p === "/setup") { send(res, 200, file("setup.html"), "text/html; charset=utf-8"); return true; }
       if (req.method === "GET" && p === "/setup.js") { send(res, 200, file("setup.js"), "text/javascript; charset=utf-8"); return true; }
+      if (req.method === "GET" && p === "/api/setup/update") { let state = {}; try { state = JSON.parse(fs.readFileSync(path.join(root, "data", "update-status.json"), "utf8")); } catch {} send(res, 200, state); return true; }
       if (req.method === "GET" && p === "/api/setup/status") { send(res, 200, await call(["--status"])); return true; }
       // 管理員：一鍵建立，或（進階）指定現有對話
       if (admin && req.method === "GET" && p === "/api/setup/conversations") { send(res, 200, { items: (await admin.listConversations()).filter((c) => !c.readOnly).map((c) => ({ id: c.id, title: c.title, provider: c.provider })) }); return true; }

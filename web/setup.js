@@ -133,6 +133,35 @@ function themeItem() {
   return el("div", { class: "item" }, el("div", {}, el("div", {}, "顏色"), el("div", { class: "hint" }, "這台電腦上的平台網頁")), el("div", { class: "theme" }, ...buttons.flatMap((b) => [b, " "])));
 }
 applyTheme();
+// 更新：開設定頁時看一次有沒有新版，按了才更新
+let update = null;
+function updateItem() {
+  const hint = el("div", { class: "hint" }), actions = el("div", {});
+  const row = el("div", { class: "item" }, el("div", {}, el("div", {}, "平台版本"), hint), actions);
+  const draw = () => {
+    hint.textContent = !update ? "檢查有沒有新版…" : `${update.current ? `目前 ${update.current}。` : ""}${update.message || ""}`;
+    if (update?.behind) hint.append(el("ul", {}, ...update.changes.map((c) => el("li", {}, c))));
+    actions.textContent = "";
+    if (update?.behind) actions.append(el("button", { type: "button", onclick: (e) => runUpdate(e.currentTarget) }, "更新"));
+    else if (update?.supported) actions.append(el("button", { type: "button", onclick: () => { update = null; draw(); look(); } }, "再檢查"));
+  };
+  const look = async () => { try { update = await post("/api/setup/action", { action: "update-check" }); } catch (e) { update = { message: `連不上平台：${e.message}` }; } draw(); };
+  draw();
+  if (!update) look();
+  return row;
+}
+async function runUpdate(button) {
+  button.disabled = true; from(button); say("更新中，平台會自己重啟，約一分鐘。請不要關掉這頁。");
+  await post("/api/setup/action", { action: "update-apply" });
+  for (let i = 0; i < 150; i++) {
+    await new Promise((r) => setTimeout(r, 2000));
+    let state;
+    try { state = await (await fetch("/api/setup/update")).json(); } catch { continue; } // 重啟中連不到是正常的
+    if (state.state === "done") { say("更新完成，重新整理中…"); return setTimeout(() => location.reload(), 1500); }
+    if (state.state === "failed") return say(state.message);
+  }
+  say("等太久沒有結果，重新整理這頁看看。");
+}
 // 選用：沒做不算「還剩」
 function agyItem(a) {
   if (!a) return null;
@@ -204,6 +233,7 @@ async function load() {
     section("手機", remoteRow(), pairRow(), unpairItem());
     section("電腦", sleepRow(), autoRow());
     section("對話", adminItem(s), s.agy?.installed ? agyItem(s.agy) : null);
+    section("更新", updateItem());
   }
   // 設定頁只在一次性項目缺了的時候提醒
   missing = !(s.claude.loggedIn || s.codex.loggedIn) || !s.tailscale.login || !s.skills || !(s.stopHook && s.statusLine);
