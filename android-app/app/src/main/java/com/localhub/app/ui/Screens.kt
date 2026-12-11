@@ -657,7 +657,7 @@ fun ChatScreen(
         else -> emptyList()
     }
     val currentModelId = when (conv?.provider) {
-        "claude" -> conv?.model ?: "opus"
+        "claude" -> conv?.model ?: "sonnet"
         else -> conv?.model
     }
     val currentModelLabel = conv?.let { c ->
@@ -1185,9 +1185,9 @@ private fun NewConversationDialog(busy: Boolean, projects: List<com.localhub.app
                 if (provider == "antigravity" || provider == "claude") {
                     val selectableModels = if (provider == "claude") claudeModels else agyModels
                     Box {
-                        TextButton(onClick = { pickModel = true }) { Text("模型：${model?.name ?: if (provider == "claude") "Opus（預設）" else "預設模型"} ▾") }
+                        TextButton(onClick = { pickModel = true }) { Text("模型：${model?.name ?: if (provider == "claude") "Sonnet（預設）" else "預設模型"} ▾") }
                         androidx.compose.material3.DropdownMenu(expanded = pickModel, onDismissRequest = { pickModel = false }) {
-                            androidx.compose.material3.DropdownMenuItem(text = { Text(if (provider == "claude") "Opus（預設）" else "預設模型") }, onClick = { model = null; pickModel = false })
+                            androidx.compose.material3.DropdownMenuItem(text = { Text(if (provider == "claude") "Sonnet（預設）" else "預設模型") }, onClick = { model = null; pickModel = false })
                             selectableModels.forEach { m -> androidx.compose.material3.DropdownMenuItem(text = { Text(m.name) }, onClick = { model = m; pickModel = false }) }
                         }
                     }
@@ -1252,6 +1252,7 @@ fun HubMenu(
     onOpenProjects: () -> Unit,
     onOpenManager: (() -> Unit)? = null,
     links: List<com.localhub.app.HubLink> = emptyList(),
+    onOpenDownloads: () -> Unit = {},
 ) {
     var open by remember { mutableStateOf(false) }
     val uri = androidx.compose.ui.platform.LocalUriHandler.current
@@ -1260,6 +1261,7 @@ fun HubMenu(
         androidx.compose.material3.DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             MenuSection("系統")
             androidx.compose.material3.DropdownMenuItem(text = { Text("額度中心") }, onClick = { open = false; onOpenQuota() })
+            androidx.compose.material3.DropdownMenuItem(text = { Text("下載") }, onClick = { open = false; onOpenDownloads() })
             androidx.compose.material3.DropdownMenuItem(text = { Text("設定") }, onClick = { open = false; onOpenSettings() })
             HorizontalDivider()
             MenuSection("工作空間")

@@ -63,11 +63,21 @@ class MainActivity : ComponentActivity() {
                 com.localhub.app.ui.LocalArtifactDownload provides vm::downloadArtifact,
               ) {
                 val s by vm.state.collectAsStateWithLifecycle()
+                s.downloaded?.let { file ->
+                    androidx.compose.material3.AlertDialog(
+                        onDismissRequest = vm::dismissDownloaded,
+                        title = { androidx.compose.material3.Text("下載完成") },
+                        text = { androidx.compose.material3.Text(file.name) },
+                        confirmButton = { androidx.compose.material3.TextButton(onClick = { vm.openDownloaded(file) }) { androidx.compose.material3.Text("開啟") } },
+                        dismissButton = { androidx.compose.material3.TextButton(onClick = vm::dismissDownloaded) { androidx.compose.material3.Text("關閉") } },
+                    )
+                }
                 val manager = s.conversations.firstOrNull { it.title.contains("對話管理") }
                 val menu: @Composable () -> Unit = {
                     com.localhub.app.ui.HubMenu(
                         onOpenQuota = { vm.openQuota(true); vm.refreshQuota(force = true) },
                         onOpenSettings = { vm.openSettings(true) },
+                        onOpenDownloads = vm::openDownloads,
                         onOpenConversations = { vm.open(null); vm.setTab("conversations") },
                         onOpenProjects = { vm.open(null); vm.setTab("projects") },
                         onOpenManager = manager?.let { { vm.open(it.id) } },
@@ -76,6 +86,10 @@ class MainActivity : ComponentActivity() {
                 }
                 when {
                     s.pairing == null -> PairScreen(vm.defaultBaseUrl, s.busy, s.banner, vm::pair, vm::dismissBanner)
+                    s.downloads != null -> {
+                        BackHandler { vm.closeDownloads() }
+                        com.localhub.app.ui.DownloadsScreen(s.downloads!!, { vm.openDownloaded(Downloaded(android.net.Uri.parse(it.uri), it.name)) }, vm::closeDownloads)
+                    }
                     s.settingsOpen -> {
                         BackHandler { vm.openSettings(false) }
                         com.localhub.app.ui.SettingsScreen(

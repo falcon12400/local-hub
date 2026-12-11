@@ -31,6 +31,19 @@ class ListPrefs(context: Context) {
         get() = prefs.getLong("completionNotificationCursor", 0L)
         set(v) { prefs.edit().putLong("completionNotificationCursor", v).apply() }
 
+    /** 下載過的檔案（新的在前，最多 50 筆）：只記名稱、位置、時間 */
+    fun downloads(): List<DownloadEntry> = runCatching {
+        val a = org.json.JSONArray(prefs.getString("downloads", "[]") ?: "[]")
+        (0 until a.length()).map { i -> a.getJSONObject(i).let { DownloadEntry(it.getString("uri"), it.getString("name"), it.getLong("at")) } }
+    }.getOrDefault(emptyList())
+
+    fun addDownload(entry: DownloadEntry) {
+        val a = org.json.JSONArray()
+        (listOf(entry) + downloads().filter { it.uri != entry.uri }).take(50)
+            .forEach { a.put(JSONObject().put("uri", it.uri).put("name", it.name).put("at", it.at)) }
+        prefs.edit().putString("downloads", a.toString()).apply()
+    }
+
     fun groups(): Map<String, String> = runCatching {
         val o = JSONObject(prefs.getString("groups", "{}") ?: "{}")
         o.keys().asSequence().associateWith { o.getString(it) }

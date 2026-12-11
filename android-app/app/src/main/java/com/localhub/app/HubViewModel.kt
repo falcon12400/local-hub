@@ -44,7 +44,15 @@ data class DiagnosticsUi(
     val uploadText: String? = null,
 )
 
+/** 剛下載好的檔案：畫面上問要不要開啟 */
+data class Downloaded(val uri: android.net.Uri, val name: String)
+
+/** 下載紀錄的一筆；exists 是打開清單時才檢查 */
+data class DownloadEntry(val uri: String, val name: String, val at: Long, val exists: Boolean = true)
+
 data class UiState(
+    val downloaded: Downloaded? = null,
+    val downloads: List<DownloadEntry>? = null,
     val pairing: SecureStore.Pairing? = null,
     val conversations: List<Conversation> = emptyList(),
     val agyModels: List<AgyModel> = emptyList(),
@@ -388,6 +396,38 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { try { io { a.setCodexModel(convId, model) }; _state.update { it.copy(conversations = it.conversations.map { c -> if (c.id == convId) c.copy(model = model) else c }, banner = if (convId.startsWith("claude:")) "已切換為 $model（正在工作的話會等做完再切；叫醒後會自動再套用）" else "模型已切換，下一則訊息起生效") } } catch (e: Exception) { _state.update { it.copy(banner = "切換模型失敗：${e.message}") } } }
     }
 
+    private fun recordDownload(uri: android.net.Uri, name: String) =
+        ListPrefs(getApplication<Application>()).addDownload(DownloadEntry(uri.toString(), name, System.currentTimeMillis()))
+
+    /** 打開下載清單，順便看每個檔案還在不在 */
+    fun openDownloads() {
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            val list = io {
+                ListPrefs(app).downloads().map { d ->
+                    d.copy(exists = runCatching { app.contentResolver.openFileDescriptor(android.net.Uri.parse(d.uri), "r")!!.close() }.isSuccess)
+                }
+            }
+            _state.update { it.copy(downloads = list) }
+        }
+    }
+    fun closeDownloads() { _state.update { it.copy(downloads = null) } }
+
+    fun dismissDownloaded() { _state.update { it.copy(downloaded = null) } }
+
+    /** 交給手機上能開這種檔案的 App */
+    fun openDownloaded(file: Downloaded) {
+        dismissDownloaded()
+        val ext = file.name.substringAfterLast('.', "").lowercase()
+        val type = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+            ?: if (ext in setOf("md", "log", "json", "jsonl", "yml", "yaml")) "text/plain" else "*/*"
+        val view = android.content.Intent(android.content.Intent.ACTION_VIEW)
+            .setDataAndType(file.uri, type)
+            .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        try { getApplication<Application>().startActivity(view) }
+        catch (_: android.content.ActivityNotFoundException) { _state.update { it.copy(banner = "手機沒有能開這種檔案的 App，檔案在「下載／local-hub」") } }
+    }
+
     fun fetchSent(convId: String, path: String): ByteArray = api()?.sentFile(convId, path) ?: throw HubException(401, "auth", "尚未配對")
 
     fun fetchArtifact(id: String): ByteArray = api()?.artifact(id) ?: throw HubException(401, "auth", "尚未配對")
@@ -429,6 +469,8 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
                 cr.openOutputStream(uri!!)!!.use { out -> write(out) { got, total -> onProgress(if (total > 0) "下載中… ${got * 100 / total}%" else "下載中… ${got / 1024} KB") } }
                 cr.update(uri!!, android.content.ContentValues().apply { put(android.provider.MediaStore.Downloads.IS_PENDING, 0) }, null, null)
             }
+            recordDownload(uri!!, name)
+            _state.update { it.copy(downloaded = Downloaded(uri!!, name)) }
             "已存到「下載／local-hub／$name」"
         } catch (e: Throwable) {
             uri?.let { u -> runCatching { cr.delete(u, null, null) } }
@@ -459,7 +501,8 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     cr.update(uri!!, android.content.ContentValues().apply { put(android.provider.MediaStore.Downloads.IS_PENDING, 0) }, null, null)
                 }
-                _state.update { it.copy(downloadText = "已存到「下載／local-hub／$name」") }
+                recordDownload(uri!!, name)
+                _state.update { it.copy(downloadText = "已存到「下載／local-hub／$name」", downloaded = Downloaded(uri!!, name)) }
             } catch (e: Throwable) {
                 uri?.let { u -> runCatching { cr.delete(u, null, null) } }
                 _state.update { it.copy(downloadText = "下載失敗：${e.message}") }
