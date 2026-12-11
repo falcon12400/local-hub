@@ -24,7 +24,8 @@ export function createSetupPage({ root, run = null, admin = null }) {
         if (create !== true && !(await admin.listConversations()).some((c) => c.id === id)) { send(res, 404, { ok: false, message: "沒有這個對話" }); return true; }
         const r = await admin.setSteward(create === true ? { create: true } : { id });
         if (!r.error) { if (create === true) await call(["--do", "claude-trust-close"]); send(res, 200, { ok: true, message: "管理員已設定好。" }); }
-        else if (/not trusted/i.test(r.error)) send(res, 200, { ok: false, needTrust: true, message: "Claude 要先由你同意信任工作資料夾。" });
+        // 只有工作資料夾本身沒信任才引導去按信任；其他資料夾的問題照原樣顯示
+        else if (/not trusted/i.test(r.error) && !/added folder not trusted/i.test(r.error)) send(res, 200, { ok: false, needTrust: true, message: "Claude 要先由你同意信任工作資料夾。", detail: r.error });
         else send(res, 200, { ok: false, message: `沒有建立成功：${r.error}` });
         return true;
       }

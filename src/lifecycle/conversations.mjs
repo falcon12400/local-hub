@@ -23,6 +23,19 @@ import { findClaude, claudeHomeDir, codexHomeDir, workRoot, sharedDir, startDocP
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const claudeConfigDir = claudeHomeDir();
 
+// claude --bg 只要有一個 --add-dir 沒被使用者信任就整個失敗：拿掉那一個再試，不要求使用者多信任資料夾
+export async function startWithoutUntrusted(run, flags, { home = os.homedir(), log = () => {} } = {}) {
+  const norm = (p) => { let s = path.resolve(p.replace(/^~(?=$|[\\/])/, home)); try { s = fs.realpathSync(s); } catch {} return process.platform === "win32" ? s.toLowerCase() : s; };
+  for (;;) {
+    const r = await run(flags);
+    const bad = r.code !== 0 && String(r.out).replace(/\x1b\[[0-9;]*m/g, "").match(/Added folder not trusted:\s*(.+?)(?:\.\s+Leave out|\r?\n|$)/)?.[1];
+    const i = bad ? flags.findIndex((f, n) => f === "--add-dir" && flags[n + 1] && norm(flags[n + 1]) === norm(bad.trim())) : -1;
+    if (i < 0) return { r, flags };
+    log(`沒信任過的資料夾不帶，重試：${flags[i + 1]}`);
+    flags = [...flags.slice(0, i), ...flags.slice(i + 2)];
+  }
+}
+
 export function createConversations({ dataDir, logsDir, configPath, enqueuePlatformMessage }) {
   const statePath = path.join(dataDir, "conversations.json");
   const logPath = path.join(logsDir, "lifecycle.log");
@@ -426,7 +439,8 @@ export function createConversations({ dataDir, logsDir, configPath, enqueuePlatf
   // 第一則訊息是使用者的話＋平台規則（建立工作紀錄），登記到 idle.noFreeze，並通知 newConversation.notify（預設 MyPC 對話管理）登記專案表。
   const NAME_RE = /^[^\x00-\x1f"\\/:*?<>|]{1,40}$/;
   const FOLDER_RE = /^[a-z0-9][a-z0-9-]{1,40}$/;
-  const DEFAULT_FLAGS = ["--permission-mode", "auto", "--remote-control", "--add-dir", path.join(os.homedir(), "Desktop"), "--add-dir", sharedDir(), "--add-dir", workRoot(), "--model", "sonnet"];
+  // 桌面只有放了共用入口文件時才開給新對話
+  const DEFAULT_FLAGS = ["--permission-mode", "auto", "--remote-control", ...(startDocPath() ? ["--add-dir", path.join(os.homedir(), "Desktop")] : []), "--add-dir", sharedDir(), "--add-dir", workRoot(), "--model", "sonnet"];
   // Claude CLI 的穩定別名；既有背景對話不能用 --resume --model 切換（會產生副本），改用 setModel（閒置時打 /model）。
   const CLAUDE_MODELS = [
     { id: "sonnet", name: "Sonnet（預設，一般工作建議）" },
@@ -464,7 +478,7 @@ export function createConversations({ dataDir, logsDir, configPath, enqueuePlatf
         `這個對話由本機整合平台管理：被叫醒時可能開新對話、讀你的工作紀錄接手，所以請在 ${path.join(logDir, `${name}-Claude工作紀錄.md`)} 建立並維護工作紀錄（上下文摘要），重要決定都寫進去。` +
         `${startDoc ? `開始前先讀共用入口 ${startDoc}（依任務決定要不要往下讀）` : "開始工作"}${project?.files?.length ? `，以及專案「${project.name}」的文件：${project.files.join("、")}` : ""}${project?.conversations?.length ? `；這個專案原本的負責對話：${project.conversations.join("、")}（需要協作時經平台傳訊）` : ""}${fs.existsSync(rules) ? `；共用規範在 ${rules}` : ""}；需要使用者決定時用 ask-user-decision skill。使用者的第一則訊息：「${text.replace(/\s*[\r\n]+\s*/g, " ⏎ ")}」`;
       log(`建立新對話「${name}」（${requestedBy}）：${dir}${mv.ok ? "" : `；注意記憶體偏低：${mv.reason}`}`);
-      const r = await run(["--bg", "--name", name, ...flags, prompt], dir, 90000);
+      const { r } = await startWithoutUntrusted((f) => run(["--bg", "--name", name, ...f, prompt], dir, 90000), flags, { log });
       log(`claude --bg 輸出：code=${r.code} ${r.out.slice(0, 300)}`);
       const jobId = (r.out.match(/backgrounded\s*·\s*([0-9a-f]{8})/) || [])[1] || null;
       if (r.code !== 0 || !jobId) return { result: "failed", code: 502, reason: `啟動失敗：${r.out.slice(0, 200)}` };

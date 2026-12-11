@@ -49,9 +49,10 @@ async function setAdmin(body, button) {
   try {
     const r = await post("/api/setup/steward", body);
     if (r.needTrust) {
-      await post("/api/setup/action", { action: "claude-trust" });
-      say("已打開終端機。選「Yes（信任）」後視窗會自己關掉，再按一次「建立管理員」。");
-      waiting = true;
+      const t = await post("/api/setup/action", { action: "claude-trust" });
+      // 已經信任過（沒開視窗）卻還是失敗：把原因直接給使用者看
+      if (t.refresh) say(`沒有建立成功：${r.detail || r.message}`);
+      else { say(t.ok ? `${t.message}完成後再按一次「建立管理員」。` : t.message); waiting = true; }
     } else { if (r.ok) await load(); say(r.message || r.error); }
   } catch (e) { say(`連不上平台：${e.message}`); }
   button.disabled = false;

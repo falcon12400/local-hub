@@ -11,6 +11,7 @@ import { createLocalWeb } from "../src/local-web.mjs";
 import { serveTargets } from "../scripts/uninstall.mjs";
 import { spawn } from "node:child_process";
 import { isTrusted } from "../scripts/claude-trust.mjs";
+import { startWithoutUntrusted } from "../src/lifecycle/conversations.mjs";
 import { createSetupPage } from "../src/setup-page.mjs";
 import { applyConfig, doAction, fillRemoteConfig, installSkills, installStatusLine, installStopHook, launchAgentPlist, uninstall } from "../scripts/setup.mjs";
 
@@ -172,4 +173,29 @@ test("信任視窗：偵測到使用者按了信任就自動結束", async (t) =
   clearTimeout(timer);
   assert.equal(code, 0);
   assert.equal(isTrusted(path.join(dir, "sub"), config), true);
+});
+
+test("沒信任的 --add-dir 拿掉重試；工作資料夾沒信任則原樣回報", async () => {
+  const home = os.tmpdir(), desk = path.join(home, "Desktop"), work = path.join(home, "work");
+  const tries = [];
+  const run = async (flags) => { tries.push(flags); return flags.includes(desk) ? { code: 1, out: "Added folder not trusted: ~/Desktop. Leave out its --add-dir or,\nif you trust it" } : { code: 0, out: "backgrounded · 0123abcd" }; };
+  const { r, flags } = await startWithoutUntrusted(run, ["--add-dir", desk, "--add-dir", work, "--model", "sonnet"], { home });
+  assert.equal(r.code, 0);
+  assert.equal(tries.length, 2);
+  assert.deepEqual(flags, ["--add-dir", work, "--model", "sonnet"]);
+  const other = await startWithoutUntrusted(async () => ({ code: 1, out: "Workspace not trusted" }), ["--add-dir", work], { home });
+  assert.equal(other.r.code, 1);
+});
+
+test("建立管理員失敗：只有工作資料夾沒信任才要求去按信任", async () => {
+  const ask = async (error) => {
+    const page = createSetupPage({ root: os.tmpdir(), run: async () => ({}), admin: { listConversations: async () => [], setSteward: async () => ({ error }) } });
+    let body = null;
+    await page.handle({ method: "POST" }, {}, new URL("http://x/api/setup/steward"), { send: (_res, _code, b) => { body = b; }, readBody: async () => ({ create: true }) });
+    return body;
+  };
+  assert.equal((await ask("啟動失敗：Workspace not trusted")).needTrust, true);
+  const added = await ask("啟動失敗：Added folder not trusted: ~/Desktop.");
+  assert.equal(added.needTrust, undefined);
+  assert.match(added.message, /Desktop/);
 });
