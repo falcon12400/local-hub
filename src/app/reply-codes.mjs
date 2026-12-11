@@ -14,6 +14,16 @@ const CLI = fileURLToPath(new URL("../cli.mjs", import.meta.url));
 //   onMissing { remind: 漏寫時提醒補寫；suppressDone: 漏寫時不得視為完成、不發完成通知 }
 //   fix       提醒訊息裡「請補上」的格式說明
 //   rule      產生到共用記憶（CLAUDE.md）給對話看的規則
+// 三個狀態怎麼選（使用者：只給選項不給依據會亂選）。CLAUDE.md、漏寫提醒、開工訊息共用這一份。
+const STATUS_GUIDE = [
+  "由上往下判斷，符合第一個就用它：",
+  "1. `🏁 執行：需要使用者處理`：沒有使用者的決定、授權、資料或動作，這件事就做不下去。回覆裡要寫清楚請他做什麼。",
+  "2. `🏁 執行：進行中`：現在真的還有東西在跑或在等（背景工作、程式、另一個對話的回覆），之後你會接著回報。只是「打算接下來做」不算。",
+  "3. `🏁 執行：已完成`：其他情況。交代的事做完了或問題回答完了；順口問要不要做額外的事也算已完成。做不成、你也不會再試時，說明原因後也用這個。",
+];
+// 沒開記憶功能時沒有 CLAUDE.md 可讀：寫進開工訊息（指令參數不能換行）
+export const STATUS_LINE = ` ⏎ 【回覆規則】每則回覆的最後另起一行標示狀態，平台用它顯示燈號和通知使用者。${STATUS_GUIDE.join(" ⏎ ").replaceAll("`", "")} ⏎ `;
+
 export const REPLY_CODES = [
   {
     id: "memory",
@@ -42,10 +52,9 @@ export const REPLY_CODES = [
     onMissing: { remind: true, suppressDone: true },
     fix: "「🏁 執行：進行中」、「🏁 執行：已完成」或「🏁 執行：需要使用者處理」",
     rule: `## 執行狀態控制碼（使用者）
-**每則回覆**的最後另起一行標示目前狀態（平台會檢查，漏了會請你補，且沒寫就不會通知使用者）：
-- \`🏁 執行：進行中\`：工作還沒做完，這則只是進度。**不得**送系統通知，進度留在對話裡就好。
-- \`🏁 執行：已完成\`：這個工作做完、停下來了。平台會通知使用者。
-- \`🏁 執行：需要使用者處理\`：需要使用者決定或介入才能繼續。平台會通知使用者。
+**每則回覆**的最後另起一行標示目前狀態（平台會檢查，漏了會請你補，且沒寫就不會通知使用者）。
+${STATUS_GUIDE.join("\n")}
+「已完成」和「需要使用者處理」會通知使用者，「進行中」不會。
 要主動通知使用者時（POST /api/app/notifications）必須帶 \`status\`，只接受「已完成」或「需要使用者處理」，「進行中」會被拒絕。`,
   },
 ];
@@ -81,9 +90,6 @@ export function missingPolicy(problems) {
   const codes = problems.map((p) => codeById(p.id));
   return { remind: codes.some((c) => c.onMissing.remind), suppressDone: codes.some((c) => c.onMissing.suppressDone) };
 }
-
-// 沒開記憶功能時沒有 CLAUDE.md 可讀：狀態規則直接寫進開工訊息（一行，指令參數不能換行）
-export const STATUS_LINE = "每則回覆的最後另起一行標示狀態，三選一：「🏁 執行：進行中」「🏁 執行：已完成」「🏁 執行：需要使用者處理」（平台用它顯示燈號，沒寫不會算完成）。";
 
 // 給對話看的規則（產生到共用記憶 CLAUDE.md）
 export const renderRules = () => REPLY_CODES.map((c) => c.rule).join("\n\n");
