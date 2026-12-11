@@ -267,18 +267,22 @@ CREATE INDEX IF NOT EXISTS media_artifacts_conv ON media_artifacts (conv_id, cre
   const mediaQ = {
     byId: db.prepare("SELECT * FROM media_artifacts WHERE id = ?"),
     byConv: db.prepare("SELECT * FROM media_artifacts WHERE conv_id = ? ORDER BY created_at DESC LIMIT ?"),
+    sent: db.prepare("SELECT 1 FROM media_artifacts WHERE conv_id = ? AND lower(file) = lower(?)"),
     add: db.prepare("INSERT INTO media_artifacts (id, conv_id, project_id, file, title, caption, mime, size, source, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)"),
   };
   const sameOrChild = (child, root) => child === root || child.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
-  function realFile(raw) {
+  // anyType：傳一般檔案給使用者用；圖片顯示仍只收圖片
+  function realFile(raw, { anyType = false } = {}) {
     if (!raw || !path.isAbsolute(raw)) return { error: "path 必須是本機絕對路徑" };
-    let file; try { file = fs.realpathSync.native(path.resolve(raw)); } catch { return { error: "找不到圖片檔案" }; }
-    let st; try { st = fs.statSync(file); } catch { return { error: "找不到圖片檔案" }; }
+    let file; try { file = fs.realpathSync.native(path.resolve(raw)); } catch { return { error: "找不到檔案" }; }
+    let st; try { st = fs.statSync(file); } catch { return { error: "找不到檔案" }; }
     if (!st.isFile()) return { error: "path 必須是檔案" };
     if (SENSITIVE.test(file)) return { error: "這看起來是機密檔案，不能發布" };
-    if (st.size > 200 * 1048576) return { error: "圖片超過 200 MB" };
+    if (st.size > 200 * 1048576) return { error: "檔案超過 200 MB" };
+    let own = dataDir; try { own = fs.realpathSync.native(dataDir); } catch {}
+    if (sameOrChild(file.toLowerCase(), own.toLowerCase())) return { error: "平台自己的資料不能發布" };
     const mime = imageType(file);
-    if (!mime) return { error: "目前只支援 PNG、JPEG、WebP、GIF 圖片" };
+    if (!mime && !anyType) return { error: "目前只支援 PNG、JPEG、WebP、GIF 圖片" };
     return { file, st, mime };
   }
   function projectContaining(file, requestedId = null) {
@@ -304,19 +308,21 @@ CREATE INDEX IF NOT EXISTS media_artifacts_conv ON media_artifacts (conv_id, cre
   async function publishArtifact(input) {
     const convId = String(input.conversation || input.convId || "");
     if (!known(convId)) return { code: 404, error: "沒有這個對話" };
-    const f = realFile(String(input.path || ""));
+    const f = realFile(String(input.path || ""), { anyType: true });
     if (f.error) return { code: 400, error: f.error };
     const requestedProject = String(input.project || input.projectId || "").trim() || null;
     if (requestedProject && !projects.find(requestedProject)) return { code: 404, error: "沒有這個專案" };
     const pr = projectContaining(f.file, requestedProject);
-    if (!pr) return { code: 403, error: requestedProject ? "圖片不在這個專案的已授權資料夾中" : "圖片必須位於已登記專案的資料夾中；請帶 --project" };
     const id = `art_${crypto.randomBytes(12).toString("base64url")}`;
     const title = String(input.title || path.basename(f.file)).trim().slice(0, 160) || path.basename(f.file);
     const caption = String(input.caption || "").trim().slice(0, 1000) || null;
     const createdAt = iso();
-    mediaQ.add.run(id, convId, pr.id, f.file, title, caption, f.mime, f.st.size, "agent-published", createdAt);
-    timeline.addMedia(convId, id, title, createdAt);
-    return { code: 201, item: artifactView(mediaQ.byId.get(id)) };
+    // 專案資料夾裡的圖片走圖片卡；其他檔案放一則「傳送檔案」訊息，App／網頁原本就能下載
+    const card = Boolean(f.mime && pr);
+    mediaQ.add.run(id, convId, pr?.id || "", f.file, title, caption, card ? f.mime : "application/octet-stream", f.st.size, "agent-published", createdAt);
+    if (card) { timeline.addMedia(convId, id, title, createdAt); return { code: 201, item: artifactView(mediaQ.byId.get(id)) }; }
+    timeline.addFile(convId, id, [input.title ? title : null, caption, `傳送檔案：${f.file}`].filter(Boolean).join("\n"), createdAt);
+    return { code: 201, item: { id, conversationId: convId, title, size: f.st.size, fileName: path.basename(f.file), createdAt } };
   }
 
   // claude agents 要開一個程序，手機在聊天畫面也會輪詢狀態：同一份結果 3 秒內共用
@@ -839,7 +845,7 @@ ${body}`, "local-hub 代轉回覆"); }
         const convId = decodeURIComponent(mm[1]);
         if (!known(convId)) return err(res, 404, "conversation", "沒有這個對話");
         const limit = Math.max(1, Math.min(100, Number(url.searchParams.get("limit")) || 50));
-        return send(res, 200, { items: mediaQ.byConv.all(convId, limit).map(artifactView) });
+        return send(res, 200, { items: mediaQ.byConv.all(convId, limit).filter((r) => r.mime.startsWith("image/")).map(artifactView) });
       } }
       { const mm = p.match(/^\/app\/v1\/artifacts\/([A-Za-z0-9_-]+)$/); if (req.method === "GET" && mm) {
         const row = mediaQ.byId.get(mm[1]);
@@ -1053,10 +1059,10 @@ ${body}`, "local-hub 代轉回覆"); }
       if (req.method === "GET" && m) {
         // 對話用 SendUserFile 傳給使用者的檔案（只限紀錄裡真的傳過的；?download=1 下載）
         const convId = decodeURIComponent(m[1]);
-        if (!convId.startsWith("claude:") || !known(convId)) return err(res, 404, "conversation", "沒有這個對話");
+        if (!known(convId)) return err(res, 404, "conversation", "沒有這個對話");
         const want = url.searchParams.get("path") || "";
         const n = path.resolve(want || ".").toLowerCase();
-        const ok = want && !SENSITIVE.test(want) && sessionFiles(convState()[convId.slice(7)]).some((s) => toolPathsOf(s.file).some((t) => t.how === "sent" && path.resolve(t.path).toLowerCase() === n));
+        const ok = want && !SENSITIVE.test(want) && (Boolean(mediaQ.sent.get(convId, want)) || convId.startsWith("claude:") && sessionFiles(convState()[convId.slice(7)]).some((s) => toolPathsOf(s.file).some((t) => t.how === "sent" && path.resolve(t.path).toLowerCase() === n)));
         if (!ok) return err(res, 403, "file", "這個對話沒有傳過這個檔案");
         let st; try { st = fs.statSync(want); } catch {}
         if (!st || !st.isFile()) return err(res, 404, "file", "檔案已經不在了");

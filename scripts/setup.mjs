@@ -16,7 +16,7 @@ import { check as checkUpdate, writeStatus } from "./update.mjs";
 import { WIN, findClaudeSync, findCodexUnix, agyExePath, workRoot } from "../src/platform.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const SKILLS = ["local-hub-messaging", "ask-user-decision", "clickable-links"];
+const SKILLS = ["local-hub-messaging", "ask-user-decision", "clickable-links", "send-file"];
 const LABEL = "com.local-hub.server";
 
 const readJson = (f, fallback) => { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch (e) { if (e.code === "ENOENT") return fallback; throw new Error(`${f} 讀不懂，請先修好：${e.message}`); } };

@@ -99,7 +99,7 @@ else if (cmd === "dry-run") {
 } else if (cmd === "artifact") {
   const sub = process.argv[3];
   const arg = (k) => { const i = process.argv.indexOf(k); return i > 0 ? process.argv[i + 1] : undefined; };
-  if (sub !== "publish") { out({ error: "用法：artifact publish <對話> --path 圖片路徑 [--project 專案]" }); process.exitCode = 1; }
+  if (sub !== "publish") { out({ error: "用法：artifact publish <對話> --path 檔案路徑 [--title 標題] [--caption 說明] [--project 專案]" }); process.exitCode = 1; }
   else {
     const fs = await import("node:fs");
     const key = fs.readFileSync(path.join(root, "data", "relay.key"), "utf8").trim();

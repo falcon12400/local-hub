@@ -290,6 +290,7 @@ CREATE TABLE IF NOT EXISTS tl_meta (k TEXT PRIMARY KEY, v TEXT);`);
   // 平台自己知道、但對話紀錄裡沒有的狀態（例如 Antigravity 因額度用完根本沒收進訊息）→ 插一則狀態
   function addStatus(convId, id, prefix, detail, at = new Date().toISOString()) { return insert(convId, { id, role: "platform", kind: "status", at, text: `（${prefix}${shortError(String(detail || "失敗"))}）` }, "platform", 0); }
   // 明確發布的圖片產物：以獨立時間軸項目交給 App／Web 呈現，不從一般文字或絕對路徑猜測。
+  function addFile(convId, artifactId, text, at = new Date().toISOString()) { return insert(convId, { id: `file:${artifactId}`, role: "platform", kind: "message", at, text, source: "傳送檔案" }, "platform", 0); }
   function addMedia(convId, artifactId, title, at = new Date().toISOString()) { return insert(convId, { id: `media:${artifactId}`, role: "platform", kind: "media", at, text: title || "圖片產物", source: "媒體產物" }, "platform", 0); }
   // 某則送訊（relay id）進對話後的第一則「回合最終回覆」；對不到 relay id 時退回用送達時間
   const firstFinalAfterRelay = (convId, relayId, deliveredAt) => {
@@ -298,7 +299,7 @@ CREATE TABLE IF NOT EXISTS tl_meta (k TEXT PRIMARY KEY, v TEXT);`);
   };
   const lastFinal = (convId) => q.lastFinal.get(convId) || null;
   const codexTurnState = (convId) => q.lastTurn.get(convId) || null;
-  return { firstFinalAfterRelay, lastFinal, codexTurnState, refresh, page, lastSeq, lastUserAt, delivery, texts, addStatus, addMedia };
+  return { firstFinalAfterRelay, lastFinal, codexTurnState, refresh, page, lastSeq, lastUserAt, delivery, texts, addStatus, addMedia, addFile };
 }
 
 // 對話 → 紀錄檔清單（舊的在前）

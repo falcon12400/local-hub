@@ -673,3 +673,20 @@ test("平台受控工作會反映在對話狀態，且可由已配對裝置安�
   assert.equal((await call("POST", "/app/v1/jobs/nope/stop", { token: t, body: {} })).code, 404);
   jobs.items = [];
 });
+
+test("傳一般檔案：任何對話都能發布，手機從時間軸下載；機密與平台資料擋下", async () => {
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), "lh-send-"));
+  const doc = path.join(out, "行事曆.csv");
+  fs.writeFileSync(doc, "a,b\n1,2\n");
+  const made = await app.publishArtifact({ conversation: "claude:測試", path: doc, title: "整理好的行事曆" });
+  assert.equal(made.code, 201, made.error);
+  const { deviceToken: t } = await pair();
+  const r = await fetch(`${base}/app/v1/conversations/${C}/sent?download=1&path=${encodeURIComponent(fs.realpathSync.native(doc))}`, { headers: { ...ID, authorization: `Bearer ${t}` } });
+  assert.equal(r.status, 200);
+  assert.equal(await r.text(), "a,b\n1,2\n");
+  const other = path.join(out, "沒發布.csv"); fs.writeFileSync(other, "x");
+  assert.equal((await fetch(`${base}/app/v1/conversations/${C}/sent?path=${encodeURIComponent(other)}`, { headers: { ...ID, authorization: `Bearer ${t}` } })).status, 403);
+  const env = path.join(out, ".env"); fs.writeFileSync(env, "K=1");
+  assert.ok((await app.publishArtifact({ conversation: "claude:測試", path: env })).error);
+  fs.rmSync(out, { recursive: true, force: true });
+});
