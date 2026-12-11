@@ -24,6 +24,10 @@ const STATUS_GUIDE = [
 // 沒開記憶功能時沒有 CLAUDE.md 可讀：寫進開工訊息（指令參數不能換行）
 export const STATUS_LINE = ` ⏎ 【回覆規則】每則回覆的最後另起一行標示狀態，平台用它顯示燈號和通知使用者。${STATUS_GUIDE.join(" ⏎ ").replaceAll("`", "")} ⏎ `;
 
+// 要問使用者：技能是否被想起來全靠 AI 自己，所以開工訊息、CLAUDE.md、漏登記提醒都帶這一句（使用者）
+export const ASK_LINE = `需要使用者選擇、批准或回答才能繼續時，用 ask-user-decision 技能登記問題（node ${CLI} decision add …，問題會顯示在這個對話頁面上方，使用者在手機點選項就能回），不要只把問題寫在回覆文字裡。`;
+export const askReminderText = (at = "") => `【問使用者】你剛才的回覆${at ? `（${at}）` : ""}標了「🏁 執行：需要使用者處理」，但平台沒有收到登記的問題。${ASK_LINE}如果只是要使用者去做某個動作（登入、按確認等），不用登記，請忽略這則。`;
+
 export const REPLY_CODES = [
   {
     id: "memory",
@@ -92,7 +96,7 @@ export function missingPolicy(problems) {
 }
 
 // 給對話看的規則（產生到共用記憶 CLAUDE.md）
-export const renderRules = () => REPLY_CODES.map((c) => c.rule).join("\n\n");
+export const renderRules = () => [...REPLY_CODES.map((c) => c.rule), `## 要問使用者的時候\n${ASK_LINE}`].join("\n\n");
 
 // 漏寫提醒訊息
 export function reminderText(problems, at = "") {

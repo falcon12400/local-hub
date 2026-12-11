@@ -19,7 +19,7 @@ import { claudeModelFromFlags } from "../model-tier.mjs";
 import { claudeAttachSend } from "../relay/deliver.mjs";
 import { historyUrl } from "../history.mjs";
 import { findClaude, claudeHomeDir, codexHomeDir, workRoot, sharedDir, startDocPath, availableMemoryMB, defaultMinFreeMB } from "../platform.mjs";
-import { STATUS_LINE } from "../app/reply-codes.mjs";
+import { STATUS_LINE, ASK_LINE } from "../app/reply-codes.mjs";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const claudeConfigDir = claudeHomeDir();
@@ -190,7 +190,7 @@ export function createConversations({ dataDir, logsDir, configPath, enqueuePlatf
     return parts.length ? `【一起負責的對話】${parts.join("；")}。需要協作時經平台傳訊（local-hub send），並確認你的工作紀錄與自動記憶都有寫到這些合作對象與目前分工。` : "";
   }
 
-  const statusRule = () => (readJson(path.join(dataDir, "app-config.json"), {}).memory?.enabled === false ? STATUS_LINE : "");
+  const statusRule = () => (readJson(path.join(dataDir, "app-config.json"), {}).memory?.enabled === false ? STATUS_LINE : "") + ` ⏎ ${ASK_LINE} ⏎ `;
 
   function openingMessage(c, userText, userMessageId = null) {
     const cfg = config().wake || {};

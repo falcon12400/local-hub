@@ -382,7 +382,7 @@ CREATE INDEX IF NOT EXISTS media_artifacts_conv ON media_artifacts (conv_id, cre
   // 專案記憶／共用記憶（2026-11-24 使用者）：AI 每則回覆自己判斷要不要標「📝 記憶」，平台每 30 秒找新標記，有才合併
   // 平台提醒訊息（不叫醒睡著的 Claude；回覆控制碼漏寫、記憶旗標漏寫都走這裡）
   const remindConv = async (convId, text, from = "local-hub 回覆控制碼") => { const r = apiV1.sendMessage(convId, { from, text, origin: "platform", wake: "never" }); if (r.code >= 400) throw new Error(r.body?.error || String(r.code)); };
-  const memory = createMemory({ dataDir, projects, timeline, convState, config, log: (m) => console.log(`[${iso()}] [記憶] ${m}`),
+  const memory = createMemory({ dataDir, projects, timeline, convState, config, hasOpenQuestion: (id) => decisions.pendingFor(id).length > 0, log: (m) => console.log(`[${iso()}] [記憶] ${m}`),
     remind: (convId, text) => remindConv(convId, text) });
   if (!process.env.LOCAL_HUB_TEST) { setTimeout(() => memory.tick(), 90000); setInterval(() => memory.tick(), (config().memory?.scanSeconds ?? 30) * 1000); } // 訊號模式：每則回覆由 AI 自己判斷，平台 30 秒內接手
   // 專案頁的檔案清單最前面放專案記憶（App 看得到、可下載）

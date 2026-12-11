@@ -144,3 +144,25 @@ test("記憶關著：仍提醒漏寫的狀態燈，不收記憶、不呼叫模�
   assert.doesNotMatch(reminders[0], /📝/);
   assert.equal(fs.existsSync(path.join(home, "CLAUDE.md")), false);
 });
+
+test("標了需要使用者處理卻沒登記問題：提醒一次；已登記就不提醒", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lh-mem-ask-"));
+  const items = [];
+  const timeline = { refresh: async () => {}, lastSeq: () => 0, page: (id, { after }) => ({ items: items.filter((x) => x.seq > (after ?? 0)), hasMore: false }) };
+  const reminders = []; let open = false;
+  const mem = createMemory({ dataDir: dir, projects: { load: () => [] }, timeline, convState: () => ({ A: { cwd: dir } }),
+    config: () => ({ memory: { enabled: false, claudeHome: path.join(dir, "h"), root: path.join(dir, "m") } }),
+    runModel: async () => { throw new Error("不該呼叫模型"); }, remind: async (id, text) => reminders.push(text), hasOpenQuestion: () => open });
+  await mem.tick();
+  const reply = (seq, text) => items.push({ seq, role: "assistant", kind: "text", final: true, at: new Date().toISOString(), text });
+  reply(1, "要不要升級？\n🏁 執行：需要使用者處理");
+  await mem.tick();
+  assert.equal(reminders.length, 1);
+  assert.match(reminders[0], /ask-user-decision/);
+  reply(2, "還是要升級嗎？\n🏁 執行：需要使用者處理");
+  await mem.tick();
+  assert.equal(reminders.length, 1, "同一個對話 6 小時內只提醒一次");
+  open = true; reply(3, "已登記問題\n🏁 執行：需要使用者處理");
+  await mem.tick();
+  assert.equal(reminders.length, 1);
+});
