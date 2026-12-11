@@ -1,0 +1,27 @@
+# 執行資料與機密（配對權杖、金鑰、對話資料庫、額度快照）不進版本控管
+data/
+logs/
+/work/
+*.db
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.key
+*.keystore
+*.jks
+.env*
+
+# 依賴與建置產物
+node_modules/
+android-app/.gradle/
+android-app/.kotlin/
+android-app/build/
+android-app/app/build/
+android-app/dist/
+android-app/local.properties
+android-app/captures/
+.idea/
+*.iml
+
+# Claude Code 的 worktree（設定檔 .claude/settings.json 要進版控）
+.claude/worktrees/

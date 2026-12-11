@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>本機整合平台</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+  <section id="pair" class="screen hidden">
+    <div class="pair-box">
+      <h1>配對本機整合平台</h1>
+      <p class="muted">在跑平台的電腦上打開「開啟平台」捷徑會自動配對；或在那台電腦執行 node src/cli.mjs pair 取得配對碼（10 分鐘內有效、用一次就失效）。</p>
+      <label>配對碼<input id="pair-code" placeholder="ABCD-EFGH" autocomplete="off" autocapitalize="characters"></label>
+      <label>這台電腦的名稱<input id="pair-name" value="電腦網頁"></label>
+      <button id="pair-btn" class="primary">配對</button>
+      <p id="pair-msg" class="error"></p>
+    </div>
+  </section>
+
+  <section id="main" class="screen hidden">
+    <button id="menu-btn" title="額度與設定" aria-label="額度與設定">☰</button>
+    <aside id="side">
+      <header class="side-head">
+        <div class="tabs">
+          <button data-tab="conversations" class="tab active">💬 對話</button>
+          <button data-tab="projects" class="tab">📁 專案</button>
+        </div>
+        <div class="side-actions">
+          <button id="new-btn" title="建立新對話">＋ 新對話</button>
+        </div>
+      </header>
+      <button id="notify-btn" class="notify-btn" title="Notifications">🔔 <span id="notify-badge" class="hidden"></span></button>
+      <div id="memory-warn" class="warn hidden"></div>
+      <input id="filter" class="filter" placeholder="搜尋對話或專案">
+      <div id="conv-list-mode" class="list-mode">
+        <button data-mode="recent" class="active">最近交辦</button>
+        <button data-mode="group">平台分組</button>
+      </div>
+      <div id="list" class="list"></div>
+    </aside>
+    <main id="content">
+      <div id="empty" class="empty">選一個對話或專案</div>
+      <div id="chat" class="hidden">
+        <header class="chat-head">
+          <button id="back-btn" class="back">←</button>
+          <div class="chat-title"><div id="chat-name"></div><div id="chat-hub-id" class="hub-id muted small hidden"></div><div id="chat-state" class="muted small"></div></div>
+          <div id="chat-project-actions" class="chat-project-actions hidden"></div>
+          <button id="admin-btn" class="hidden" title="平台遇到卡住的對話時交給管理員處理">設為管理員</button>
+          <button id="model-btn" class="hidden" title="切換模型">模型</button>
+          <button id="fresh-btn" class="hidden" title="清掉上下文，讀工作紀錄接手">開新</button>
+        </header>
+        <section id="chat-questions" class="chat-questions hidden" aria-live="polite"></section>
+        <div id="banner" class="banner hidden"></div>
+        <div id="messages" class="messages"></div>
+        <div id="attach-list" class="attach-list"></div>
+        <footer class="composer" id="composer">
+          <label class="attach-btn" title="附加檔案">📎<input id="file-input" type="file" multiple hidden></label>
+          <textarea id="input" rows="2" placeholder="訊息（Enter 送出，Shift+Enter 換行）"></textarea>
+          <button id="send-btn" class="primary">送出</button>
+        </footer>
+        <div id="readonly" class="muted readonly hidden">這個對話在 Antigravity IDE 裡，這裡只能看。</div>
+      </div>
+      <div id="project" class="hidden"></div>
+    </main>
+  </section>
+</div>
+
+<dialog id="new-dialog">
+  <form method="dialog" id="new-form">
+    <h2>建立新對話</h2>
+    <div class="seg">
+      <label><input type="radio" name="provider" value="claude" checked> Claude</label>
+      <label><input type="radio" name="provider" value="antigravity"> Antigravity</label>
+    </div>
+    <label class="claude-only">對話名稱<input name="name" maxlength="40" placeholder="例：3D 列印嘗試"></label>
+    <label>模型<select name="model"><option value="">預設模型</option></select></label>
+    <label>第一則訊息：要它做什麼<textarea name="text" rows="4" maxlength="4000"></textarea></label>
+    <label>相關專案（建好後先讀這個專案的文件）<select name="project"><option value="">不指定</option></select></label>
+    <label class="claude-only">資料夾英文名（可空白）<input name="folder" pattern="[a-z0-9][a-z0-9-]{1,40}" placeholder="new-topic"></label>
+    <p class="muted small">建好後會先讀共用入口與專案文件，再處理你的訊息。</p>
+    <p id="new-msg" class="error"></p>
+    <menu><button value="cancel" formnovalidate>取消</button><button id="new-ok" value="ok" class="primary">建立</button></menu>
+  </form>
+</dialog>
+
+<dialog id="menu-dialog">
+  <form method="dialog">
+    <div class="menu-head"><h2>目錄</h2><button value="close" aria-label="關閉">✕</button></div>
+    <details id="quota-box">
+      <summary class="menu-row">📊 剩餘額度<span>點一下展開</span></summary>
+      <div id="quota">讀取中…</div>
+    </details>
+    <button id="admin-open" type="button" class="menu-row hidden">★ 打開管理員對話<span class="admin-info"></span></button>
+    <button id="admin-create" type="button" class="menu-row">★ 建立管理員對話<span class="admin-info">讀取中…</span></button>
+    <a id="setup-link" class="menu-row" href="http://127.0.0.1:8702/setup" target="_blank" rel="noopener">⚙ 設定<span>只能在跑平台的那台電腦上打開</span></a>
+    <details id="theme-box">
+      <summary class="menu-row">📱 這台裝置<span>外觀、配對</span></summary>
+      <div id="theme-toggle" class="theme-toggle"></div>
+      <button id="unpair-btn" type="button" class="menu-row danger">移除配對<span id="device-info"></span></button>
+    </details>
+    <div id="links"></div>
+  </form>
+</dialog>
+
+<dialog id="notify-dialog">
+  <form method="dialog">
+    <h2>通知</h2>
+    <div id="notifications"></div>
+    <menu><button value="close" class="primary">關閉</button></menu>
+  </form>
+</dialog>
+
+<script src="markdown-table.js"></script>
+<script src="conversation-links.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

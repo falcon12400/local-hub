@@ -1,0 +1,210 @@
+// local-hub 指令：
+//   node src/cli.mjs start        確保伺服器在背景執行
+//   node src/cli.mjs status       看接回功能的狀態
+//   node src/cli.mjs check        請伺服器立即檢查一次
+//   node src/cli.mjs dry-run      在本程序試跑一次（只判斷、不接回、不改狀態）
+//   node src/cli.mjs reset-halt   解除停機狀態（先人工確認原因）
+//   node src/cli.mjs list                        管理中的對話與狀態（凍結、睡著…）
+//   node src/cli.mjs wake <名稱>                  叫醒（凍結中就解凍，睡著就接回）
+//   node src/cli.mjs fresh <名稱> [--from 來源]       已在執行的對話開新對話（只送 /clear，sessionId 換新後才送開工訊息）
+//   node src/cli.mjs ids | relink <hub:編號> <claude:名稱|codex:<id>|agy:<id>>  固定對話編號：查詢／改指向接手的對話
+//   node src/cli.mjs send <hub:編號|名稱|codex:<threadId>|agy:<id>> <內容> [--from 來源]  經平台送訊（Claude 睡著自動叫醒；Codex 不必開 App）
+//   node src/cli.mjs decision add <專案> --from <對話> --question "…" [--option "…"]  登記待使用者決定的事項
+//   node src/cli.mjs decision task <專案> --from <對話> --title "…" [--text "…"] [--assignee <對話>]  登記待辦
+//   node src/cli.mjs restart --notify <你的對話>  申請安全重啟：平台接手等回合結束＋安靜期後重啟並通知；申請者送出後直接結束回合
+//   node src/cli.mjs decision note <專案> --from <對話> --title "…" [--text "…"] [--assignee <對話>]  登記備忘
+//   node src/cli.mjs decision list [<專案>] [--status <狀態>]          列出專案事項
+//   node src/cli.mjs decision comment <編號> --from <對話> --text "…"  新增留言（任何對話都可以）
+//   node src/cli.mjs decision update <編號> --from <對話> [--status <狀態>] [--assignee <對話>]  更新狀態／負責人
+//   node src/cli.mjs decision cancel <編號> --from <對話>             取消（只有發起的對話可以）
+//   node src/cli.mjs artifact publish <對話> --path "…" [--project <專案>] [--title "…"] [--caption "…"]  發布做好的圖片到對話
+//   node src/cli.mjs progress attach <專案> --file "絕對路徑.jsonl" [--title "…"] | list [<專案>] | detach <來源 id>
+//   node src/cli.mjs job run <對話> --cwd <絕對資料夾> -- <程式> [參數…]  由平台執行並追蹤長工作
+//   node src/cli.mjs job list [--owner <對話>] [--active] | show <id> | stop <id> | waiting <id> --reason "…" | heartbeat <id> [--note "…"] | note <id> --text "…" | complete <id> [--status completed|failed] [--summary "…"]
+//   node src/cli.mjs publish-apk [說明]              把剛建好的 debug APK 發布給手機 App 的「檢查更新」
+//   node src/cli.mjs open                        在這台電腦打開網頁版（自動配對）
+//   node src/cli.mjs pair                        產生手機 App 配對碼（一次性，10 分鐘有效）
+//   node src/cli.mjs devices                     已配對的手機
+//   node src/cli.mjs revoke <deviceId>           撤銷手機（權杖立即失效）
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { ensureRunning, api } from "./launch-lib.mjs";
+import { createKeeper } from "./lifecycle/keeper.mjs";
+import { createProjectProgress } from "./app/project-progress.mjs";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const cmd = process.argv[2] || "status";
+const out = (x) => console.log(JSON.stringify(x, null, 2));
+
+if (cmd === "start") out(await ensureRunning(root));
+else if (cmd === "status") out(await api("GET", "/api/lifecycle"));
+else if (cmd === "check") out(await api("POST", "/api/lifecycle/check"));
+else if (cmd === "reset-halt") out(await api("POST", "/api/lifecycle/reset-halt"));
+else if (cmd === "dry-run") {
+  const k = createKeeper({ dataDir: path.join(root, "data"), logsDir: path.join(root, "logs"), configPath: path.join(root, "data", "lifecycle-config.json") });
+  out(await k.checkOnce({ forceDryRun: true }));
+} else if (["list", "wake", "fresh", "send", "ids", "relink"].includes(cmd)) {
+  const fs = await import("node:fs");
+  const key = fs.readFileSync(path.join(root, "data", "relay.key"), "utf8").trim();
+  const H = { "content-type": "application/json", "x-requested-with": "local-hub", "x-relay-key": key };
+  const base = "http://127.0.0.1:8702/api/v1";
+  const name = process.argv[3];
+  // codex:<threadId>／agy:<id>／claude:<名稱> 照原樣；只給名稱就當 Claude（2026-11-24 修正：以前一律加 claude:，送給 Codex 會變成 claude:codex:…）
+  const convId = /^(claude|codex|agy|hub):/.test(name || "") ? name : `claude:${name}`;
+  const fi = process.argv.indexOf("--from");
+  const from = fi > 0 ? process.argv[fi + 1] : "cli";
+  try {
+    if (cmd === "ids") out(await (await fetch(`${base}/ids`)).json());
+    else if (cmd === "relink") out(await (await fetch(`${base}/ids/relink`, { method: "POST", headers: H, body: JSON.stringify({ id: name, target: process.argv[4] }) })).json());
+    else if (cmd === "list") out(await (await fetch(`${base}/conversations`)).json());
+    else if (cmd === "wake") out(await (await fetch(`${base}/conversations/${encodeURIComponent(convId)}/wake`, { method: "POST", headers: H, body: JSON.stringify({ requestedBy: from }) })).json());
+    else if (cmd === "fresh") out(await (await fetch(`${base}/conversations/${encodeURIComponent(convId)}/fresh`, { method: "POST", headers: H, body: JSON.stringify({ requestedBy: from }) })).json());
+    else out(await (await fetch(`${base}/conversations/${encodeURIComponent(convId)}/messages`, { method: "POST", headers: H, body: JSON.stringify({ from, text: process.argv[4], origin: "agent", wake: "auto" }) })).json());
+  } catch (e) { out({ error: `連不到 local-hub：${e.message}` }); }
+} else if (cmd === "restart") {
+  // restart request [--notify <對話>]：申請安全重啟，平台接手（獨立協調器），申請者送出後直接結束回合
+  const fs = await import("node:fs");
+  const key = fs.readFileSync(path.join(root, "data", "relay.key"), "utf8").trim();
+  const ni = process.argv.indexOf("--notify");
+  const r = await fetch("http://127.0.0.1:8702/api/restart/request", { method: "POST", headers: { "content-type": "application/json", "x-requested-with": "local-hub", "x-relay-key": key }, body: JSON.stringify({ notify: ni > 0 ? process.argv[ni + 1] : null }) });
+  out(await r.json());
+} else if (cmd === "decision") {
+  // decision add（預設 decision）／task／note <專案> --from <發起對話> --title "…" --text "…" --assignee <負責對話>
+  const arg = (k) => { const i = process.argv.indexOf(k); return i > 0 ? process.argv[i + 1] : undefined; };
+  const all = (k) => process.argv.flatMap((v, i) => (v === k ? [process.argv[i + 1]] : [])).filter(Boolean);
+  const base = "http://127.0.0.1:8702/api/v1/decisions";
+  const fsm = await import("node:fs");
+  const H = { "content-type": "application/json", "x-requested-with": "local-hub", "x-relay-key": fsm.readFileSync(path.join(root, "data", "relay.key"), "utf8").trim() };
+  try {
+    const sub = process.argv[3];
+    if (sub === "add" || sub === "task" || (sub === "note" && !/^\d+$/.test(process.argv[4] || ""))) {
+      const kind = sub === "add" ? (arg("--kind") || "decision") : sub;
+      const body = arg("--text") || arg("--body") || arg("--question") || arg("--title");
+      out(await (await fetch(base, { method: "POST", headers: H, body: JSON.stringify({ project: process.argv[4], from: arg("--from"), kind, title: arg("--title"), body, question: arg("--question"), options: all("--option"), assignee: arg("--assignee"), background: arg("--background"), next: arg("--next"), files: all("--file") }) })).json());
+    }
+    else if (process.argv[3] === "cancel") out(await (await fetch(`${base}/${process.argv[4]}/cancel`, { method: "POST", headers: H, body: JSON.stringify({ by: arg("--from") }) })).json());
+    else if (sub === "note") out(await (await fetch(`${base}/${process.argv[4]}/note`, { method: "POST", headers: H, body: JSON.stringify({ by: arg("--from"), text: arg("--text") }) })).json());
+    else if (sub === "comment") out(await (await fetch(`${base}/${process.argv[4]}/comment`, { method: "POST", headers: H, body: JSON.stringify({ by: arg("--from"), text: arg("--text") }) })).json());
+    else if (sub === "update") {
+      const body = { by: arg("--from") };
+      if (arg("--status") !== undefined) body.status = arg("--status");
+      if (arg("--assignee") !== undefined) body.assignee = arg("--assignee");
+      out(await (await fetch(`${base}/${process.argv[4]}`, { method: "POST", headers: H, body: JSON.stringify(body) })).json());
+    } else {
+      const project = process.argv[4]?.startsWith("--") ? undefined : process.argv[4];
+      const q = new URLSearchParams(); if (project) q.set("project", project); if (arg("--status")) q.set("status", arg("--status"));
+      out(await (await fetch(base + (q.size ? `?${q}` : ""))).json());
+    }
+  } catch (e) { out({ error: `連不到 local-hub：${e.message}` }); }
+} else if (cmd === "artifact") {
+  const sub = process.argv[3];
+  const arg = (k) => { const i = process.argv.indexOf(k); return i > 0 ? process.argv[i + 1] : undefined; };
+  if (sub !== "publish") { out({ error: "用法：artifact publish <對話> --path 圖片路徑 [--project 專案]" }); process.exitCode = 1; }
+  else {
+    const fs = await import("node:fs");
+    const key = fs.readFileSync(path.join(root, "data", "relay.key"), "utf8").trim();
+    const body = { conversation: process.argv[4], path: arg("--path"), project: arg("--project"), title: arg("--title"), caption: arg("--caption") };
+    try {
+      const r = await fetch("http://127.0.0.1:8702/api/app/artifacts", { method: "POST", headers: { "content-type": "application/json", "x-requested-with": "local-hub", "x-relay-key": key }, body: JSON.stringify(body) });
+      const j = await r.json(); out(j); if (!r.ok) process.exitCode = 1;
+    } catch (e) { out({ error: `連不到 local-hub：${e.message}` }); process.exitCode = 1; }
+  }
+} else if (cmd === "progress") {
+  // 來源綁定只由本機 CLI 寫入；手機／網頁 API 只回傳消毒後的摘要，不能借此讀任意本機檔案。
+  const sub = process.argv[3];
+  const arg = (key) => { const i = process.argv.indexOf(key); return i > 0 ? process.argv[i + 1] : undefined; };
+  const progress = createProjectProgress({ dataDir: path.join(root, "data") });
+  try {
+    if (sub === "attach") out(progress.attach({ project: process.argv[4], sourceFile: arg("--file"), title: arg("--title") }));
+    else if (sub === "list") out({ items: progress.list(process.argv[4]?.startsWith("--") ? undefined : process.argv[4]), configured: progress.configured() });
+    else if (sub === "detach") out(progress.detach(process.argv[4]));
+    else throw new Error("用法：progress attach <專案> --file <絕對路徑> [--title …] | list [<專案>] | detach <來源 id>");
+  } catch (e) { out({ error: e.message }); process.exitCode = 1; }
+} else if (cmd === "job") {
+  const fs = await import("node:fs");
+  const sub = process.argv[3];
+  const arg = (key) => { const i = process.argv.indexOf(key); return i > 0 ? process.argv[i + 1] : undefined; };
+  const key = fs.readFileSync(path.join(root, "data", "relay.key"), "utf8").trim();
+  const H = { "content-type": "application/json", "x-requested-with": "local-hub", "x-relay-key": key };
+  const base = "http://127.0.0.1:8702/api/jobs";
+  try {
+    let response;
+    if (sub === "run") {
+      const sep = process.argv.indexOf("--");
+      if (sep < 0 || !process.argv[4] || !arg("--cwd") || !process.argv[sep + 1]) throw new Error("用法：job run <對話> --cwd <絕對資料夾> -- <程式> [參數…]");
+      const body = { owner: process.argv[4], cwd: arg("--cwd"), title: arg("--title"), project: arg("--project"), command: process.argv[sep + 1], args: process.argv.slice(sep + 2) };
+      response = await fetch(base, { method: "POST", headers: H, body: JSON.stringify(body) });
+    } else if (sub === "list") {
+      const q = new URLSearchParams(); if (arg("--owner")) q.set("owner", arg("--owner")); if (process.argv.includes("--active")) q.set("active", "1");
+      response = await fetch(base + (q.size ? `?${q}` : ""), { headers: H });
+    } else if (sub === "show") response = await fetch(`${base}/${encodeURIComponent(process.argv[4] || "")}`, { headers: H });
+    else if (sub === "stop") response = await fetch(`${base}/${encodeURIComponent(process.argv[4] || "")}/stop`, { method: "POST", headers: H, body: "{}" });
+    else if (sub === "waiting") response = await fetch(`${base}/${encodeURIComponent(process.argv[4] || "")}/waiting`, { method: "POST", headers: H, body: JSON.stringify({ reason: arg("--reason") }) });
+    else if (sub === "heartbeat") response = await fetch(`${base}/${encodeURIComponent(process.argv[4] || "")}/heartbeat`, { method: "POST", headers: H, body: JSON.stringify({ note: arg("--note") }) });
+    else if (sub === "note") response = await fetch(`${base}/${encodeURIComponent(process.argv[4] || "")}/note`, { method: "POST", headers: H, body: JSON.stringify({ text: arg("--text") }) });
+    else if (sub === "complete") {
+      const exitCode = arg("--exit-code");
+      response = await fetch(`${base}/${encodeURIComponent(process.argv[4] || "")}/complete`, { method: "POST", headers: H, body: JSON.stringify({ status: arg("--status") || "completed", summary: arg("--summary"), ...(exitCode === undefined ? {} : { exitCode: Number(exitCode) }) }) });
+    }
+    else throw new Error("未知 job 指令");
+    out(await response.json()); if (!response.ok) process.exitCode = 1;
+  } catch (e) { out({ error: `工作指令失敗：${e.message}` }); process.exitCode = 1; }
+} else if (cmd === "ephemeral") {
+  // Stateless local inference.  It never creates a local-hub conversation.
+  const fs = await import("node:fs");
+  const arg = (key) => { const i = process.argv.indexOf(key); return i > 0 ? process.argv[i + 1] : undefined; };
+  const all = (key) => process.argv.flatMap((value, i) => value === key && process.argv[i + 1] ? [process.argv[i + 1]] : []);
+  const key = fs.readFileSync(path.join(root, "data", "relay.key"), "utf8").trim();
+  const body = { task: arg("--task") || "general", prompt: arg("--prompt"), model: arg("--model") || "fast", images: all("--image"), caller: arg("--from") || "cli", sync: !process.argv.includes("--async") };
+  if (arg("--system")) body.systemPrompt = arg("--system");
+  let contextOk = true;
+  if (arg("--context")) { try { body.context = JSON.parse(arg("--context")); } catch { out({ error: "--context 必須是 JSON 物件" }); contextOk = false; process.exitCode = 1; } }
+  if (arg("--timeout")) body.timeoutSeconds = Number(arg("--timeout"));
+  if (contextOk) try {
+    const r = await fetch("http://127.0.0.1:8702/api/v1/tasks/ephemeral", { method: "POST", headers: { "content-type": "application/json", "x-requested-with": "local-hub", "x-relay-key": key }, body: JSON.stringify(body) });
+    out(await r.json()); if (!r.ok) process.exitCode = 1;
+  } catch (e) { out({ error: `無法連線 local-hub：${e.message}` }); process.exitCode = 1; }
+} else if (cmd === "publish-apk") {
+  const fs = await import("node:fs"); const crypto = await import("node:crypto");
+  const out1 = path.join(root, "android-app", "app", "build", "outputs", "apk", "debug");
+  const meta = JSON.parse(fs.readFileSync(path.join(out1, "output-metadata.json"), "utf8")).elements[0];
+  const src = path.join(out1, meta.outputFile);
+  const dist = path.join(root, "android-app", "dist"); fs.mkdirSync(dist, { recursive: true });
+  const buf = fs.readFileSync(src);
+  const rel = { versionCode: meta.versionCode, versionName: meta.versionName, size: buf.length, sha256: crypto.createHash("sha256").update(buf).digest("hex"), publishedAt: new Date().toISOString(), notes: process.argv.slice(3).join(" ") };
+  // 每版一個檔名：手機正在下載舊版時，舊檔被占用也不影響發布（Windows 不能覆蓋使用中的檔案）
+  rel.file = `app-${meta.versionCode}.apk`;
+  fs.writeFileSync(path.join(dist, rel.file + ".tmp"), buf); fs.renameSync(path.join(dist, rel.file + ".tmp"), path.join(dist, rel.file));
+  // 只留最新 3 版（刪不掉的＝正在下載，下次再清）
+  for (const f of fs.readdirSync(dist).filter((n) => /^app(-\d+)?\.apk$/.test(n) && n !== rel.file).sort((a, b) => (parseInt(b.slice(4)) || 0) - (parseInt(a.slice(4)) || 0)).slice(2)) { try { fs.unlinkSync(path.join(dist, f)); } catch {} }
+  fs.writeFileSync(path.join(dist, "release.json"), JSON.stringify(rel, null, 2));
+  // 版本控管（本機 git）：工作區乾淨就打 tag app-v<版本>；有沒 commit 的改動就提醒，不自動 commit
+  const { execFileSync } = await import("node:child_process");
+  const git = (...a) => execFileSync("git", ["-C", root, ...a], { encoding: "utf8" }).trim();
+  try {
+    if (git("status", "--porcelain")) rel.git = "有還沒 commit 的改動：請先 commit，再執行 git tag app-v" + meta.versionName;
+    else { git("tag", "-a", `app-v${meta.versionName}`, "-m", `Android app ${meta.versionName}：${rel.notes}`); rel.git = `已打 tag app-v${meta.versionName}`; }
+  } catch (e) { rel.git = "git 失敗：" + String(e.message).split(/\r?\n/)[0]; }
+  out(rel);
+} else if (cmd === "pair") out(await api("POST", "/api/app/pairing"));
+else if (cmd === "open") {
+  // 在跑平台的電腦上打開網頁版（本機網址，不經 Tailscale），順便帶一次性配對碼
+  const { spawn } = await import("node:child_process");
+  const base = `http://127.0.0.1:${process.env.PORT || 8702}`;
+  const pc = await api("POST", "/api/app/pairing");
+  const url = `${base}/web/${pc.code ? `#pair=${pc.code}` : ""}`;
+  const [exe, args] = process.platform === "win32" ? ["rundll32", ["url.dll,FileProtocolHandler", url]] : [process.platform === "darwin" ? "open" : "xdg-open", [url]];
+  spawn(exe, args, { stdio: "ignore", detached: true }).unref();
+  out({ opened: `${base}/web/` });
+}
+else if (cmd === "activity") {
+  // activity [<對話>] [--since 1h|ISO] [--type state|message|ask-finding|peek|restart] [--limit N] [--summary]：活動時間軸（誰何時忙、訊息各階段、重啟等待、讀視窗檢測）
+  const arg = (k) => { const i = process.argv.indexOf(k); return i > 0 ? process.argv[i + 1] : undefined; };
+  const conv = process.argv[3] && !process.argv[3].startsWith("--") ? process.argv[3] : undefined;
+  if (process.argv.includes("--summary")) out(await api("GET", `/api/app/activity/summary?since=${encodeURIComponent(arg("--since") || "24h")}`));
+  else out(await api("GET", `/api/app/activity?since=${encodeURIComponent(arg("--since") || "1h")}${conv ? `&conv=${encodeURIComponent(conv)}` : ""}${arg("--type") ? `&type=${arg("--type")}` : ""}${arg("--limit") ? `&limit=${arg("--limit")}` : ""}`));
+}
+else if (cmd === "devices") out(await api("GET", "/api/app/devices"));
+else if (cmd === "revoke") out(await api("POST", `/api/app/devices/${encodeURIComponent(process.argv[3] || "")}/revoke`));
+else { console.log("未知指令：" + cmd); process.exitCode = 1; }
+process.exit();

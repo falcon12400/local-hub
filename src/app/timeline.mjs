@@ -1,0 +1,319 @@
+// 手機 App 用的訊息索引（2026-11-22，契約見 PROJECT-STATUS.md「待 App 對接」）。
+// 把 Claude jsonl／Codex rollout 逐步讀進 data\app.sqlite，給每個對話一個單調遞增的 seq。
+// - 只讀紀錄檔，不修改；依檔案位移逐步讀（只處理完整的行），不必每次整份解析。
+// - 只收使用者訊息、助理文字、必要的系統狀態；工具內容不收，只記數量。
+// - item 寫入後不再改內容（只有 final 旗標會補上），App 可以安心用 seq 增量同步。
+import fs from "node:fs";
+import { transcriptPath } from "../lifecycle/transcript.mjs";
+import { rolloutPath } from "../codex/adapter.mjs";
+import { transcriptFile as agyTranscript, userRequestText } from "../agy/adapter.mjs";
+import { cleanUser } from "../history.mjs";
+
+const CHUNK = 4 * 1024 * 1024;
+const HEAD_RE = /^\[(local-hub|agent-relay) #(\d+)\]【([^】]*)】\s*/;
+
+// 平台加的開頭 → { role, source, relayId, text }
+export function parseHead(text) {
+  const m = text.match(HEAD_RE);
+  if (!m) return { role: "user", source: null, relayId: null, text };
+  const inner = m[3];
+  const body = text.slice(m[0].length).replace(/ ⏎ /g, "\n").trim();
+  const relayId = m[1] === "local-hub" ? Number(m[2]) : null;
+  if (/^使用者本人經手機/.test(inner)) return { role: "user", source: "手機", relayId, text: body };
+  if (/平台例行/.test(inner)) {
+    // 叫醒時使用者的訊息併在開工訊息裡送出：時間軸把它顯示成使用者那則（排在 AI 回覆前面、App 的待送訊息能對上）
+    const w = body.match(/^【平台例行：叫醒】[\s\S]*?讀完後處理使用者的訊息(?:（local-hub #(\d+)）)?：「([\s\S]*)」\s*$/);
+    if (w) return { role: "user", source: w[1] ? "手機" : null, relayId: w[1] ? Number(w[1]) : null, text: w[2].trim() };
+    return { role: "platform", source: "local-hub", relayId, text: body };
+  }
+  const src = (inner.match(/來源：(?:local-hub／)?([^｜】]+)/) || [])[1] || "程式";
+  return { role: "agent", source: src.trim(), relayId, text: body };
+}
+
+// 終端機裡沒送出的文字會和下一則黏在一起送出（2026-12-08 #1732）：一則紀錄裡有多個平台開頭就拆開。
+// 平台拒收內文含開頭格式的訊息，所以第二個開頭一定是黏上來的另一則。
+const NEXT_HEAD = /(?=\[local-hub #\d+\]【)/;
+export function splitMerged(it) {
+  if (!it.relayId || it.role === "assistant" || !it.text) return [it];
+  const [first, ...rest] = it.text.split(NEXT_HEAD);
+  if (!rest.length) return [it];
+  const seen = new Set([it.relayId]), out = [{ ...it, text: first.trim() }];
+  for (const seg of rest) {
+    const h = parseHead(seg);
+    if (!h.relayId || seen.has(h.relayId)) continue;
+    seen.add(h.relayId);
+    out.push({ ...it, id: `${it.id}#${h.relayId}`, role: h.role, source: h.source, relayId: h.relayId, text: h.text });
+  }
+  return out;
+}
+
+// Claude jsonl 的一行 → item 或 null；tools 回報工具呼叫次數
+function claudeEntry(e) {
+  // 對方工作中途送進來的訊息（手機 App、平台送訊、Remote Control）記成 attachment／queued_command，不是一般的 user（2026-11-22 發現）
+  if (e.type === "attachment" && e.attachment?.type === "queued_command" && !e.isSidechain && e.uuid) {
+    // prompt 可能是字串，或內容陣列（文字＋圖片）
+    const p = e.attachment.prompt;
+    const t = typeof p === "string" ? p : Array.isArray(p) ? [p.filter((x) => x.type === "text").map((x) => x.text).join("\n"), p.some((x) => x.type === "image") ? "（圖片）" : ""].filter(Boolean).join("\n") : "";
+    const u = cleanUser(t);
+    if (!u.text) return null;
+    const h = parseHead(u.text);
+    return { id: `c:${e.uuid}`, role: h.role, kind: "text", at: e.attachment.timestamp || e.timestamp, text: h.text, source: h.source, relayId: h.relayId };
+  }
+  if (e.isSidechain || (e.type !== "user" && e.type !== "assistant") || !e.uuid) return null;
+  const c = e.message?.content;
+  if (e.isCompactSummary) return { id: `c:${e.uuid}`, role: "platform", kind: "compact", at: e.timestamp, text: "（Claude Code 自動壓縮了上下文）" };
+  if (e.type === "user") {
+    if (e.isMeta) return null;
+    const t = typeof c === "string" ? c : Array.isArray(c) ? c.filter((x) => x.type === "text").map((x) => x.text).join("\n") : "";
+    if (!t) return null;
+    const u = cleanUser(t);
+    if (!u.text) return null;
+    if (u.kind === "command") return { id: `c:${e.uuid}`, role: "platform", kind: "status", at: e.timestamp, text: u.text, source: "指令" };
+    const h = parseHead(u.text);
+    return { id: `c:${e.uuid}`, role: h.role, kind: "text", at: e.timestamp, text: h.text, source: h.source, relayId: h.relayId };
+  }
+  const tools = Array.isArray(c) ? c.filter((x) => x.type === "tool_use").length : 0;
+  let text = Array.isArray(c) ? c.filter((x) => x.type === "text").map((x) => x.text).join("\n").trim() : typeof c === "string" ? c.trim() : "";
+  // 用 SendUserFile 傳給使用者的檔案（2026-11-23 使用者：對話說傳了圖，App 卻看不到）
+  const sent = Array.isArray(c) ? c.filter((x) => x.type === "tool_use" && x.name === "SendUserFile" && x.input) : [];
+  if (sent.length) text = [text, ...sent.flatMap((x) => [x.input.caption ? String(x.input.caption) : null, ...[].concat(x.input.files || []).map((f) => `傳送檔案：${f}`)])].filter(Boolean).join("\n");
+  if (!text) return { tools };
+  return { id: `c:${e.uuid}`, role: "assistant", kind: "text", at: e.timestamp, text, tools, final: e.message?.stop_reason === "end_turn" && !tools };
+}
+
+// Antigravity transcript.jsonl 的一行 → item 或 null（USER_INPUT／PLANNER_RESPONSE；其他步驟算工具）
+function agyEntry(o) {
+  const id = `g:${o.created_at}:${o.step_index}:${o.type}`;
+  if (o.type === "USER_INPUT") {
+    const t = userRequestText(o.content); if (!t) return null;
+    const h = parseHead(t);
+    return { id, role: h.role, kind: "text", at: o.created_at, text: h.text, source: h.source, relayId: h.relayId };
+  }
+  if (o.type === "PLANNER_RESPONSE") {
+    const t = String(o.content || "").trim();
+    const tools = Array.isArray(o.tool_calls) ? o.tool_calls.length : 0;
+    return t ? { id, role: "assistant", kind: "text", at: o.created_at, text: t, tools, final: !tools } : (tools ? { tools } : null);
+  }
+  if (o.source === "MODEL" || /TOOL|COMMAND|FILE|SEARCH|BROWSER/.test(String(o.type))) return { tools: 1 };
+  return null;
+}
+
+// Codex rollout 的一行 → item、turn lifecycle event 或 null
+function codexEntry(o) {
+  const p = o.payload || {};
+  if (o.type === "event_msg" && p.type === "task_started") return { taskStarted: true, at: o.timestamp, key: p.turn_id };
+  if (o.type === "event_msg" && (p.type === "task_complete" || p.type === "turn_aborted")) return { taskComplete: true, aborted: p.type === "turn_aborted", at: o.timestamp, key: p.turn_id, error: p.error?.message ? String(p.error.message) : null };
+  if (o.type !== "response_item") return null;
+  if (p.type === "function_call" || p.type === "custom_tool_call" || p.type === "local_shell_call") return { tools: 1 };
+  if (p.type !== "message" || !p.id) return null;
+  const raw = (p.content || []).map((x) => x.text || "").join("").trim();
+  if (p.role === "user") {
+    const t = raw.replace(/^(\s*<([a-z_]+)>[\s\S]*?<\/\2>)+/, "").trim(); // 去掉開頭的 <environment_context> 等系統區塊
+    if (!t) return null;
+    const h = parseHead(t);
+    return { id: `x:${p.id}`, role: h.role, kind: "text", at: o.timestamp, text: h.text, source: h.source, relayId: h.relayId };
+  }
+  if (p.role === "assistant" && raw) return { id: `x:${p.id}`, role: "assistant", kind: "text", at: o.timestamp, text: raw };
+  return null;
+}
+
+// 錯誤訊息縮短成一句（額度用完的 Codex 訊息很長、還帶網址）
+function shortError(m) {
+  // Antigravity：RESOURCE_EXHAUSTED … Individual quota reached … Resets in 4h34m33s（使用者）
+  if (/quota reached|RESOURCE_EXHAUSTED/i.test(m)) { const t = m.match(/Resets in\s*(?:(\d+)h)?\s*(?:(\d+)m)?/i); return `額度用完${t ? `（約 ${t[1] ? `${t[1]} 小時 ` : ""}${t[2] || 0} 分後恢復）` : ""}`; }
+  if (/usage limit/i.test(m)) { const t = m.match(/try again at ([^.]+(?:\.\s*\d+\s*(?:AM|PM))?)/i); return `額度用完${t ? `（${t[1].trim()} 後可再試）` : ""}`; }
+  return m.replace(/https?:\/\/\S+/g, "").replace(/\s+/g, " ").trim().slice(0, 120);
+}
+
+export function createTimeline({ db, convSessions }) {
+  // convSessions(convId) → [{ key, file, provider }]，舊的在前（Claude：各段 session；Codex：rollout）
+  db.exec(`
+CREATE TABLE IF NOT EXISTS tl_sources (conv_id TEXT NOT NULL, key TEXT NOT NULL, file TEXT NOT NULL, offset INTEGER NOT NULL DEFAULT 0,
+  pending_tools INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (conv_id, key));
+CREATE TABLE IF NOT EXISTS tl_items (conv_id TEXT NOT NULL, seq INTEGER NOT NULL, id TEXT NOT NULL, role TEXT NOT NULL, kind TEXT NOT NULL,
+  at TEXT, text TEXT NOT NULL, source TEXT, tool_count INTEGER NOT NULL DEFAULT 0, relay_id INTEGER, session TEXT, final INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (conv_id, seq), UNIQUE (conv_id, id));
+CREATE INDEX IF NOT EXISTS tl_relay ON tl_items (relay_id);
+CREATE TABLE IF NOT EXISTS tl_turns (conv_id TEXT NOT NULL, session TEXT NOT NULL, turn_id TEXT NOT NULL,
+  state TEXT NOT NULL, at TEXT, error TEXT, PRIMARY KEY (conv_id, session, turn_id));
+CREATE INDEX IF NOT EXISTS tl_turn_latest ON tl_turns (conv_id, at DESC);
+CREATE TABLE IF NOT EXISTS tl_meta (k TEXT PRIMARY KEY, v TEXT);`);
+  // 索引格式版本：解析規則改了就整個重建（下次打開對話時重讀紀錄）。2：收進工作中途送進來的訊息（queued_command）；3：其中帶圖片的內容陣列
+  const TL_VERSION = "6";
+  if (db.prepare("SELECT v FROM tl_meta WHERE k = 'version'").get()?.v !== TL_VERSION) {
+    db.exec("DELETE FROM tl_items; DELETE FROM tl_sources; DELETE FROM tl_turns;");
+    db.prepare("INSERT OR REPLACE INTO tl_meta (k, v) VALUES ('version', ?)").run(TL_VERSION);
+  }
+  const q = {
+    src: db.prepare("SELECT * FROM tl_sources WHERE conv_id = ? AND key = ?"),
+    addSrc: db.prepare("INSERT INTO tl_sources (conv_id, key, file) VALUES (?, ?, ?)"),
+    setSrc: db.prepare("UPDATE tl_sources SET file = ?, offset = ?, pending_tools = ? WHERE conv_id = ? AND key = ?"),
+    maxSeq: db.prepare("SELECT COALESCE(MAX(seq), 0) AS s FROM tl_items WHERE conv_id = ?"),
+    add: db.prepare("INSERT OR IGNORE INTO tl_items (conv_id, seq, id, role, kind, at, text, source, tool_count, relay_id, session, final) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)"),
+    lastAssistant: db.prepare("SELECT seq FROM tl_items WHERE conv_id = ? AND session = ? AND role = 'assistant' ORDER BY seq DESC LIMIT 1"),
+    setFinal: db.prepare("UPDATE tl_items SET final = 1 WHERE conv_id = ? AND seq = ?"),
+    putTurn: db.prepare("INSERT INTO tl_turns (conv_id, session, turn_id, state, at, error) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(conv_id, session, turn_id) DO UPDATE SET state = excluded.state, at = excluded.at, error = excluded.error"),
+    lastTurn: db.prepare("SELECT turn_id, state, at, error FROM tl_turns WHERE conv_id = ? ORDER BY at DESC LIMIT 1"),
+    after: db.prepare("SELECT * FROM tl_items WHERE conv_id = ? AND seq > ? ORDER BY seq LIMIT ?"),
+    before: db.prepare("SELECT * FROM tl_items WHERE conv_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?"),
+    byRelay: db.prepare("SELECT * FROM tl_items WHERE conv_id = ? AND relay_id = ? ORDER BY seq LIMIT 1"),
+    replyAfter: db.prepare("SELECT * FROM tl_items WHERE conv_id = ? AND seq > ? AND role = 'assistant' AND final = 1 ORDER BY seq LIMIT 1"),
+    errorAfter: db.prepare("SELECT * FROM tl_items WHERE conv_id = ? AND seq > ? AND id LIKE 'e:%' ORDER BY seq LIMIT 1"),
+    hasSession: db.prepare("SELECT 1 FROM tl_items WHERE conv_id = ? LIMIT 1"),
+    // 使用者本人最後傳訊（2026-11-25 #225／#226）：role=user 的文字（手機 App、電腦上直接打、Remote Control、Codex App 輸入）；
+    // 排除開頭是 <…> 的內容（系統通知、背景工作、其他對話的 cross-session／agent 訊息）；Agent 轉交與平台訊息本來就是 role agent／platform
+    relaySeq: db.prepare("SELECT seq FROM tl_items WHERE conv_id = ? AND relay_id = ? ORDER BY seq LIMIT 1"),
+    finalAfterSeq: db.prepare("SELECT seq, at, text FROM tl_items WHERE conv_id = ? AND seq > ? AND role = 'assistant' AND kind = 'text' AND final = 1 ORDER BY seq LIMIT 1"),
+    finalAfterAt: db.prepare("SELECT seq, at, text FROM tl_items WHERE conv_id = ? AND at > ? AND role = 'assistant' AND kind = 'text' AND final = 1 ORDER BY seq LIMIT 1"),
+    lastFinal: db.prepare("SELECT seq, at, text FROM tl_items WHERE conv_id = ? AND role = 'assistant' AND kind = 'text' AND final = 1 ORDER BY seq DESC LIMIT 1"),
+    lastUser: db.prepare("SELECT MAX(at) AS at FROM tl_items WHERE conv_id = ? AND role = 'user' AND kind = 'text' AND at IS NOT NULL AND substr(ltrim(text), 1, 1) <> '<'"),
+  };
+  const locks = new Map();
+
+  function insert(convId, it, session, pendingTools) {
+    const seq = q.maxSeq.get(convId).s + 1;
+    const r = q.add.run(convId, seq, it.id, it.role, it.kind, it.at || null, String(it.text).slice(0, 200000), it.source || null,
+      (it.tools || 0) + pendingTools, it.relayId ?? null, session, it.final ? 1 : 0);
+    return r.changes > 0;
+  }
+
+  // 一次性修補（2026-12-08）：舊索引裡黏在一起的訊息拆開。不整個重建（媒體與失敗狀態無法從紀錄重讀），
+  // 拆出來的接在最後面，App 增量同步才拿得到，卡在最下面的待送訊息才會消掉。
+  if (!db.prepare("SELECT 1 FROM tl_meta WHERE k = 'split-repair'").get()) {
+    for (const r of db.prepare("SELECT * FROM tl_items WHERE relay_id IS NOT NULL AND role <> 'assistant' AND text LIKE '%[local-hub #%]【%'").all()) {
+      const [first, ...more] = splitMerged({ id: r.id, role: r.role, kind: r.kind, at: r.at, text: r.text, source: r.source, relayId: r.relay_id });
+      if (first.text === r.text) continue;
+      db.prepare("UPDATE tl_items SET text = ? WHERE conv_id = ? AND seq = ?").run(first.text, r.conv_id, r.seq);
+      for (const part of more) if (!q.relaySeq.get(r.conv_id, part.relayId)) insert(r.conv_id, part, r.session, 0);
+    }
+    db.prepare("INSERT INTO tl_meta (k, v) VALUES ('split-repair', '1')").run();
+  }
+
+  async function readSource(convId, s) {
+    let row = q.src.get(convId, s.key);
+    if (!row) {
+      if (q.hasSession.get(convId)) insert(convId, { id: `b:${s.key}`, role: "platform", kind: "session-break", at: null, text: s.provider === "claude" ? "已建立新上下文，舊紀錄保留可查" : "紀錄來源改變" }, s.key, 0);
+      q.addSrc.run(convId, s.key, s.file); row = q.src.get(convId, s.key);
+    }
+    let size; try { size = fs.statSync(s.file).size; } catch { return; }
+    let offset = row.offset, pending = row.pending_tools;
+    if (size < offset) offset = 0; // 檔案被截短（不該發生）就重讀；UNIQUE(id) 會擋掉重複
+    const fh = await fs.promises.open(s.file, "r");
+    try {
+      while (offset < size) {
+        const len = Math.min(CHUNK, size - offset), buf = Buffer.alloc(len);
+        await fh.read(buf, 0, len, offset);
+        const end = buf.lastIndexOf(0x0a);
+        if (end < 0) { if (len === CHUNK) { offset += len; continue; } break; } // 沒有完整的一行：等下次（超長行直接跳過）
+        const lines = buf.subarray(0, end).toString("utf8").split("\n");
+        db.exec("BEGIN");
+        try {
+          for (const line of lines) {
+            if (!line.trim()) continue;
+            let e; try { e = JSON.parse(line); } catch { continue; }
+            const it = s.provider === "claude" ? claudeEntry(e) : s.provider === "antigravity" ? agyEntry(e) : codexEntry(e);
+            if (!it) continue;
+            if (it.taskStarted) {
+              if (it.key) q.putTurn.run(convId, s.key, it.key, "working", it.at || null, null);
+              continue;
+            }
+            if (it.taskComplete) {
+              if (it.key) q.putTurn.run(convId, s.key, it.key, it.aborted ? "interrupted" : it.error ? "failed" : "completed", it.at || null, it.error || null);
+              const last = q.lastAssistant.get(convId, s.key);
+              // 2026-11-25 #232：回合帶錯誤結束（Codex 額度用完等）→ 插一則「回合沒有完成」狀態，前面的訊息顯示失敗
+              if (it.error) { insert(convId, { id: `e:${it.key || it.at}`, role: "platform", kind: "status", at: it.at, text: `（回合沒有完成：${shortError(it.error)}）` }, s.key, 0); continue; }
+              if (last && !it.aborted) q.setFinal.run(convId, last.seq);
+              if (it.aborted) insert(convId, { id: `a:${it.key || it.at}`, role: "platform", kind: "status", at: it.at, text: "（回合被中斷）" }, s.key, 0);
+              continue;
+            }
+            if (!it.id) { pending += it.tools || 0; continue; }
+            if (it.role === "assistant") { if (insert(convId, it, s.key, pending)) pending = 0; }
+            else for (const part of splitMerged(it)) insert(convId, part, s.key, 0);
+          }
+          offset += end + 1;
+          q.setSrc.run(s.file, offset, pending, convId, s.key);
+          db.exec("COMMIT");
+        } catch (err) { db.exec("ROLLBACK"); throw err; }
+      }
+    } finally { await fh.close(); }
+  }
+
+  // 把某個對話讀到最新（同一個對話同時只跑一次）
+  function refresh(convId) {
+    const prev = locks.get(convId) || Promise.resolve();
+    const job = prev.then(async () => { for (const s of convSessions(convId)) if (s.file) await readSource(convId, s); });
+    locks.set(convId, job.catch(() => {}));
+    return job;
+  }
+
+  // Claude Code 以使用者身分寫進紀錄的系統通知（背景工作 <task-notification> 等）：顯示成一行系統事件，不算「我」說的話
+  // （在讀取時轉換，舊的索引不用重建；2026-11-23 使用者）
+  const SYS_RE = /^\s*<(task-notification|system-reminder|local-command-stdout|local-command-caveat|command-name|bash-input|bash-stdout)>/;
+  function asEvent(r) {
+    if (r.role !== "user" || !SYS_RE.test(r.text)) return r;
+    const tag = (n) => (r.text.match(new RegExp(`<${n}>([\\s\\S]*?)</${n}>`)) || [])[1]?.trim();
+    const sum = tag("summary") || tag("command-name") || r.text.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+    const kindName = /task-notification/.test(r.text) ? "背景工作" : "系統";
+    return { ...r, role: "platform", kind: "event", source: kindName, text: `${kindName}：${sum}`.slice(0, 160) };
+  }
+  const view0 = (r) => ({ seq: r.seq, id: r.id, role: r.role, kind: r.kind, at: r.at, text: r.text, source: r.source, toolCount: r.tool_count, relayMessageId: r.relay_id, final: Boolean(r.final), mediaId: r.kind === "media" ? r.id.replace(/^media:/, "") : null });
+  const view = (r) => asEvent(view0(r));
+  function page(convId, { after = null, before = null, limit = 50 } = {}) {
+    limit = Math.max(1, Math.min(200, Number(limit) || 50));
+    if (before != null) {
+      const rows = q.before.all(convId, before, limit + 1);
+      const more = rows.length > limit;
+      return { items: rows.slice(0, limit).reverse().map(view), hasMore: more };
+    }
+    if (after == null) { // 沒給 cursor：最新的 limit 則
+      const rows = q.before.all(convId, Number.MAX_SAFE_INTEGER, limit + 1);
+      return { items: rows.slice(0, limit).reverse().map(view), hasMore: rows.length > limit };
+    }
+    const rows = q.after.all(convId, after, limit + 1);
+    return { items: rows.slice(0, limit).map(view), hasMore: rows.length > limit };
+  }
+  const lastSeq = (convId) => q.maxSeq.get(convId).s;
+  const lastUserAt = (convId) => q.lastUser.get(convId)?.at || null;
+  // 平台訊息 #id 在對話裡的位置與回覆
+  function delivery(convId, relayId) {
+    const d = q.byRelay.get(convId, relayId);
+    if (!d) return null;
+    const r = q.replyAfter.get(convId, d.seq);
+    const e = q.errorAfter.get(convId, d.seq);
+    // 送達後先遇到「回合沒有完成」才遇到回覆（或沒有回覆）→ 失敗
+    if (e && (!r || e.seq < r.seq)) return { deliveredAt: d.at, deliveredSeq: d.seq, repliedAt: null, replySeq: null, failed: true, error: e.text.replace(/^（回合沒有完成：|）$/g, "") };
+    return { deliveredAt: d.at, deliveredSeq: d.seq, repliedAt: r?.at || null, replySeq: r?.seq || null };
+  }
+  // 全部文字（找對話提到的檔案用）
+  const textsQ = db.prepare("SELECT seq, at, role, text FROM tl_items WHERE conv_id = ? AND kind = 'text' ORDER BY seq");
+  const texts = (convId) => textsQ.all(convId);
+  // 平台自己知道、但對話紀錄裡沒有的狀態（例如 Antigravity 因額度用完根本沒收進訊息）→ 插一則狀態
+  function addStatus(convId, id, prefix, detail, at = new Date().toISOString()) { return insert(convId, { id, role: "platform", kind: "status", at, text: `（${prefix}${shortError(String(detail || "失敗"))}）` }, "platform", 0); }
+  // 明確發布的圖片產物：以獨立時間軸項目交給 App／Web 呈現，不從一般文字或絕對路徑猜測。
+  function addMedia(convId, artifactId, title, at = new Date().toISOString()) { return insert(convId, { id: `media:${artifactId}`, role: "platform", kind: "media", at, text: title || "圖片產物", source: "媒體產物" }, "platform", 0); }
+  // 某則送訊（relay id）進對話後的第一則「回合最終回覆」；對不到 relay id 時退回用送達時間
+  const firstFinalAfterRelay = (convId, relayId, deliveredAt) => {
+    const hit = q.relaySeq.get(convId, relayId);
+    return (hit ? q.finalAfterSeq.get(convId, hit.seq) : q.finalAfterAt.get(convId, deliveredAt || "")) || null;
+  };
+  const lastFinal = (convId) => q.lastFinal.get(convId) || null;
+  const codexTurnState = (convId) => q.lastTurn.get(convId) || null;
+  return { firstFinalAfterRelay, lastFinal, codexTurnState, refresh, page, lastSeq, lastUserAt, delivery, texts, addStatus, addMedia };
+}
+
+// 對話 → 紀錄檔清單（舊的在前）
+export function sessionFiles(conv) {
+  if (!conv) return [];
+  const ids = [...new Set([conv.jobSessionId, ...(conv.sessionHistory || []).slice().reverse(), conv.sessionId].filter(Boolean))];
+  return ids.map((id) => { const f = transcriptPath(id); return f ? { key: id, file: f, provider: "claude", mtime: fs.statSync(f).mtimeMs } : null; })
+    .filter(Boolean).sort((a, b) => a.mtime - b.mtime);
+}
+export function rolloutFiles(threadId) {
+  const f = rolloutPath(threadId);
+  return f ? [{ key: threadId, file: f, provider: "codex" }] : [];
+}
+
+export function agyFiles(id) {
+  const f = agyTranscript(id);
+  return f ? [{ key: id, file: f, provider: "antigravity" }] : [];
+}

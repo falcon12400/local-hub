@@ -1,0 +1,1228 @@
+package com.localhub.app
+
+import android.app.Application
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.Build
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
+
+/** 手機送出、還沒在對話紀錄裡出現的訊息 */
+data class Pending(val clientMessageId: String, val convId: String, val text: String, val messageId: Long?, val state: String, val error: String?, val deliveredAt: String? = null, val attachments: List<Attachment> = emptyList(), val expedited: Boolean = false, val sentAtMs: Long = System.currentTimeMillis())
+
+/** A device-local delivery timeline. Times are deliberately kept on this phone: the last value is when this App first observed the reply. */
+data class ReplyTiming(val sentAtMs: Long, val platformAcceptedAtMs: Long? = null, val replyReceivedAtMs: Long? = null)
+
+data class ConvMessages(val items: List<Message> = emptyList(), val hasOlder: Boolean = false, val loaded: Boolean = false)
+
+/** App 更新的畫面狀態 */
+data class UpdateUi(val info: UpdateInfo? = null, val text: String = "", val progress: Float? = null, val busy: Boolean = false, val downloaded: Boolean = false)
+
+/** App 內「診斷／測試」頁的單一安全檢查結果。所有檢查都只讀取平台資料。 */
+data class DiagnosticCheck(val name: String, val ok: Boolean, val detail: String)
+data class DiagnosticEvent(val atMs: Long, val event: String, val detail: String)
+
+data class DiagnosticsUi(
+    val running: Boolean = false,
+    val startedAt: Long? = null,
+    val completedAt: Long? = null,
+    val checks: List<DiagnosticCheck> = emptyList(),
+    val uploading: Boolean = false,
+    val uploadText: String? = null,
+)
+
+data class UiState(
+    val pairing: SecureStore.Pairing? = null,
+    val conversations: List<Conversation> = emptyList(),
+    val agyModels: List<AgyModel> = emptyList(),
+    val claudeModels: List<AgyModel> = emptyList(),
+    val codexModels: List<AgyModel> = emptyList(),
+    /** 分組順序（平台給，照 Codex App） */
+    val groupOrder: List<String> = emptyList(),
+    /** 電腦記憶體不足（平台提供） */
+    val memory: MemoryWarning? = null,
+    /** 底部分頁：conversations／projects */
+    val tab: String = "conversations",
+    val projects: List<ProjectSummary> = emptyList(),
+    val projectGroups: List<String> = emptyList(),
+    val openProject: String? = null,
+    /** 從對話內開啟專案時，返回要回到原本的對話，不必再從專案清單尋找。 */
+    val projectReturnConv: String? = null,
+    val projectDetail: ProjectDetail? = null,
+    /** 專案頁的分頁：convs／decisions／files／folders */
+    val projectTab: String = "convs",
+    /** 看檔畫面（可以一層層往下開資料夾） */
+    val fileStack: List<String> = emptyList(),
+    val fileView: FileView? = null,
+    /** 看檔畫面的下載狀態文字 */
+    val downloadText: String? = null,
+    val openConv: String? = null,
+    /** 只記錄由訊息內平台連結打開的來源對話；不寫入磁碟。 */
+    val conversationBackStack: List<String> = emptyList(),
+    val messages: Map<String, ConvMessages> = emptyMap(),
+    /** 對話頂端的待回答問題；只在開啟該對話時讀取。 */
+    val questions: Map<String, List<ConversationQuestion>> = emptyMap(),
+    val pending: List<Pending> = emptyList(),
+    val banner: String? = null,
+    val busy: Boolean = false,
+    val update: UpdateUi = UpdateUi(),
+    /** 手機替電腦網頁簽發的一次性配對碼；不寫入磁碟。 */
+    val computerPairingCode: HubApi.ComputerPairingCode? = null,
+    val computerPairingCodeBusy: Boolean = false,
+    /** 各對話準備要傳的檔案 */
+    val drafts: Map<String, List<Attachment>> = emptyMap(),
+    /** 從其他 App 分享進來、還沒選對話的檔案 */
+    val shared: List<Attachment> = emptyList(),
+    /** Claude／Codex 剩餘額度（null＝還沒拿到） */
+    val quota: Quota? = null,
+    val notifications: List<HubNotification> = emptyList(),
+    val unreadTotal: Int = 0,
+    val unreadByConversation: Map<String, Int> = emptyMap(),
+    val notificationsOpen: Boolean = false,
+    val replyTimings: Map<Long, ReplyTiming> = emptyMap(),
+    /** 和平台的連線狀態：syncing 更新中／ok 已更新／offline 連不上（聊天畫面標題下顯示） */
+    val sync: String = "ok",
+    val lastSyncAt: Long = 0,
+    /** 常用網頁（☰ 選單） */
+    val links: List<HubLink> = emptyList(),
+    /** 設定頁（不常用的功能） */
+    val settingsOpen: Boolean = false,
+    /** 額度中心：從全域目錄開啟的獨立頁，避免把完整額度塞在每個畫面的右上角。 */
+    val quotaOpen: Boolean = false,
+    /** 安全的連線／同步自我檢查頁；不會送測試訊息給任何對話。 */
+    val diagnosticsOpen: Boolean = false,
+    val diagnostics: DiagnosticsUi = DiagnosticsUi(),
+    /** 各對話還沒送出的文字（切出去再回來還在；也存在手機上） */
+    val textDrafts: Map<String, String> = emptyMap(),
+)
+
+class HubViewModel(app: Application) : AndroidViewModel(app) {
+    private val store = SecureStore(app)
+    private val draftPrefs = app.getSharedPreferences("drafts", android.content.Context.MODE_PRIVATE)
+    private val _state = MutableStateFlow(UiState(
+        pairing = store.load(),
+        textDrafts = draftPrefs.all.mapNotNull { (k, v) -> (v as? String)?.let { k to it } }.toMap(),
+        pending = restoreOutbox(),
+        replyTimings = restoreReplyTimings(),
+    ))
+    val state: StateFlow<UiState> = _state
+    private var convEtag: String? = null
+    private var poller: Job? = null
+    private var conversationsRefreshJob: Job? = null
+    private var projectsRefreshJob: Job? = null
+    /** 開啟對話也需更新關聯專案；短節流避免快速返回／跳轉時重複請求。 */
+    private var projectsRefreshAt = 0L
+    private val newerJobs = mutableMapOf<String, Job>()
+    private val olderJobs = mutableMapOf<String, Job>()
+    private val questionJobs = mutableMapOf<String, Job>()
+    private val questionRefreshAt = mutableMapOf<String, Long>()
+    private var outboxRecovered = false
+    private var lastNotificationId: Long? = null
+    /** 僅存在目前 App 工作階段的診斷軌跡；沒有對話內容、權杖或檔案路徑。 */
+    private val diagnosticEvents = mutableListOf<DiagnosticEvent>()
+
+    init {
+        // 草稿附件不會跨程序保存；只保留已寫入加密 outbox、能安全重送的暫存檔。
+        store.cleanupStagedOutboxAttachments(_state.value.pending.mapNotNull { p -> p.attachments.mapNotNull { it.stagedFile } }.flatten().toSet())
+    }
+
+    val defaultBaseUrl: String get() = store.lastBaseUrl()
+
+    /** 給畫面抓附件圖片用（IO 執行緒） */
+    fun fetchAttachment(convId: String, name: String): ByteArray = api()?.attachment(convId, name) ?: throw HubException(401, "auth", "尚未配對")
+
+    private fun api(): HubApi? = _state.value.pairing?.let { HubApi(it.baseUrl, it.token) }
+
+    private fun traceDiagnostic(event: String, detail: String = "") {
+        val safe = detail.replace(Regex("https?://\\S+"), "[url]").replace(Regex("[\\r\\n\\t]+"), " ").take(240)
+        synchronized(diagnosticEvents) {
+            diagnosticEvents += DiagnosticEvent(System.currentTimeMillis(), event.take(80), safe)
+            while (diagnosticEvents.size > 80) diagnosticEvents.removeAt(0)
+        }
+    }
+
+    private fun networkSnapshot(): JSONObject {
+        val cm = getApplication<Application>().getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork)
+        val transports = JSONArray().apply {
+            when {
+                caps == null -> put("other")
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> put("wifi")
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> put("cellular")
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> put("ethernet")
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> put("vpn")
+                else -> put("other")
+            }
+        }
+        return JSONObject().put("transports", transports)
+            .put("validated", caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true)
+            .put("metered", caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) != true)
+    }
+
+    private suspend fun <T> io(block: () -> T): T = withContext(Dispatchers.IO) { block() }
+
+    /** 專案檔案的圖片也只解碼為可安全顯示的大小，避免高解析圖片耗盡手機記憶體。 */
+    private fun decodeProjectImage(bytes: ByteArray): android.graphics.Bitmap? {
+        val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0 || bounds.outWidth.toLong() * bounds.outHeight > 80_000_000L) return null
+        var sample = 1
+        while (bounds.outWidth / (sample * 2) >= 1600 || bounds.outHeight / (sample * 2) >= 1600) sample *= 2
+        return android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })
+    }
+
+    /** Pending 內容含使用者文字與附件資料，必須加密保存到 App 私有儲存。 */
+    private fun restoreOutbox(): List<Pending> = runCatching {
+        val a = JSONArray(store.loadOutbox() ?: "[]")
+        List(a.length()) { i ->
+            val o = a.getJSONObject(i)
+            val files = o.optJSONArray("attachments") ?: JSONArray()
+            Pending(
+                clientMessageId = o.getString("clientMessageId"), convId = o.getString("convId"), text = o.optString("text"),
+                messageId = if (o.has("messageId") && !o.isNull("messageId")) o.getLong("messageId") else null,
+                state = o.optString("state", "local"), error = o.optStringOrNull("error"), deliveredAt = o.optStringOrNull("deliveredAt"),
+                attachments = List(files.length()) { j -> files.getJSONObject(j).let { f ->
+                    Attachment(f.optString("uri"), f.getString("name"), f.optLong("size", -1), f.getString("uploadId"), f.optStringOrNull("fileId"), f.optStringOrNull("stagedFile"))
+                } },
+                expedited = o.optBoolean("expedited", false),
+                sentAtMs = o.optLong("sentAtMs", System.currentTimeMillis()),
+            )
+        }
+    }.getOrDefault(emptyList())
+
+    private fun persistOutbox(pending: List<Pending> = _state.value.pending) {
+        val a = JSONArray()
+        pending.forEach { p -> a.put(JSONObject().apply {
+            put("clientMessageId", p.clientMessageId); put("convId", p.convId); put("text", p.text); put("messageId", p.messageId)
+            put("state", p.state); put("error", p.error); put("deliveredAt", p.deliveredAt); put("expedited", p.expedited); put("sentAtMs", p.sentAtMs)
+            put("attachments", JSONArray().apply { p.attachments.forEach { f -> put(JSONObject().apply {
+                put("uri", f.uri); put("name", f.name); put("size", f.size); put("uploadId", f.uploadId); put("fileId", f.fileId); put("stagedFile", f.stagedFile)
+            }) } })
+        }) }
+        store.saveOutbox(a.toString())
+    }
+
+    private fun restoreReplyTimings(): Map<Long, ReplyTiming> = runCatching {
+        val a = JSONArray(store.loadReplyTimings() ?: "[]")
+        buildMap {
+            for (i in 0 until a.length()) {
+                val o = a.getJSONObject(i)
+                val id = o.optLong("messageId", -1)
+                val sent = o.optLong("sentAtMs", 0)
+                if (id > 0 && sent > 0) put(id, ReplyTiming(sent, o.optLongOrNull("platformAcceptedAtMs"), o.optLongOrNull("replyReceivedAtMs")))
+            }
+        }
+    }.getOrDefault(emptyMap())
+
+    private fun persistReplyTimings(timings: Map<Long, ReplyTiming>) {
+        val kept = timings.entries.sortedBy { it.value.replyReceivedAtMs ?: it.value.sentAtMs }.takeLast(500).associate { it.toPair() }
+        store.saveReplyTimings(JSONArray().apply { kept.forEach { (id, t) -> put(JSONObject().apply {
+            put("messageId", id); put("sentAtMs", t.sentAtMs); put("platformAcceptedAtMs", t.platformAcceptedAtMs); put("replyReceivedAtMs", t.replyReceivedAtMs)
+        }) } }.toString())
+        _state.update { it.copy(replyTimings = kept) }
+    }
+
+    private fun notePlatformAccepted(messageId: Long, sentAtMs: Long) {
+        val current = _state.value.replyTimings
+        val previous = current[messageId]
+        val next = current + (messageId to (previous ?: ReplyTiming(sentAtMs)).copy(platformAcceptedAtMs = previous?.platformAcceptedAtMs ?: System.currentTimeMillis()))
+        if (next != current) persistReplyTimings(next)
+    }
+
+    /** Only stamp replies in the page that just arrived; opening an old conversation must not fabricate a receive time. */
+    private fun noteRepliesReceived(all: List<Message>, fetched: List<Message>) {
+        val arrivedSeqs = fetched.map { it.seq }.toSet()
+        if (arrivedSeqs.isEmpty()) return
+        val current = _state.value.replyTimings
+        val arrivedAt = System.currentTimeMillis()
+        val next = current.mapValues { (messageId, timing) ->
+            val replySeq = all.firstOrNull { it.relayMessageId == messageId }?.replySeq
+            if (timing.replyReceivedAtMs == null && replySeq != null && replySeq in arrivedSeqs) timing.copy(replyReceivedAtMs = arrivedAt) else timing
+        }
+        if (next != current) persistReplyTimings(next)
+    }
+
+    private fun setAllPending(pending: List<Pending>) {
+        _state.update { it.copy(pending = pending) }
+        persistOutbox(pending)
+    }
+
+    /** App 重開後先查平台是否其實已收到，再只重送未出現的 clientMessageId。 */
+    private fun recoverOutbox() {
+        val a = api() ?: return
+        if (outboxRecovered || _state.value.pending.isEmpty()) return
+        outboxRecovered = true
+        viewModelScope.launch {
+            try {
+                val known = io { a.sends(_state.value.pending.map { it.clientMessageId }) }.associateBy { it.clientMessageId }
+                setAllPending(_state.value.pending.map { p ->
+                    known[p.clientMessageId]?.let { r -> p.copy(messageId = r.messageId, state = r.state, error = r.error, deliveredAt = r.deliveredAt) } ?: p
+                })
+                _state.value.pending.filter { it.messageId == null || it.state == "local" }.forEach { submit(it) }
+            } catch (e: Throwable) {
+                outboxRecovered = false
+                if (e is HubException && e.isAuth) fail(e)
+            }
+        }
+    }
+
+    private fun fail(e: Throwable) {
+        if (e is HubException && e.isAuth && _state.value.pairing != null) {
+            store.clear()
+            _state.update { UiState(banner = "這台手機的權杖已失效或被撤銷，請重新配對") }
+            return
+        }
+        // 暫時連不上（平台重啟約 10 秒）不跳橫幅，下一輪輪詢會自己恢復
+        if (e is HubException && e.isNetwork) return
+        _state.update { it.copy(banner = e.message ?: e.toString()) }
+    }
+
+    // ---- 專案 ----
+    fun setTab(tab: String) { _state.update { it.copy(tab = tab) }; if (tab == "projects") refreshProjects(force = true) }
+
+    fun refreshProjects(force: Boolean = false) {
+        val a = api() ?: return
+        val now = System.currentTimeMillis()
+        if (!force && now - projectsRefreshAt < 3_000) return
+        if (projectsRefreshJob?.isActive == true) return
+        projectsRefreshAt = now
+        projectsRefreshJob = viewModelScope.launch {
+            try { val (items, groups) = io { a.projects() }; _state.update { it.copy(projects = items, projectGroups = groups) } }
+            catch (e: Throwable) { projectsRefreshAt = 0L; fail(e) }
+        }
+    }
+
+    fun openProject(id: String?) {
+        if (id == null) {
+            val back = _state.value.projectReturnConv
+            _state.update { it.copy(openProject = null, projectDetail = null, fileStack = emptyList(), fileView = null, openConv = back, projectReturnConv = null) }
+            if (back == null) refreshProjects() else loadNewer(back)
+            return
+        }
+        val s = _state.value
+        showProject(id, returnConv = if (s.openProject == id) s.projectReturnConv else null, tab = if (s.openProject == id) s.projectTab else "convs")
+    }
+
+    /** 對話內的「專案對話」捷徑：返回時仍留在原對話。 */
+    fun openProjectFromConversation(id: String) {
+        val convId = _state.value.openConv ?: return
+        showProject(id, returnConv = convId, tab = "convs")
+    }
+
+    private fun showProject(id: String, returnConv: String?, tab: String) {
+        _state.update { it.copy(openConv = null, openProject = id, projectReturnConv = returnConv, projectDetail = if (id == it.openProject) it.projectDetail else null,
+            projectTab = tab, fileStack = emptyList(), fileView = null) }
+        val a = api() ?: return
+        viewModelScope.launch { try { val d = io { a.project(id) }; _state.update { if (it.openProject == id) it.copy(projectDetail = d) else it } } catch (e: Throwable) { fail(e) } }
+    }
+
+    /** 專案頁開著時定期重抓（待決策、對話狀態會變；2026-11-23 使用者：新登記的待決策沒出現） */
+    private fun reloadProject() {
+        val a = api() ?: return
+        val id = _state.value.openProject ?: return
+        viewModelScope.launch {
+            try {
+                val d = io { a.project(id) }
+                _state.update { if (it.openProject == id) it.copy(projectDetail = d) else it }
+            } catch (e: Throwable) { fail(e) }
+        }
+    }
+
+    fun setProjectTab(tab: String) {
+        _state.update { it.copy(projectTab = tab) }
+    }
+
+    /** 回答待決策：送出後重新載入專案頁 */
+    fun answerDecision(id: Long, answer: String) {
+        val a = api() ?: return
+        val t = answer.trim(); if (t.isEmpty()) return
+        viewModelScope.launch {
+            try {
+                io { a.answerDecision(id, t) }
+                _state.update { it.copy(banner = "已送出決定，答案已轉給負責的對話") }
+                _state.value.openProject?.let { openProject(it) }
+            } catch (e: Throwable) { fail(e) }
+        }
+    }
+
+    fun commentIssue(id: Long, text: String) {
+        val a = api() ?: return; val t = text.trim(); if (t.isEmpty()) return
+        viewModelScope.launch { try { io { a.commentIssue(id, t) }; _state.update { it.copy(banner = "已加入留言") }; _state.value.openProject?.let { openProject(it) } } catch (e: Exception) { _state.update { it.copy(banner = "留言失敗：${e.message}") } } }
+    }
+    fun closeIssue(id: Long) {
+        val a = api() ?: return
+        viewModelScope.launch { try { io { a.updateIssue(id, "done") }; _state.update { it.copy(banner = "已結案") }; refreshProjects(); _state.value.openProject?.let { openProject(it) } } catch (e: Exception) { _state.update { it.copy(banner = "結案失敗：${e.message}") } } }
+    }
+
+    fun refreshAgyModels() {
+        val a = api() ?: return
+        viewModelScope.launch { try { _state.update { it.copy(agyModels = io { a.agyModels() }) } } catch (_: Exception) {} }
+    }
+    fun refreshClaudeModels() {
+        val a = api() ?: return
+        viewModelScope.launch { try { _state.update { it.copy(claudeModels = io { a.claudeModels() }) } } catch (_: Exception) {} }
+    }
+    fun refreshCodexModels() {
+        val a = api() ?: return
+        viewModelScope.launch { try { _state.update { it.copy(codexModels = io { a.codexModels() }) } } catch (_: Exception) {} }
+    }
+    fun setAgyModel(convId: String, model: String?) {
+        val a = api() ?: return
+        viewModelScope.launch { try { io { a.setAgyModel(convId, model) }; _state.update { it.copy(conversations = it.conversations.map { c -> if (c.id == convId) c.copy(model = model) else c }, banner = "模型已切換，下一則訊息起生效") } } catch (e: Exception) { _state.update { it.copy(banner = "切換模型失敗：${e.message}") } } }
+    }
+    fun setCodexModel(convId: String, model: String) {
+        val a = api() ?: return
+        viewModelScope.launch { try { io { a.setCodexModel(convId, model) }; _state.update { it.copy(conversations = it.conversations.map { c -> if (c.id == convId) c.copy(model = model) else c }, banner = if (convId.startsWith("claude:")) "已切換為 $model（正在工作的話會等做完再切；叫醒後會自動再套用）" else "模型已切換，下一則訊息起生效") } } catch (e: Exception) { _state.update { it.copy(banner = "切換模型失敗：${e.message}") } } }
+    }
+
+    fun fetchSent(convId: String, path: String): ByteArray = api()?.sentFile(convId, path) ?: throw HubException(401, "auth", "尚未配對")
+
+    fun fetchArtifact(id: String): ByteArray = api()?.artifact(id) ?: throw HubException(401, "auth", "尚未配對")
+
+    /** 下載對話傳來的檔案（結果顯示在橫幅） */
+    fun downloadSent(convId: String, path: String) {
+        val a = api() ?: return
+        val name = path.substringAfterLast('\\').ifBlank { "file" }
+        _state.update { it.copy(banner = "下載中：$name") }
+        viewModelScope.launch {
+            val r = saveToDownloads(name) { out, progress -> a.downloadSent(convId, path, out, progress) }
+            _state.update { it.copy(banner = r) }
+        }
+    }
+
+    fun downloadArtifact(id: String, title: String, onResult: (String) -> Unit) {
+        val a = api() ?: return
+        val name = title.ifBlank { "image" }.replace(Regex("[\\\\/:*?\"<>|]"), "_").let { if (it.contains('.')) it else "$it.png" }
+        _state.update { it.copy(banner = "下載中：$name") }
+        viewModelScope.launch {
+            val r = saveToDownloads(name) { out, progress -> a.downloadArtifact(id, out, progress) }
+            _state.update { it.copy(banner = r) }
+            onResult(r)
+        }
+    }
+
+    /** 存到手機「下載／local-hub」（MediaStore，不需要權限）；回傳結果文字 */
+    private suspend fun saveToDownloads(name: String, onProgress: (String) -> Unit = {}, write: (java.io.OutputStream, (Long, Long) -> Unit) -> Unit): String {
+        val cr = getApplication<Application>().contentResolver
+        var uri: android.net.Uri? = null
+        return try {
+            val values = android.content.ContentValues().apply {
+                put(android.provider.MediaStore.Downloads.DISPLAY_NAME, name)
+                put(android.provider.MediaStore.Downloads.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS + "/local-hub")
+                put(android.provider.MediaStore.Downloads.IS_PENDING, 1)
+            }
+            uri = io { cr.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) } ?: throw HubException(0, "io", "無法建立檔案")
+            io {
+                cr.openOutputStream(uri!!)!!.use { out -> write(out) { got, total -> onProgress(if (total > 0) "下載中… ${got * 100 / total}%" else "下載中… ${got / 1024} KB") } }
+                cr.update(uri!!, android.content.ContentValues().apply { put(android.provider.MediaStore.Downloads.IS_PENDING, 0) }, null, null)
+            }
+            "已存到「下載／local-hub／$name」"
+        } catch (e: Throwable) {
+            uri?.let { u -> runCatching { cr.delete(u, null, null) } }
+            "下載失敗：${e.message}"
+        }
+    }
+
+    /** 把目前看的檔案存到手機「下載／local-hub」（MediaStore，不需要權限） */
+    fun downloadFile(path: String) {
+        val a = api() ?: return
+        val pid = _state.value.openProject ?: return
+        val app = getApplication<Application>()
+        val name = path.substringAfterLast('\\').ifBlank { "file" }
+        _state.update { it.copy(downloadText = "下載中…") }
+        viewModelScope.launch {
+            val cr = app.contentResolver
+            var uri: android.net.Uri? = null
+            try {
+                val values = android.content.ContentValues().apply {
+                    put(android.provider.MediaStore.Downloads.DISPLAY_NAME, name)
+                    put(android.provider.MediaStore.Downloads.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS + "/local-hub")
+                    put(android.provider.MediaStore.Downloads.IS_PENDING, 1)
+                }
+                uri = io { cr.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) } ?: throw HubException(0, "io", "無法建立檔案")
+                io {
+                    cr.openOutputStream(uri!!)!!.use { out ->
+                        a.downloadProjectFile(pid, path, out) { got, total -> _state.update { s -> s.copy(downloadText = if (total > 0) "下載中… ${got * 100 / total}%" else "下載中… ${got / 1024} KB") } }
+                    }
+                    cr.update(uri!!, android.content.ContentValues().apply { put(android.provider.MediaStore.Downloads.IS_PENDING, 0) }, null, null)
+                }
+                _state.update { it.copy(downloadText = "已存到「下載／local-hub／$name」") }
+            } catch (e: Throwable) {
+                uri?.let { u -> runCatching { cr.delete(u, null, null) } }
+                _state.update { it.copy(downloadText = "下載失敗：${e.message}") }
+            }
+        }
+    }
+
+    fun openFile(path: String) { _state.update { it.copy(fileStack = it.fileStack + path, fileView = null, downloadText = null) }; loadFile() }
+
+    fun closeFile() { _state.update { it.copy(fileStack = it.fileStack.dropLast(1), fileView = null) }; if (_state.value.fileStack.isNotEmpty()) loadFile() }
+
+    private fun loadFile() {
+        val a = api() ?: return
+        val pid = _state.value.openProject ?: return
+        val path = _state.value.fileStack.lastOrNull() ?: return
+        viewModelScope.launch {
+            val v = try {
+                val (bytes, o) = io { a.projectFile(pid, path) }
+                when {
+                    bytes != null -> FileView(image = io { decodeProjectImage(bytes) } ?: return@launch)
+                    o?.optString("kind") == "dir" -> FileView(items = o.optJSONArray("items").files())
+                    else -> FileView(text = o?.optString("text").orEmpty(), truncated = o?.optBoolean("truncated", false) ?: false)
+                }
+            } catch (e: Throwable) { FileView(error = e.message ?: e.toString()) }
+            _state.update { if (it.fileStack.lastOrNull() == path) it.copy(fileView = v) else it }
+        }
+    }
+
+    fun openSettings(open: Boolean) = _state.update { it.copy(settingsOpen = open) }
+    fun openQuota(open: Boolean) = _state.update { it.copy(quotaOpen = open) }
+    fun openDiagnostics(open: Boolean) = _state.update { it.copy(diagnosticsOpen = open) }
+
+    /**
+     * 只讀的端到端檢查：平台身分、清單、任一對話的增量讀取，以及持久 outbox 對帳。
+     * 不建立對話、不送假訊息，也不會喚醒 AI；outbox 若發現平台其實已收到，才補回本機的
+     * messageId／狀態，這正是用來修正「已送達卻仍顯示傳送中」的安全同步。
+     */
+    fun runDiagnostics() {
+        val a = api() ?: return
+        if (_state.value.diagnostics.running) return
+        val started = System.currentTimeMillis()
+        traceDiagnostic("diagnostics-start")
+        _state.update { it.copy(diagnostics = DiagnosticsUi(running = true, startedAt = started)) }
+        viewModelScope.launch {
+            val checks = mutableListOf<DiagnosticCheck>()
+            var conversations = emptyList<Conversation>()
+
+            fun failure(name: String, e: Throwable) {
+                checks += DiagnosticCheck(name, false, e.message ?: e.toString())
+            }
+
+            try {
+                val info = io { a.info() }
+                val server = info.optString("serverId").takeIf { it.isNotBlank() } ?: "已連上平台"
+                checks += DiagnosticCheck("平台連線與身分", true, "serverId：$server")
+            } catch (e: Throwable) { failure("平台連線與身分", e) }
+
+            try {
+                conversations = io { a.conversations(null)?.items.orEmpty() }
+                checks += DiagnosticCheck("對話清單同步", true, "讀到 ${conversations.size} 個對話")
+            } catch (e: Throwable) { failure("對話清單同步", e) }
+
+            val sample = conversations.firstOrNull()
+            if (sample == null) {
+                checks += DiagnosticCheck("訊息增量讀取", true, "沒有可讀取的對話，略過")
+            } else {
+                try {
+                    val page = io { a.messages(sample.id, limit = 1) }
+                    checks += DiagnosticCheck("訊息增量讀取", true, "「${sample.title}」讀到 ${page.items.size} 則")
+                } catch (e: Throwable) { failure("訊息增量讀取", e) }
+            }
+
+            try {
+                val reconciliation = reconcilePending(a)
+                val detail = when {
+                    reconciliation.checked == 0 -> "沒有待送訊息，無需對帳"
+                    reconciliation.recovered > 0 -> "檢查 ${reconciliation.checked} 則，已修正 ${reconciliation.recovered} 則本機狀態"
+                    else -> "檢查 ${reconciliation.checked} 則，平台尚未收到的會依既有重送機制處理"
+                }
+                checks += DiagnosticCheck("待送訊息對帳", true, detail)
+            } catch (e: Throwable) { failure("待送訊息對帳", e) }
+
+            traceDiagnostic("diagnostics-finished", "checks=${checks.size}, failed=${checks.count { !it.ok }}")
+            _state.update { it.copy(diagnostics = DiagnosticsUi(false, started, System.currentTimeMillis(), checks, uploadText = it.diagnostics.uploadText)) }
+        }
+    }
+
+    /** 使用者主動回報問題時才上傳；報告內容由平台再次白名單過濾。 */
+    fun uploadDiagnosticsReport() {
+        val a = api() ?: return
+        if (_state.value.diagnostics.uploading) return
+        traceDiagnostic("diagnostics-upload-requested")
+        _state.update { it.copy(diagnostics = it.diagnostics.copy(uploading = true, uploadText = null)) }
+        viewModelScope.launch {
+            try {
+                val s = _state.value
+                val body = JSONObject()
+                    .put("clientTimeMs", System.currentTimeMillis())
+                    .put("sync", s.sync)
+                    .put("lastSyncAtMs", s.lastSyncAt)
+                    .put("app", JSONObject().put("version", BuildConfig.VERSION_NAME).put("androidApi", Build.VERSION.SDK_INT).put("deviceModel", "${Build.MANUFACTURER} ${Build.MODEL}"))
+                    .put("network", networkSnapshot())
+                    .put("checks", JSONArray().apply { s.diagnostics.checks.forEach { put(JSONObject().put("name", it.name).put("ok", it.ok).put("detail", it.detail)) } })
+                    .put("events", JSONArray().apply { synchronized(diagnosticEvents) { diagnosticEvents.forEach { put(JSONObject().put("atMs", it.atMs).put("event", it.event).put("detail", it.detail)) } } })
+                val id = io { a.reportDiagnostics(body) }
+                traceDiagnostic("diagnostics-uploaded", id)
+                _state.update { it.copy(diagnostics = it.diagnostics.copy(uploading = false, uploadText = "已傳給平台（$id）")) }
+            } catch (e: Throwable) {
+                traceDiagnostic("diagnostics-upload-failed", e.message ?: e.javaClass.simpleName)
+                _state.update { it.copy(diagnostics = it.diagnostics.copy(uploading = false, uploadText = "傳送失敗：${e.message ?: e.javaClass.simpleName}")) }
+            }
+        }
+    }
+
+    fun setTextDraft(convId: String, text: String) {
+        _state.update { s -> s.copy(textDrafts = if (text.isEmpty()) s.textDrafts - convId else s.textDrafts + (convId to text)) }
+        draftPrefs.edit().apply { if (text.isEmpty()) remove(convId) else putString(convId, text) }.apply()
+    }
+
+    fun dismissBanner() = _state.update { it.copy(banner = null) }
+
+    // ---- 配對 ----
+    fun pair(baseUrlInput: String, codeInput: String) {
+        val parsed = Logic.parsePairing(codeInput)
+        if (parsed == null) { _state.update { it.copy(banner = "配對碼格式不對（8 碼，例如 ABCD-EFGH）") }; return }
+        val baseUrl = (parsed.baseUrl ?: baseUrlInput).trim().trimEnd('/')
+        if (!Logic.validBaseUrl(baseUrl)) { _state.update { it.copy(banner = "網址要以 https:// 開頭") }; return }
+        _state.update { it.copy(busy = true) }
+        viewModelScope.launch {
+            try {
+                val anonymous = HubApi(baseUrl, null)
+                val info = io { anonymous.info() }
+                val actualServerId = info.optString("serverId").ifBlank { null }
+                if (parsed.serverId != null && parsed.serverId != actualServerId) {
+                    throw HubException(403, "server-mismatch", "配對 QR 與這台 local-hub 不相符，已取消配對")
+                }
+                val (id, token) = io { anonymous.pair(parsed.code, Build.MODEL ?: "Android") }
+                val p = SecureStore.Pairing(baseUrl, id, token)
+                store.save(p)
+                _state.update { it.copy(pairing = p, banner = "配對完成") }
+                outboxRecovered = false
+                recoverOutbox()
+                refreshConversations()
+                refreshQuota(force = true)
+            } catch (e: Throwable) {
+                fail(e)
+            } finally {
+                _state.update { it.copy(busy = false) }
+            }
+        }
+    }
+
+    fun unpair() {
+        store.clear()
+        _state.update { UiState(banner = "已移除這台手機的配對資料（電腦端也請撤銷這台裝置）") }
+    }
+
+    /** 讓已配對的手機為 Mac／電腦網頁產生短效、一次性的配對碼。 */
+    fun createComputerPairingCode() {
+        val a = api() ?: return
+        if (_state.value.computerPairingCodeBusy) return
+        _state.update { it.copy(computerPairingCodeBusy = true) }
+        viewModelScope.launch {
+            try {
+                val code = io { a.createComputerPairingCode() }
+                _state.update { it.copy(computerPairingCode = code) }
+            } catch (e: Throwable) {
+                fail(e)
+            } finally {
+                _state.update { it.copy(computerPairingCodeBusy = false) }
+            }
+        }
+    }
+
+    // ---- 對話 ----
+    fun refreshConversations() {
+        val a = api() ?: return
+        if (conversationsRefreshJob?.isActive == true) return
+        conversationsRefreshJob = viewModelScope.launch {
+            try {
+                val r = io { a.conversations(convEtag) } ?: return@launch
+                convEtag = r.etag
+                _state.update { s ->
+                    val stale = r.items.filter { c -> (s.messages[c.id]?.items?.lastOrNull()?.seq ?: 0) > c.lastSeq }.map { it.id }.toSet()
+                    s.copy(conversations = r.items, groupOrder = r.groups, memory = r.memory, messages = if (stale.isEmpty()) s.messages else s.messages - stale)
+                }
+            } catch (e: Throwable) { fail(e) }
+            finally { conversationsRefreshJob = null }
+        }
+    }
+
+    fun refreshNotifications() {
+        val a = api() ?: return
+        viewModelScope.launch {
+            try {
+                val n = io { a.notifications(lastNotificationId) }
+                lastNotificationId = n.lastId
+                _state.update { s ->
+                    val merged = (n.items + s.notifications).distinctBy { it.id }.sortedByDescending { it.id }.take(100)
+                    s.copy(notifications = merged, unreadTotal = n.unreadTotal, unreadByConversation = n.unreadByConversation)
+                }
+            } catch (e: Throwable) { if (e is HubException && e.isAuth) fail(e) }
+        }
+    }
+
+    fun openNotifications(open: Boolean) {
+        _state.update { it.copy(notificationsOpen = open) }
+        if (open) refreshNotifications()
+    }
+
+    private fun markConversationNotificationsRead(convId: String) {
+        val a = api() ?: return
+        viewModelScope.launch {
+            try {
+                val total = io { a.readNotifications(conversationId = convId) }
+                _state.update { s -> s.copy(unreadTotal = total, unreadByConversation = s.unreadByConversation - convId, notifications = s.notifications.map { if (it.conversationId == convId) it.copy(read = true) else it }) }
+            } catch (_: Throwable) {}
+        }
+    }
+
+    /** 長按設定分組：先在畫面上改，再存到平台 */
+    fun setGroup(convId: String, group: String?) {
+        val a = api() ?: return
+        val g = group?.trim()?.takeIf { it.isNotEmpty() }
+        _state.update { s -> s.copy(conversations = s.conversations.map { if (it.id == convId) it.copy(group = g) else it }) }
+        viewModelScope.launch {
+            try { io { a.setGroup(convId, g) }; convEtag = null; refreshConversations() }
+            catch (e: Throwable) { convEtag = null; refreshConversations(); if (e is HubException && e.isNetwork) _state.update { it.copy(banner = "分組沒存到平台（暫時連不上），請再設定一次") } else fail(e) }
+        }
+    }
+
+    // ---- 額度 ----
+    /** 長按對話的凍結／解凍；由平台驗證 provider、狀態與是否仍有背景工作。 */
+    fun lifecycleConversation(convId: String, action: String) {
+        val a = api() ?: return
+        _state.update { it.copy(banner = if (action == "freeze") "正在凍結對話…" else "正在解凍對話…") }
+        viewModelScope.launch {
+            try {
+                val note = io { a.lifecycle(convId, action) }
+                _state.update { it.copy(banner = note) }
+                convEtag = null
+                refreshConversations()
+            } catch (e: Throwable) { fail(e) }
+        }
+    }
+
+    fun stopManagedJob(jobId: String) {
+        val a = api() ?: return
+        _state.update { it.copy(banner = "正在停止平台工作…") }
+        viewModelScope.launch {
+            try {
+                val note = io { a.stopManagedJob(jobId) }
+                _state.update { it.copy(banner = note) }
+                convEtag = null
+                refreshConversations()
+            } catch (e: Throwable) { fail(e) }
+        }
+    }
+
+    private var quotaAt = 0L
+
+    /** force：使用者點額度列時立即重抓；否則 30 秒內不重複（平台端 Codex 另有 60 秒快取） */
+    fun refreshQuota(force: Boolean = false) {
+        val a = api() ?: return
+        if (!force && System.currentTimeMillis() - quotaAt < 30_000) return
+        quotaAt = System.currentTimeMillis()
+        viewModelScope.launch {
+            try {
+                val q = io { a.quota() }
+                _state.update { it.copy(quota = q) }
+                runCatching { io { a.links() } }.getOrNull()?.let { l -> _state.update { it.copy(links = l) } }
+            } catch (e: Throwable) { if (e is HubException && e.isAuth) fail(e) }
+        }
+    }
+
+    fun open(convId: String?) {
+        _state.update { s ->
+            if (convId != null && s.shared.isNotEmpty()) s.copy(openConv = convId, conversationBackStack = emptyList(), shared = emptyList(), drafts = s.drafts + (convId to ((s.drafts[convId] ?: emptyList()) + s.shared)))
+            else s.copy(openConv = convId, conversationBackStack = emptyList())
+        }
+        if (convId != null) activateConversation(convId)
+        else { refreshConversations(); if (_state.value.openProject != null) reloadProject() }
+    }
+
+    /** Internal Markdown links must never open an arbitrary, stale conversation id. */
+    fun openLinkedConversation(convId: String) {
+        val source = _state.value.openConv
+        if (_state.value.conversations.any { it.id == convId }) {
+            _state.update { s -> s.copy(openConv = convId, conversationBackStack = Logic.pushConversationBackStack(s.conversationBackStack, source, convId)) }
+            activateConversation(convId)
+        } else _state.update { it.copy(banner = "找不到這個對話；它可能已被移除或尚未同步") }
+    }
+
+    fun backFromConversation() {
+        val previous = _state.value.conversationBackStack.lastOrNull()
+        if (previous == null) { open(null); return }
+        _state.update { s -> s.copy(openConv = previous, conversationBackStack = s.conversationBackStack.dropLast(1)) }
+        activateConversation(previous)
+    }
+
+    private fun activateConversation(convId: String) {
+        loadNewer(convId)
+        loadQuestions(convId)
+        markConversationNotificationsRead(convId)
+        // 專案可能在 App 開著時由其他對話／網頁新建；更新後 ⋮ 的目前工作才會完整。
+        refreshProjects()
+    }
+
+    /** 問題沒有推播；聊天每次更新時會觸發，另以十秒節流補抓沒有新訊息的變更。 */
+    private fun loadQuestions(convId: String, force: Boolean = false) {
+        val a = api() ?: return
+        val now = System.currentTimeMillis()
+        if (!force && now - (questionRefreshAt[convId] ?: 0L) < 10_000) return
+        if (questionJobs[convId]?.isActive == true) return
+        questionRefreshAt[convId] = now
+        questionJobs[convId] = viewModelScope.launch {
+            try {
+                val questions = io { a.questions(convId) }
+                _state.update { it.copy(questions = it.questions + (convId to questions)) }
+            } catch (_: Throwable) {
+                // 舊平台或尚未重啟時沒有端點：不要干擾正常聊天。
+                _state.update { it.copy(questions = it.questions + (convId to emptyList())) }
+            } finally { questionJobs.remove(convId) }
+        }
+    }
+
+    /** 依目前對話回答，平台會讓這個對話接手同專案的問題。 */
+    fun answerConversationQuestion(convId: String, id: Long, answer: String) {
+        val a = api() ?: return
+        val text = answer.trim(); if (text.isEmpty()) return
+        viewModelScope.launch {
+            try {
+                io { a.answerDecision(id, text, convId) }
+                _state.update { it.copy(banner = "已送出回答，由目前對話接手") }
+                loadQuestions(convId, force = true)
+                loadNewer(convId)
+            } catch (e: Throwable) { fail(e) }
+        }
+    }
+
+    /** 拿新訊息：第一次拿最新的 50 則，之後用最後的 seq 當 cursor */
+    fun loadNewer(convId: String) {
+        val a = api() ?: return
+        if (newerJobs[convId]?.isActive == true) return
+        val started = System.currentTimeMillis()
+        traceDiagnostic("message-sync-start")
+        _state.update { it.copy(sync = "syncing") }
+        newerJobs[convId] = viewModelScope.launch {
+            try {
+                val cur = _state.value.messages[convId]
+                val last = cur?.items?.lastOrNull()?.seq
+                val page = io { if (last == null) a.messages(convId) else a.messages(convId, after = last.toString(), limit = 200) }
+                _state.update { s ->
+                    val old = s.messages[convId] ?: ConvMessages()
+                    val merged = Logic.trim(Logic.merge(old.items, page.items))
+                    val hasOlder = if (old.loaded) old.hasOlder else page.hasMore
+                    s.copy(messages = s.messages + (convId to ConvMessages(merged, hasOlder, true)), sync = "ok", lastSyncAt = System.currentTimeMillis())
+                }
+                noteRepliesReceived((_state.value.messages[convId] ?: ConvMessages()).items, page.items)
+                // 新回合可能剛登記待決問題；不必等到十秒輪詢。
+                if (page.items.isNotEmpty() && _state.value.openConv == convId) loadQuestions(convId, force = true)
+                prunePending()
+                traceDiagnostic("message-sync-ok", "items=${page.items.size}, ms=${System.currentTimeMillis() - started}")
+            } catch (e: Throwable) {
+                traceDiagnostic("message-sync-failed", "${e.javaClass.simpleName}: ${e.message ?: ""}")
+                if (e is HubException && e.isNetwork) _state.update { it.copy(sync = "offline") }
+                fail(e)
+            } finally { newerJobs.remove(convId) }
+        }
+    }
+
+    fun loadOlder(convId: String) {
+        val a = api() ?: return
+        val first = _state.value.messages[convId]?.items?.firstOrNull()?.seq ?: return
+        if (olderJobs[convId]?.isActive == true) return
+        olderJobs[convId] = viewModelScope.launch {
+            try {
+                val page = io { a.messages(convId, before = first.toString(), limit = 50) }
+                _state.update { s ->
+                    val old = s.messages[convId] ?: ConvMessages()
+                    s.copy(messages = s.messages + (convId to ConvMessages(Logic.merge(old.items, page.items), page.hasMore, true)))
+                }
+            } catch (e: Throwable) { fail(e) }
+            finally { olderJobs.remove(convId) }
+        }
+    }
+
+    // ---- 傳訊 ----
+    fun send(convId: String, text: String) {
+        val t = text.trim()
+        val files = _state.value.drafts[convId].orEmpty()
+        if (t.isEmpty() && files.isEmpty()) return
+        if (t.length > 4000) { _state.update { it.copy(banner = "訊息最多 4000 字") }; return }
+        val p = Pending(clientMessageId = UUID.randomUUID().toString(), convId = convId, text = t, messageId = null, state = "local", error = null, attachments = files)
+        _state.update { it.copy(pending = it.pending + p, drafts = it.drafts - convId) }
+        persistOutbox()
+        submit(p)
+    }
+
+    // ---- 附件 ----
+    private val maxUploadBytes = 25L * 1024 * 1024
+
+    private fun describe(uri: android.net.Uri): Attachment {
+        val cr = getApplication<Application>().contentResolver
+        var name = uri.lastPathSegment ?: "file"
+        var size = -1L
+        try {
+            cr.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME, android.provider.OpenableColumns.SIZE), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    c.getString(0)?.let { name = it }
+                    if (!c.isNull(1)) size = c.getLong(1)
+                }
+            }
+        } catch (_: Exception) {}
+        return Attachment(uri.toString(), name, size, UUID.randomUUID().toString())
+    }
+
+    private fun accept(uris: List<android.net.Uri>): List<Attachment> {
+        val list = uris.take(10).map { describe(it) }
+        val big = list.filter { it.size > maxUploadBytes }
+        if (big.isNotEmpty()) _state.update { it.copy(banner = "超過 25 MB 的檔案不能傳：${big.joinToString("、") { a -> a.name }}") }
+        return list - big.toSet()
+    }
+
+    /** 先複製成加密暫存檔，分享來源的短期 URI 權限失效後仍能安全重送。 */
+    private fun stageAttachments(raw: List<Attachment>, onReady: (List<Attachment>) -> Unit) {
+        _state.update { it.copy(banner = "正在保護附件…") }
+        viewModelScope.launch {
+            val staged = mutableListOf<Attachment>()
+            try {
+                val cr = getApplication<Application>().contentResolver
+                raw.forEach { f ->
+                    val name = io {
+                        cr.openInputStream(android.net.Uri.parse(f.uri))?.use { input ->
+                            store.stageOutboxAttachment(f.uploadId, input, maxUploadBytes)
+                        } ?: throw HubException(0, "file", "讀不到檔案：${f.name}")
+                    }
+                    staged += f.copy(stagedFile = name)
+                }
+                onReady(staged)
+                _state.update { it.copy(banner = null) }
+            } catch (e: Throwable) {
+                staged.forEach { store.deleteStagedOutboxAttachment(it.stagedFile) }
+                _state.update { it.copy(banner = "附件無法保存：${e.message}") }
+            }
+        }
+    }
+
+    fun addAttachments(convId: String, uris: List<android.net.Uri>) {
+        val add = accept(uris)
+        if (add.isEmpty()) return
+        stageAttachments(add) { staged ->
+            _state.update { s -> s.copy(drafts = s.drafts + (convId to (s.drafts[convId].orEmpty() + staged).distinctBy { it.uploadId }.take(10))) }
+        }
+    }
+
+    fun removeAttachment(convId: String, uri: String) {
+        val removed = _state.value.drafts[convId].orEmpty().filter { it.uri == uri }
+        removed.forEach { store.deleteStagedOutboxAttachment(it.stagedFile) }
+        _state.update { s -> s.copy(drafts = s.drafts + (convId to s.drafts[convId].orEmpty().filterNot { it.uri == uri })) }
+    }
+
+    /** 其他 App 分享進來的檔案：先記著，使用者選對話後放進那個對話的附件 */
+    fun receiveShared(uris: List<android.net.Uri>) {
+        val add = accept(uris)
+        if (add.isEmpty()) return
+        val conv = _state.value.openConv
+        stageAttachments(add) { staged ->
+            if (conv != null) _state.update { s -> s.copy(drafts = s.drafts + (conv to (s.drafts[conv].orEmpty() + staged).take(10))) }
+            else _state.update { it.copy(shared = staged, banner = "選一個對話來傳送 ${staged.size} 個檔案") }
+        }
+    }
+
+    fun clearShared() {
+        _state.value.shared.forEach { store.deleteStagedOutboxAttachment(it.stagedFile) }
+        _state.update { it.copy(shared = emptyList()) }
+    }
+
+    /**
+     * 網路中斷的本機 outbox 用同一 clientMessageId 重送；平台已確認「未進 Claude 對話」的 failed／cancelled
+     * 則呼叫專用 retry API，保留同一 messageId 重新排隊，避免看似重送卻被冪等紀錄擋下。
+     */
+    fun retry(clientMessageId: String) {
+        val a = api() ?: return
+        val p = _state.value.pending.find { it.clientMessageId == clientMessageId } ?: return
+        val canRetryRelay = p.messageId != null && p.convId.startsWith("claude:") && p.state in setOf("failed", "cancelled") && p.deliveredAt == null
+        if (!canRetryRelay) {
+            submit(p.copy(state = "local", error = null))
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val r = io { a.retryMessage(p.messageId) }
+                setPending(clientMessageId) { it.copy(state = r.state, error = r.error, deliveredAt = r.deliveredAt) }
+                _state.update { it.copy(banner = "已重新排入平台佇列") }
+            } catch (e: Throwable) {
+                setPending(clientMessageId) { it.copy(error = e.message ?: "無法重新排入平台") }
+            }
+        }
+    }
+
+    /** 插隊（2026-11-24 使用者） */
+    fun expedite(clientMessageId: String) {
+        val a = api() ?: return
+        val p = _state.value.pending.find { it.clientMessageId == clientMessageId } ?: return
+        val id = p.messageId ?: return
+        viewModelScope.launch {
+            try {
+                val st = io { a.expedite(id) }
+                setPending(clientMessageId) { it.copy(state = st, expedited = true) }
+                _state.update { it.copy(banner = "已插隊，排到最前面處理") }
+            } catch (e: Throwable) { fail(e) }
+        }
+    }
+
+    /** 取消仍在平台佇列的訊息；原文字只在目前草稿空白時放回來。 */
+    fun cancelQueued(clientMessageId: String) {
+        val a = api() ?: return
+        val p = _state.value.pending.find { it.clientMessageId == clientMessageId } ?: return
+        val id = p.messageId ?: return
+        if (p.state != "queued") return
+        viewModelScope.launch {
+            try {
+                io { a.cancelMessage(id) }
+                val next = _state.value.pending.filterNot { it.clientMessageId == clientMessageId }
+                _state.update { s ->
+                    val draft = s.textDrafts[p.convId].orEmpty()
+                    s.copy(
+                        pending = next,
+                        textDrafts = if (draft.isBlank() && p.text.isNotBlank()) s.textDrafts + (p.convId to p.text) else s.textDrafts,
+                        banner = if (p.attachments.isNotEmpty()) "已取消；附件需要重新選取" else "已取消，沒有送出",
+                    )
+                }
+                persistOutbox(next)
+            } catch (e: Throwable) { fail(e) }
+        }
+    }
+
+    /** 建立新的 Claude 對話，成功後打開它 */
+    fun createConversation(provider: String, name: String, text: String, folder: String?, project: String?, model: String? = null, done: (Boolean) -> Unit) {
+        val a = api() ?: return
+        _state.update { it.copy(busy = true) }
+        viewModelScope.launch {
+            try {
+                val id = io { a.createConversation(provider, name.trim(), text.trim(), folder?.trim(), project, model) }
+                convEtag = null
+                _state.update { it.copy(busy = false, banner = if (provider == "antigravity") "已建立 Antigravity 對話，正在處理第一則訊息" else "已建立「${name.trim()}」，它正在讀第一則訊息") }
+                refreshConversations()
+                done(true)
+                if (id.isNotEmpty()) open(id)
+            } catch (e: Throwable) { _state.update { it.copy(busy = false) }; fail(e); done(false) }
+        }
+    }
+
+    /** 已有的對話開新對話（平台送 /clear，再請它讀工作紀錄接手） */
+    fun freshConversation(convId: String) {
+        val a = api() ?: return
+        _state.update { it.copy(banner = "開新對話中…（約 10～40 秒）") }
+        viewModelScope.launch {
+            try {
+                io { a.fresh(convId) }
+                _state.update { it.copy(banner = "已開新對話，它正在讀工作紀錄接手") }
+                convEtag = null; refreshConversations(); loadNewer(convId)
+            } catch (e: Throwable) { fail(e) }
+        }
+    }
+
+    fun stopConversation(convId: String) {
+        val a = api() ?: return
+        _state.update { it.copy(banner = "正在停止…") }
+        viewModelScope.launch {
+            try {
+                val note = io { a.stopConversation(convId) }
+                _state.update { it.copy(banner = note) }
+                convEtag = null; refreshConversations(); loadNewer(convId)
+            } catch (e: Throwable) { fail(e) }
+        }
+    }
+
+    fun discard(clientMessageId: String) {
+        _state.value.pending.find { it.clientMessageId == clientMessageId }?.attachments?.forEach { store.deleteStagedOutboxAttachment(it.stagedFile) }
+        setAllPending(_state.value.pending.filterNot { it.clientMessageId == clientMessageId })
+    }
+
+    private fun setPending(id: String, f: (Pending) -> Pending) =
+        setAllPending(_state.value.pending.map { if (it.clientMessageId == id) f(it) else it })
+
+    /** 正在送的（避免自動重送時重複送） */
+    private val inFlight = mutableSetOf<String>()
+
+    private fun submit(p: Pending) {
+        val a = api() ?: return
+        if (!inFlight.add(p.clientMessageId)) return
+        setPending(p.clientMessageId) { it.copy(state = "local", error = null) }
+        viewModelScope.launch {
+            try {
+                // 先上傳還沒上傳的附件（上傳過的有 fileId，重送時不再上傳）
+                var files = p.attachments
+                if (files.any { it.fileId == null }) {
+                    setPending(p.clientMessageId) { it.copy(state = "uploading") }
+                    val cr = getApplication<Application>().contentResolver
+                    files = files.map { f ->
+                        if (f.fileId != null) f else {
+                            val id = io { a.upload(p.convId, f.name, f.size, f.uploadId) {
+                                f.stagedFile?.let { store.openStagedOutboxAttachment(it) }
+                                    ?: cr.openInputStream(android.net.Uri.parse(f.uri))
+                                    ?: throw HubException(0, "file", "讀不到檔案：${f.name}")
+                            } }
+                            store.deleteStagedOutboxAttachment(f.stagedFile)
+                            val done = f.copy(fileId = id, stagedFile = null)
+                            setPending(p.clientMessageId) { it.copy(attachments = it.attachments.map { x -> if (x.uri == done.uri) done else x }) }
+                            done
+                        }
+                    }
+                }
+                val r = io { a.send(p.convId, p.clientMessageId, p.text, files.mapNotNull { it.fileId }) }
+                setPending(p.clientMessageId) { it.copy(messageId = r.messageId, state = r.state) }
+                notePlatformAccepted(r.messageId, p.sentAtMs)
+                loadNewer(p.convId)
+            } catch (e: Throwable) {
+                if (e is HubException && e.isAuth) { fail(e); return@launch }
+                // 上傳中斷或網路問題：保留成「尚未送出」可以重送（已上傳的附件不會重傳）
+                setPending(p.clientMessageId) { it.copy(state = if (e is HubException && !e.isNetwork) "failed" else "local", error = if (e is HubException && e.isNetwork) "暫時連不上平台，會自動重送" else e.message) }
+            } finally { inFlight.remove(p.clientMessageId) }
+        }
+    }
+
+    /** 因為暫時連不上而沒送出的，輪詢時自動重送（同一個 clientMessageId，平台不會重複） */
+    private fun resendStuck() {
+        _state.value.pending.filter { it.state == "local" && it.error != null && it.clientMessageId !in inFlight }.forEach { submit(it) }
+    }
+
+    private data class PendingReconciliation(val checked: Int, val recovered: Int)
+
+    /** 所有未結案的 pending 都要對帳，包含尚未拿到 messageId 的「回應在途中遺失」情況。 */
+    private suspend fun reconcilePending(a: HubApi): PendingReconciliation {
+        val candidates = _state.value.pending.filter { !Logic.isTerminal(it.state) }.take(50)
+        if (candidates.isEmpty()) return PendingReconciliation(0, 0)
+        val known = io { a.sends(candidates.map { it.clientMessageId }) }.associateBy { it.clientMessageId }
+        var recovered = 0
+        val next = _state.value.pending.map { p ->
+            val r = known[p.clientMessageId] ?: return@map p
+            if (p.messageId == null) recovered++
+            p.copy(messageId = r.messageId, state = r.state, error = r.error, deliveredAt = r.deliveredAt)
+        }
+        if (next != _state.value.pending) setAllPending(next)
+        return PendingReconciliation(candidates.size, recovered)
+    }
+
+    private suspend fun pollPending() {
+        val a = api() ?: return
+        try {
+            reconcilePending(a)
+        } catch (e: Throwable) {
+            if (e is HubException && e.isAuth) { fail(e); return }
+        }
+        for (p in _state.value.pending) {
+            val id = p.messageId ?: continue
+            if (Logic.isTerminal(p.state)) continue
+            try {
+                val s = io { a.status(id) }
+                setPending(p.clientMessageId) { it.copy(state = s.state, error = s.error, deliveredAt = s.deliveredAt) }
+            } catch (e: Throwable) {
+                if (e is HubException && e.isAuth) { fail(e); return }
+            }
+        }
+    }
+
+    /** 已經出現在對話紀錄裡的就不再另外顯示（紀錄裡的那則會帶 deliveryState） */
+    private fun prunePending() {
+        val s = _state.value
+        val seen = s.messages.values.flatMap { c -> c.items.mapNotNull { it.relayMessageId } }.toSet()
+        val removed = s.pending.filter { it.messageId != null && it.messageId in seen }
+        removed.flatMap { it.attachments }.forEach { store.deleteStagedOutboxAttachment(it.stagedFile) }
+        setAllPending(s.pending - removed.toSet())
+    }
+
+    // ---- App 更新 ----
+    private var autoChecked = false
+
+    /** silent：開 App 時自動檢查，只有新版才提示 */
+    fun checkUpdate(silent: Boolean = false) {
+        val a = api() ?: return
+        if (_state.value.update.busy) return
+        if (!silent) _state.update { it.copy(update = it.update.copy(busy = true, text = "檢查中…")) }
+        viewModelScope.launch {
+            try {
+                val info = io { a.appUpdate() }
+                val newer = info != null && info.versionCode > BuildConfig.VERSION_CODE
+                val text = when {
+                    info == null -> "平台上沒有發布的版本"
+                    newer -> "有新版 ${info.versionName}（約 ${info.size / 1_048_576} MB）" + (if (info.notes.isNotBlank()) "：${info.notes}" else "")
+                    else -> "已經是最新版"
+                }
+                _state.update { it.copy(update = UpdateUi(info = if (newer) info else null, text = text), banner = if (silent && newer) "有新版 ${info!!.versionName}，按右上角 ☰ →「設定」→「下載並安裝」" else it.banner) }
+            } catch (e: Throwable) {
+                if (silent) _state.update { it.copy(update = it.update.copy(busy = false)) }
+                else _state.update { it.copy(update = it.update.copy(busy = false, text = "檢查失敗：${e.message}")) }
+            }
+        }
+    }
+
+    fun installUpdate() {
+        val p = _state.value.pairing ?: return
+        if (_state.value.update.info == null) return
+        val app = getApplication<Application>()
+        val file = Updater.file(app)
+        if (_state.value.update.busy) return
+        viewModelScope.launch {
+            try {
+                _state.update { it.copy(update = it.update.copy(busy = true, text = "確認最新版…")) }
+                // 先問平台最新版（按下去之前平台可能又發布了新版，舊的核對碼會對不上）
+                val info = io { HubApi(p.baseUrl, p.token).appUpdate() } ?: run { _state.update { it.copy(update = UpdateUi(text = "平台上沒有發布的版本")) }; return@launch }
+                if (info.versionCode <= BuildConfig.VERSION_CODE) { _state.update { it.copy(update = UpdateUi(text = "已經是最新版")) }; return@launch }
+                if (info.sha256 != _state.value.update.info?.sha256) _state.update { it.copy(update = it.update.copy(info = info, downloaded = false)) }
+                if (!_state.value.update.downloaded || !file.exists()) {
+                    _state.update { it.copy(update = it.update.copy(busy = true, progress = 0f, text = "下載中…")) }
+                    io { Updater.download(p.baseUrl, p.token, info, file) { got, total -> _state.update { s -> s.copy(update = s.update.copy(progress = if (total > 0) got.toFloat() / total else null)) } } }
+                    _state.update { it.copy(update = it.update.copy(busy = false, progress = null, downloaded = true, text = "下載完成，已核對")) }
+                }
+                if (!Updater.ensureInstallAllowed(app)) {
+                    _state.update { it.copy(update = it.update.copy(text = "請在剛打開的設定頁允許「安裝不明應用程式」，回來再按一次「安裝」")) }
+                    return@launch
+                }
+                Updater.install(app, file)
+                _state.update { it.copy(update = it.update.copy(text = "請在系統畫面按「更新」")) }
+            } catch (e: Throwable) {
+                _state.update { it.copy(update = it.update.copy(busy = false, progress = null, downloaded = false, text = "更新失敗：${e.message}")) }
+            }
+        }
+    }
+
+    // ---- 前景輪詢（第 1 階段沒有推播） ----
+    fun setForeground(fg: Boolean) {
+        poller?.cancel()
+        if (!fg) return
+        if (_state.value.pairing != null) recoverOutbox()
+        if (!autoChecked && _state.value.pairing != null) { autoChecked = true; checkUpdate(silent = true) }
+        // 打開 App（回到前景）就立即抓一次額度
+        if (_state.value.pairing != null) refreshQuota(force = true)
+        poller = viewModelScope.launch {
+            while (isActive) {
+                if (_state.value.pairing != null) {
+                    val conv = _state.value.openConv
+                    // 聊天畫面也更新對話狀態（標題下與時間軸的「忙碌中」提示）
+                    refreshConversations()
+                    refreshNotifications()
+                    resendStuck()
+                    if (conv != null) { loadNewer(conv); loadQuestions(conv); pollPending() } else refreshQuota()
+                    val st0 = _state.value
+                    if (conv == null && st0.fileStack.isEmpty()) {
+                        if (st0.openProject != null) reloadProject() else if (st0.tab == "projects") refreshProjects()
+                    }
+                }
+                val st = _state.value
+                val busy = st.conversations.find { it.id == st.openConv }?.state.let { it == "busy" || it == "waking" }
+                delay(when {
+                    st.sync == "offline" -> 2_000
+                    st.openConv != null && (busy || st.pending.any { !Logic.isTerminal(it.state) }) -> 3_000
+                    st.openConv != null -> 5_000
+                    else -> 8_000
+                })
+            }
+        }
+    }
+}

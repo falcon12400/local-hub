@@ -1,0 +1,69 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { createJobRunner } from "../src/jobs/runner.mjs";
+
+const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "jobs-"));
+
+test("受控工作：登記、心跳、等待與程序結束會持久化", () => {
+  const dir = tmp(); let child;
+  const runner = createJobRunner({ dataDir: dir, logsDir: path.join(dir, "logs"), spawn: () => {
+    child = new EventEmitter(); child.pid = 4321; child.unref = () => {}; return child;
+  }, isAlive: () => true });
+  const job = runner.start({ owner: "claude:demo", command: process.execPath, args: ["--version"], cwd: dir, title: "版本檢查" });
+  assert.equal(job.state, "running"); assert.equal(job.pid, 4321);
+  assert.equal(runner.markWaiting(job.id, "等待 API").state, "waiting");
+  assert.equal(runner.heartbeat(job.id, "收到回應").state, "running");
+  child.emit("exit", 0, null);
+  const done = runner.get(job.id);
+  assert.equal(done.state, "completed");
+  assert.ok(fs.existsSync(path.join(dir, "jobs.json")));
+  assert.equal(runner.active().length, 0);
+});
+
+test("重接找不到 PID 時標成未確認，不假裝已完成", () => {
+  const dir = tmp();
+  const one = createJobRunner({ dataDir: dir, spawn: () => { const c = new EventEmitter(); c.pid = 99; c.unref = () => {}; return c; }, isAlive: () => true });
+  const job = one.start({ owner: "codex:thread", command: process.execPath, args: [], cwd: dir });
+  const two = createJobRunner({ dataDir: dir, isAlive: () => false });
+  assert.equal(two.get(job.id).state, "unconfirmed");
+});
+
+test("script can report a semantic completion and only notify once", () => {
+  const dir = tmp();
+  const runner = createJobRunner({ dataDir: dir, spawn: () => { const c = new EventEmitter(); c.pid = 77; c.unref = () => {}; return c; }, isAlive: () => true });
+  const job = runner.start({ owner: "agy:demo", command: process.execPath, args: [], cwd: dir });
+  assert.equal(runner.note(job.id, "3/5 complete").events.at(-1).type, "note");
+  const done = runner.complete(job.id, { status: "completed", summary: "outputs verified", exitCode: 0 });
+  assert.equal(done.state, "completed");
+  assert.equal(done.completion.source, "script");
+  assert.equal(runner.pendingNotifications().length, 1);
+  runner.markNotified(job.id, 99);
+  assert.equal(runner.pendingNotifications().length, 0);
+});
+
+test("a restarted hub reads the wrapper result instead of guessing", () => {
+  const dir = tmp();
+  const one = createJobRunner({ dataDir: dir, spawn: () => { const c = new EventEmitter(); c.pid = 88; c.unref = () => {}; return c; }, isAlive: () => true });
+  const job = one.start({ owner: "codex:thread", command: process.execPath, args: [], cwd: dir });
+  fs.mkdirSync(path.dirname(job.resultFile), { recursive: true });
+  fs.writeFileSync(job.resultFile, JSON.stringify({ id: job.id, state: "completed", detail: "exit 0", exitCode: 0, endedAt: new Date().toISOString() }));
+  const two = createJobRunner({ dataDir: dir, isAlive: () => false });
+  const done = two.get(job.id);
+  assert.equal(done.state, "completed");
+  assert.equal(done.completion.source, "wrapper");
+});
+
+test("detached wrapper persists an actual process exit", async () => {
+  const dir = tmp();
+  const runner = createJobRunner({ dataDir: dir, logsDir: path.join(dir, "logs") });
+  const job = runner.start({ owner: "claude:demo", command: process.execPath, args: ["-e", "process.exit(0)"], cwd: dir });
+  for (let i = 0; i < 30 && runner.get(job.id).state === "running"; i += 1) await new Promise((resolve) => setTimeout(resolve, 50));
+  const done = runner.get(job.id);
+  assert.equal(done.state, "completed");
+  assert.equal(done.completion.source, "wrapper");
+  assert.equal(fs.existsSync(done.resultFile), true);
+});

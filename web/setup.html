@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>本機整合平台・設定</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 16px/1.6 system-ui, sans-serif; max-width: 720px; margin: 0 auto; padding: 24px 16px 80px; }
+  h1 { font-size: 22px; } h2 { font-size: 17px; margin: 28px 0 4px; }
+  .item { display: flex; gap: 12px; align-items: center; justify-content: space-between; border-top: 1px solid #8884; padding: 10px 0; flex-wrap: wrap; }
+  .item > div:first-child { flex: 1 1 320px; }
+  .hint { font-size: 14px; opacity: .7; }
+  .ok::before { content: "✅ "; } .todo::before { content: "⬜ "; }
+  button { font: inherit; padding: 6px 14px; border-radius: 8px; border: 1px solid #8888; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: wait; }
+  #message { position: sticky; bottom: 0; background: Canvas; border-top: 1px solid #8886; padding: 10px 0; white-space: pre-wrap; word-break: break-all; }
+  #message:empty { display: none; }
+  details ul { margin: 4px 0; padding-left: 20px; } summary { cursor: pointer; }
+  #summary { position: sticky; top: 0; z-index: 1; background: Canvas; border-bottom: 1px solid #8886; padding: 10px 0; display: flex; gap: 12px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+  #summary { background: #ffb020; color: #1a1200; font-weight: 700; font-size: 18px; border-radius: 0 0 10px 10px; padding: 14px 16px; box-shadow: 0 4px 12px #0006; }
+  #summary.done { background: #1f9d76; color: #fff; }
+  #summary button { background: #1a1200; color: #fff; border-color: #1a1200; font-weight: 700; }
+  #summary a { margin-right: 8px; cursor: pointer; text-decoration: underline; }
+  .item { scroll-margin-top: 90px; }
+  .item.here { background: #f5a62333; outline: 2px solid #f5a623; border-radius: 8px; padding-left: 8px; padding-right: 8px; }
+  #open { display: block; width: 100%; padding: 16px; margin: 24px 0 8px; font-size: 20px; font-weight: 700; background: #1f9d76; border-color: #1f9d76; color: #fff; }
+  code { font-size: 20px; letter-spacing: 1px; }
+  .hidden { display: none !important; }
+  #nav { display: flex; gap: 12px; align-items: center; justify-content: space-between; margin-top: 20px; }
+  #nav button { padding: 10px 22px; }
+  .theme button.active { background: #1f9d76; border-color: #1f9d76; color: #fff; }
+</style>
+</head>
+<body>
+<h1 id="title">設定</h1>
+<p class="hint" id="intro"></p>
+<div id="summary"><span id="left">檢查中…</span> <button id="next" type="button">檢查並帶我到下一項</button></div>
+<button id="leave" type="button" class="hidden">← 回設定頁</button>
+<div id="steps">檢查中…</div>
+<div id="nav" class="hidden"><button id="back" type="button">← 上一步</button><span id="progress" class="hint"></span><button id="forward" type="button">下一步 →</button></div>
+<p id="again" class="hidden"><button id="wizard" type="button">🧭 設定精靈</button> <span class="hint">安裝時做一次的步驟：登入帳號、技能等</span></p>
+<button id="open" type="button">打開平台 →</button>
+<div id="message" aria-live="polite"></div>
+<script src="setup.js"></script>
+</body>
+</html>

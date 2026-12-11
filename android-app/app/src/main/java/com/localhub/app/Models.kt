@@ -1,0 +1,358 @@
+package com.localhub.app
+
+import org.json.JSONObject
+
+// /app/v1 的資料模型（介面見 C:\Dev\local-hub\docs\APP-API-V1.md）
+
+data class Conversation(
+    val id: String,
+    val provider: String,
+    val title: String,
+    val state: String,
+    val lastActivityAt: String?,
+    val lastSeq: Long,
+    /** 平台上的分組（null＝未分組） */
+    val group: String? = null,
+    /** 只能看、不能從平台傳訊（例如 Antigravity IDE 的對話） */
+    val readOnly: Boolean = false,
+    /** 僅使用者本人最後傳訊時間；Agent／平台／其他對話轉交不計入最近排序。 */
+    val lastUserMessageAt: String? = null,
+    /** Antigravity 指定模型；null 表示平台預設。 */
+    val model: String? = null,
+    /** 平台判斷的相對花費：貴／中／便宜；認不出來為 null。 */
+    val modelTier: String? = null,
+    val contextTokens: Long? = null,
+    /** 平台可確認歸屬的 Claude 程序樹工作集（MB）；其他系列或睡眠中的對話為 null。 */
+    val workingSetMB: Int? = null,
+    /** 平台依忙碌訊號與回覆末尾的「🏁 執行」控制碼判讀的狀態：忙碌中或已完成。 */
+    val executionState: ExecutionState? = null,
+    /** 平台分配的穩定編號；舊版平台不會傳，仍以原生 id 作為所有 API 識別。 */
+    val hubId: String? = null,
+    /** 套用顯示別名之前的原標題，供搜尋與辨識同名對話。 */
+    val rawTitle: String? = null,
+) {
+    companion object {
+        fun from(o: JSONObject) = Conversation(
+            id = o.getString("id"),
+            provider = o.optString("provider", "claude"),
+            title = o.optString("title", o.getString("id")),
+            state = o.optString("state", "idle"),
+            lastActivityAt = o.optStringOrNull("lastActivityAt"),
+            lastSeq = o.optLong("lastSeq", 0),
+            group = o.optStringOrNull("group")?.takeIf { it.isNotBlank() },
+            readOnly = o.optBoolean("readOnly", false),
+            lastUserMessageAt = o.optStringOrNull("lastUserMessageAt"),
+            model = o.optStringOrNull("model"),
+            modelTier = o.optStringOrNull("modelTier"),
+            contextTokens = if (o.has("contextTokens") && !o.isNull("contextTokens")) o.optLong("contextTokens") else null,
+            workingSetMB = if (o.has("workingSetMB") && !o.isNull("workingSetMB")) o.optInt("workingSetMB") else null,
+            executionState = ExecutionState.from(o.optJSONObject("executionState")),
+            hubId = o.optStringOrNull("hubId")?.takeIf { it.isNotBlank() },
+            rawTitle = o.optStringOrNull("rawTitle")?.takeIf { it.isNotBlank() },
+        )
+    }
+}
+
+/** GET /app/v1/conversations 的工作狀態；ordinary reply 不會被平台視為已完成。 */
+data class ExecutionState(
+    val state: String,
+    val evidence: String? = null,
+    val value: String? = null,
+    val at: String? = null,
+    val seq: Long? = null,
+    val jobId: String? = null,
+    val title: String? = null,
+    val jobState: String? = null,
+    val waitingReason: String? = null,
+) {
+    companion object {
+        fun from(o: JSONObject?): ExecutionState? = o?.let {
+            ExecutionState(
+                state = it.optString("state", "unknown"),
+                evidence = it.optStringOrNull("evidence"),
+                value = it.optStringOrNull("value"),
+                at = it.optStringOrNull("at"),
+                seq = if (it.has("seq") && !it.isNull("seq")) it.optLong("seq") else null,
+                jobId = it.optStringOrNull("jobId"),
+                title = it.optStringOrNull("title"),
+                jobState = it.optStringOrNull("jobState"),
+                waitingReason = it.optStringOrNull("waitingReason"),
+            )
+        }
+    }
+}
+
+/** 使用者可見的對話執行狀態只保留兩種；缺欄位的舊平台視為沒有工作。 */
+fun executionStateLabel(execution: ExecutionState?): String =
+    if (execution?.state == "working") "忙碌中" else "已完成"
+
+data class Message(
+    val seq: Long,
+    val id: String,
+    val role: String,
+    val kind: String,
+    val at: String?,
+    val text: String,
+    val source: String?,
+    val toolCount: Int,
+    val relayMessageId: Long?,
+    /** 平台確認這則手機訊息收到第一個完整回覆時的訊息 seq；尚未回覆為 null。 */
+    val replySeq: Long?,
+    val final: Boolean,
+    val deliveryState: String?,
+    /** 平台明確發布的圖片產物 ID；不是使用者文字中的檔案路徑。 */
+    val mediaId: String? = null,
+) {
+    companion object {
+        fun from(o: JSONObject) = Message(
+            seq = o.getLong("seq"),
+            id = o.getString("id"),
+            role = o.optString("role", "platform"),
+            kind = o.optString("kind", "text"),
+            at = o.optStringOrNull("at"),
+            text = o.optString("text", ""),
+            source = o.optStringOrNull("source"),
+            toolCount = o.optInt("toolCount", 0),
+            relayMessageId = if (o.isNull("relayMessageId") || !o.has("relayMessageId")) null else o.getLong("relayMessageId"),
+            replySeq = if (o.isNull("replySeq") || !o.has("replySeq")) null else o.getLong("replySeq"),
+            final = o.optBoolean("final", false),
+            deliveryState = o.optStringOrNull("deliveryState"),
+            mediaId = o.optStringOrNull("mediaId"),
+        )
+    }
+}
+
+/** 平台記憶體不足時附在對話清單上（GET /app/v1/conversations 的 memoryWarning） */
+data class MemoryWarning(val freeMB: Int, val minFreeMB: Int, val running: Int)
+
+data class MessagePage(val items: List<Message>, val hasMore: Boolean, val nextCursor: String, val prevCursor: String)
+
+data class SendResult(val messageId: Long, val state: String, val duplicate: Boolean)
+
+data class MessageStatus(val messageId: Long, val state: String, val error: String?, val deliveredAt: String?, val repliedAt: String?, val replySeq: Long?)
+
+/** 平台的錯誤：httpStatus 0 代表網路連不上 */
+class HubException(val httpStatus: Int, val code: String, message: String) : Exception(message) {
+    val isAuth get() = httpStatus == 401
+    /** 連不上，或平台重啟中（Tailscale 回 502／503／504）：都算暫時性，稍後自動重試 */
+    val isNetwork get() = httpStatus == 0 || httpStatus in 502..504
+}
+
+fun JSONObject.optStringOrNull(key: String): String? = if (!has(key) || isNull(key)) null else getString(key)
+fun JSONObject.optLongOrNull(key: String): Long? = if (!has(key) || isNull(key)) null else getLong(key)
+
+/** 狀態的中文顯示。delivered 與 replied 要分開，不可把「已送達」說成「已完成」。 */
+/** 要傳的檔案（uri 是手機上的檔案；上傳後才有 fileId） */
+data class Attachment(
+    val uri: String,
+    val name: String,
+    val size: Long,
+    /** 可冪等重送的上傳 ID；附件從加入草稿時就建立並寫入 outbox。 */
+    val uploadId: String,
+    val fileId: String? = null,
+    /** App 私有、由 Keystore 金鑰加密的暫存檔名稱。 */
+    val stagedFile: String? = null,
+)
+
+fun stateLabel(state: String): String = when (state) {
+    "queued" -> "排隊中"
+    "waking" -> "叫醒中"
+    "sending" -> "傳送中"
+    "delivered" -> "已送達，等回覆"
+    "replied" -> "已回覆"
+    "failed" -> "失敗"
+    "cancelled" -> "沒有送出（已在電腦上取消）"
+    "local" -> "尚未送出"
+    "uploading" -> "上傳檔案中"
+    else -> state
+}
+
+
+// ---- 額度（GET /app/v1/quota） ----
+data class QuotaWindow(val usedPercent: Double?, val resetsAt: String?) {
+    companion object {
+        fun from(o: JSONObject?): QuotaWindow? = o?.let { QuotaWindow(if (it.isNull("usedPercent")) null else it.optDouble("usedPercent"), it.optStringOrNull("resetsAt")) }
+    }
+}
+
+data class QuotaSide(val fiveHour: QuotaWindow?, val weekly: QuotaWindow?, val error: String?, val updatedAt: String?, val limitReached: Boolean) {
+    companion object {
+        fun from(o: JSONObject?): QuotaSide? = o?.let {
+            QuotaSide(QuotaWindow.from(it.optJSONObject("fiveHour")), QuotaWindow.from(it.optJSONObject("weekly")), it.optStringOrNull("error"), it.optStringOrNull("updatedAt"), it.optBoolean("limitReached", false))
+        }
+    }
+}
+
+data class Quota(val claude: QuotaSide?, val codex: QuotaSide?, val checkedAt: String?, val antigravity: List<Pair<String, QuotaSide>> = emptyList(), val antigravityError: String? = null, val images: ImageUsage? = null) {
+    companion object {
+        fun from(o: JSONObject): Quota {
+            // Antigravity：每組 { name, weekly/fiveHour: { remainingPercent, resetsAt } } → 轉成和 Claude／Codex 一樣的「已用％」
+            val ag = o.optJSONObject("antigravity")
+            fun w(x: JSONObject?) = x?.let { QuotaWindow(if (it.isNull("remainingPercent")) null else 100.0 - it.optDouble("remainingPercent"), it.optStringOrNull("resetsAt")) }
+            val groups = ag?.optJSONArray("groups")?.let { a -> List(a.length()) { i -> a.getJSONObject(i).let { g -> g.optString("name") to QuotaSide(w(g.optJSONObject("fiveHour")), w(g.optJSONObject("weekly")), null, ag.optStringOrNull("checkedAt"), false) } } }.orEmpty()
+            val im = ag?.optJSONObject("images")?.let { i -> val e = i.optJSONObject("estimate"); ImageUsage(i.optInt("last5h"), i.optInt("last24h"), i.optInt("last7d"), i.optJSONObject("exhausted")?.optStringOrNull("resetsAt"),
+                e?.let { if (it.isNull("remaining")) null else it.optInt("remaining") }, e?.let { if (it.isNull("capacity")) null else it.optInt("capacity") }, e?.optInt("samples") ?: 0) }
+            return Quota(QuotaSide.from(o.optJSONObject("claude")), QuotaSide.from(o.optJSONObject("codex")), o.optStringOrNull("checkedAt"), groups, ag?.optStringOrNull("error"), im)
+        }
+    }
+}
+
+data class HubNotification(val id: Long, val conversationId: String, val title: String, val summary: String, val type: String, val createdAt: String, val read: Boolean) {
+    companion object {
+        fun from(o: JSONObject) = HubNotification(o.optLong("id"), o.optString("conversationId"), o.optString("title"), o.optString("summary"), o.optString("type"), o.optString("createdAt"), o.optBoolean("read"))
+    }
+}
+
+data class Notifications(val items: List<HubNotification>, val unreadTotal: Int, val unreadByConversation: Map<String, Int>, val lastId: Long?) {
+    companion object {
+        fun from(o: JSONObject): Notifications {
+            val items = o.optJSONArray("items")?.let { a -> List(a.length()) { HubNotification.from(a.getJSONObject(it)) } }.orEmpty()
+            val counts = o.optJSONObject("unreadByConversation")?.let { c -> c.keys().asSequence().associateWith { c.optInt(it) } }.orEmpty()
+            return Notifications(items, o.optInt("unreadTotal"), counts, if (o.has("lastId") && !o.isNull("lastId")) o.optLong("lastId") else null)
+        }
+    }
+}
+
+/** 顯示「剩多少」（像電池）：「5小時 剩 66%（22:50 重置）」；重置時間已過顯示「已重置」 */
+fun quotaWindowLabel(name: String, w: QuotaWindow?, nowMs: Long = System.currentTimeMillis()): String {
+    if (w == null) return "$name —"
+    val reset = try { w.resetsAt?.let { java.time.Instant.parse(it) } } catch (_: Exception) { null }
+    if (reset != null && reset.toEpochMilli() <= nowMs) return "$name 已重置（剩 100%）"
+    val pct = w.usedPercent?.let { "剩 ${(100 - Math.round(it)).coerceIn(0, 100)}%" } ?: "剩 ?"
+    val whenText = reset?.atZone(java.time.ZoneId.of("Asia/Taipei"))?.let { t ->
+        val days = java.time.Duration.between(java.time.Instant.ofEpochMilli(nowMs), reset).toHours()
+        if (days < 20) "%02d:%02d".format(t.hour, t.minute) else "${t.monthValue}/${t.dayOfMonth} %02d:%02d".format(t.hour, t.minute)
+    }
+    return "$name $pct" + (whenText?.let { "（$it 重置）" } ?: "")
+}
+
+/** HTTP 錯誤碼的白話說明（平台沒附說明時用） */
+fun httpMeaning(code: Int): String = "HTTP $code：" + when (code) {
+    400 -> "送出的內容格式不對"
+    401 -> "這台手機的權杖無效，需要重新配對"
+    403 -> "沒有權限"
+    404 -> "找不到（對話或檔案可能已刪除）"
+    408 -> "等太久逾時"
+    413 -> "檔案太大"
+    429 -> "太頻繁，稍後再試"
+    500 -> "平台內部出錯"
+    502 -> "平台暫時沒回應（多半是電腦端平台正在重啟），會自動重試"
+    503 -> "平台暫時無法服務，會自動重試"
+    504 -> "平台回應逾時，會自動重試"
+    else -> if (code >= 500) "平台出錯" else "請求被拒絕"
+}
+
+// ---- 專案（GET /app/v1/projects） ----
+data class ProjectSummary(val id: String, val name: String, val group: String?, val note: String?, val conversations: List<String>, val uncertain: List<String>, val lastActivityAt: String?, val busy: Boolean, val openDecisions: Int = 0) {
+    companion object {
+        fun from(o: JSONObject) = ProjectSummary(o.getString("id"), o.optString("name", o.getString("id")), o.optStringOrNull("group"), o.optStringOrNull("note"),
+            o.optJSONArray("conversations").strings(), o.optJSONArray("uncertain").strings(), o.optStringOrNull("lastActivityAt"), o.optBoolean("busy", false), o.optInt("openDecisions", 0))
+    }
+}
+
+data class ProjectFile(val path: String, val name: String, val size: Long?, val modifiedAt: String?, val missing: Boolean, val dir: Boolean) {
+    companion object {
+        fun from(o: JSONObject) = ProjectFile(o.getString("path"), o.optString("name", o.getString("path")), if (o.isNull("size") || !o.has("size")) null else o.getLong("size"),
+            o.optStringOrNull("modifiedAt"), o.optBoolean("missing", false), o.optBoolean("dir", false))
+    }
+}
+
+data class ProjectDetail(val id: String, val name: String, val note: String?, val uncertain: List<String>, val conversations: List<Conversation>, val folders: List<String>, val files: List<ProjectFile>, val recent: List<ProjectFile>, val decisions: List<Decision> = emptyList(), val progress: List<ProjectProgress> = emptyList(), val extracts: List<Extract> = emptyList()) {
+    companion object {
+        fun from(o: JSONObject): ProjectDetail {
+            val convs = o.optJSONArray("conversations")
+            return ProjectDetail(o.getString("id"), o.optString("name"), o.optStringOrNull("note"), o.optJSONArray("uncertain").strings(),
+                if (convs == null) emptyList() else List(convs.length()) { Conversation.from(convs.getJSONObject(it)) },
+                o.optJSONArray("folders").strings(), o.optJSONArray("files").files(), o.optJSONArray("recent").files(),
+                o.optJSONArray("decisions").let { a -> if (a == null) emptyList() else List(a.length()) { Decision.from(a.getJSONObject(it)) } },
+                o.optJSONArray("progress").let { a -> if (a == null) emptyList() else List(a.length()) { ProjectProgress.from(a.getJSONObject(it)) } },
+                o.optJSONArray("extracts").let { a -> if (a == null) emptyList() else List(a.length()) { a.getJSONObject(it).let { e -> Extract(e.getString("file"), e.optString("heading"), e.optString("text")) } } })
+        }
+    }
+}
+
+/** 平台受控讀取的腳本 JSONL 進度摘要；檔案路徑永遠不會傳到 App。 */
+data class ProgressEvent(val at: String?, val tool: String?, val stage: String?, val message: String?, val itemId: String?, val jobId: String?, val status: String?, val elapsedSeconds: Int?) {
+    companion object { fun from(o: JSONObject) = ProgressEvent(o.optStringOrNull("at"), o.optStringOrNull("tool"), o.optStringOrNull("stage"), o.optStringOrNull("message"), o.optStringOrNull("itemId"), o.optStringOrNull("jobId"), o.optStringOrNull("status"), if (o.has("elapsedSeconds") && !o.isNull("elapsedSeconds")) o.optInt("elapsedSeconds") else null) }
+}
+data class ProjectProgress(val id: String, val title: String, val state: String, val updatedAt: String?, val current: ProgressEvent?, val recent: List<ProgressEvent>, val totalItems: Int?, val completedItems: Int, val activeItems: Int, val attentionItems: Int) {
+    companion object { fun from(o: JSONObject): ProjectProgress {
+        val current = o.optJSONObject("current")?.let(ProgressEvent::from)
+        val recent = o.optJSONArray("recent")?.let { a -> List(a.length()) { ProgressEvent.from(a.getJSONObject(it)) } } ?: emptyList()
+        return ProjectProgress(o.getString("id"), o.optString("title", "腳本進度"), o.optString("state", "unknown"), o.optStringOrNull("updatedAt"), current, recent,
+            if (o.has("totalItems") && !o.isNull("totalItems")) o.optInt("totalItems") else null, o.optInt("completedItems"), o.optInt("activeItems"), o.optInt("attentionItems"))
+    } }
+}
+
+/** 看檔畫面的內容：文字、圖片或資料夾清單其中之一 */
+data class FileView(val text: String? = null, val truncated: Boolean = false, val image: android.graphics.Bitmap? = null, val items: List<ProjectFile>? = null, val error: String? = null)
+
+fun org.json.JSONArray?.strings(): List<String> = if (this == null) emptyList() else List(length()) { getString(it) }
+fun org.json.JSONArray?.files(): List<ProjectFile> = if (this == null) emptyList() else List(length()) { ProjectFile.from(getJSONObject(it)) }
+
+/** 待決策：對話登記、使用者在 App 回答（答案送回提問的對話） */
+data class IssueComment(val by: String, val text: String, val at: String?)
+data class Decision(val id: Long, val from: String, val question: String, val options: List<String>, val status: String, val answer: String?, val createdAt: String?, val answeredAt: String?, val kind: String = "decision", val title: String = question, val body: String = question, val assignee: String? = null, val comments: List<IssueComment> = emptyList()) {
+    companion object {
+        fun from(o: JSONObject): Decision {
+            val question = o.optString("question", o.optString("body"))
+            val comments = o.optJSONArray("comments") ?: o.optJSONArray("notes")
+            return Decision(o.getLong("id"), o.optString("from"), question, o.optJSONArray("options").strings(), o.optString("status", "waiting-user"),
+                o.optStringOrNull("answer"), o.optStringOrNull("createdAt"), o.optStringOrNull("answeredAt"), o.optString("kind", "decision"), o.optString("title", question), o.optString("body", question), o.optStringOrNull("assignee"),
+                if (comments == null) emptyList() else List(comments.length()) { i -> comments.getJSONObject(i).let { IssueComment(it.optString("by"), it.optString("text"), it.optStringOrNull("at")) } })
+        }
+    }
+}
+
+/** 顯示在對話頂端、等待使用者回答的問題；可由同專案任一對話接手。 */
+data class ConversationQuestion(
+    val id: Long,
+    val title: String,
+    val question: String,
+    val options: List<String>,
+    val background: String?,
+    val next: String?,
+    val files: List<String>,
+    val from: String,
+    val own: Boolean,
+    val createdAt: String?,
+) {
+    companion object {
+        fun from(o: JSONObject) = ConversationQuestion(
+            id = o.getLong("id"),
+            title = o.optString("title", "待回答問題"),
+            question = o.optString("question", ""),
+            options = o.optJSONArray("options").strings(),
+            background = o.optStringOrNull("background"),
+            next = o.optStringOrNull("next"),
+            files = o.optJSONArray("files").strings(),
+            from = o.optString("from"),
+            own = o.optBoolean("own", false),
+            createdAt = o.optStringOrNull("createdAt"),
+        )
+    }
+}
+
+data class AgyModel(val id: String, val name: String) { companion object { fun from(o: JSONObject) = AgyModel(o.getString("id"), o.optString("name", o.getString("id"))) } }
+
+/** 重要檔案裡「在等誰／待決」段落的摘錄（唯讀） */
+data class Extract(val file: String, val heading: String, val text: String)
+
+/** 對話來源的顯示名稱 */
+fun providerLabel(provider: String): String = when (provider) { "codex" -> "Codex"; "antigravity" -> "Antigravity"; else -> "Claude" }
+
+/** 對話裡提到的檔案（GET /app/v1/projects/:id/mentions）；how：sent 傳給你、written 建立、read 看過、mentioned 提到 */
+data class MentionedFile(val path: String, val name: String, val kind: String, val size: Long?, val modifiedAt: String?, val firstMentionedAt: String?, val lastMentionedAt: String?, val mentions: Int, val how: String, val by: String?) {
+    companion object {
+        fun from(o: JSONObject) = MentionedFile(o.getString("path"), o.optString("name"), o.optString("kind", "other"), if (o.has("size") && !o.isNull("size")) o.getLong("size") else null,
+            o.optStringOrNull("modifiedAt"), o.optStringOrNull("firstMentionedAt"), o.optStringOrNull("lastMentionedAt"), o.optInt("mentions", 1), o.optString("how", "mentioned"), o.optStringOrNull("by"))
+    }
+}
+
+fun howLabel(how: String) = when (how) { "sent" -> "傳給你"; "written" -> "建立／修改"; "read" -> "看過"; else -> "提到" }
+
+/** 常用網頁（GET /app/v1/links），例如審片網頁 */
+data class HubLink(val title: String, val url: String, val note: String?)
+
+/** Antigravity 生圖（Nano Banana）：近 5 小時／24 小時／7 天的張數；用完時的恢復時間 */
+data class ImageUsage(val last5h: Int, val last24h: Int, val last7d: Int, val exhaustedUntil: String?, val remaining: Int? = null, val capacity: Int? = null, val samples: Int = 0)

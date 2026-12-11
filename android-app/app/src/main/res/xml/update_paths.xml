@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 只開放 App 更新用的 APK（cache/updates）給系統安裝程式讀取 -->
+<paths>
+    <cache-path name="updates" path="updates/" />
+</paths>
