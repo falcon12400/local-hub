@@ -264,7 +264,7 @@ ${renderRules()}
           after = it.seq;
           if (it.role !== "assistant" || it.kind !== "text" || !it.text) continue;
           let flagged = false;
-          for (const m of it.text.matchAll(SIGNAL_RE)) {
+          for (const m of c.enabled ? it.text.matchAll(SIGNAL_RE) : []) {
             flagged = true;
             const txt = m[2].trim();
             if (/^(無|沒有|none)[。.]?$/i.test(txt)) continue; // 「📝 記憶：無」＝這次沒有要記的
@@ -272,7 +272,7 @@ ${renderRules()}
           }
           // 回合結束的回覆（final）漏了必填控制碼（記憶旗標、執行狀態…，見 reply-codes.mjs）→ 記下來，之後提醒
           if (it.final) {
-            const problems = checkReply(it.text, id);
+            const problems = checkReply(it.text, id).filter((x) => c.enabled || x.id !== "memory"); // 記憶關著只管狀態燈
             if (problems.length && missingPolicy(problems).remind) missing.set(id, { it, problems });
             else missing.delete(id); // 之後的回覆都齊全就不算漏
           }
@@ -376,9 +376,10 @@ ${renderRules()}
   // 巡檢：重新產生 CLAUDE.md；挑一個到期的專案整理
   let running = false;
   async function tick() {
-    const c = cfg(); if (!c.enabled || running) return;
+    const c = cfg(); if (running) return;
     running = true;
     try {
+      if (!c.enabled) { await scanSignals(); return; } // 只提醒漏寫的狀態，不整理記憶、不呼叫模型
       renderAll();
       if (c.mode !== "scan") { if ((await scanSignals()) > 0) await processSignals(); else await tidyDue(); return; }
       const all = loadState();

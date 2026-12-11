@@ -19,6 +19,7 @@ import { claudeModelFromFlags } from "../model-tier.mjs";
 import { claudeAttachSend } from "../relay/deliver.mjs";
 import { historyUrl } from "../history.mjs";
 import { findClaude, claudeHomeDir, codexHomeDir, workRoot, sharedDir, startDocPath, availableMemoryMB, defaultMinFreeMB } from "../platform.mjs";
+import { STATUS_LINE } from "../app/reply-codes.mjs";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const claudeConfigDir = claudeHomeDir();
@@ -189,6 +190,8 @@ export function createConversations({ dataDir, logsDir, configPath, enqueuePlatf
     return parts.length ? `【一起負責的對話】${parts.join("；")}。需要協作時經平台傳訊（local-hub send），並確認你的工作紀錄與自動記憶都有寫到這些合作對象與目前分工。` : "";
   }
 
+  const statusRule = () => (readJson(path.join(dataDir, "app-config.json"), {}).memory?.enabled === false ? STATUS_LINE : "");
+
   function openingMessage(c, userText, userMessageId = null) {
     const cfg = config().wake || {};
     let files = (cfg.contextFiles || {})[c.name] || [];
@@ -201,7 +204,7 @@ export function createConversations({ dataDir, logsDir, configPath, enqueuePlatf
     // 舊紀錄的逐字稿頁面（給使用者在對話裡點過去看；wake.historyBaseUrl 可改成手機能開的網址）
     const link = historyUrl(cfg.historyBaseUrl, c.name);
     return `【平台例行：叫醒】這是新的上下文（舊對話紀錄保留，sessionId ${hist}，需要細節時依上下文摘要的「怎麼查」查詢，不要整份讀進來；使用者可在 ${link} 看完整逐字稿）。` +
-      (files.length ? `請先讀：${files.join("、")}。` : "請先讀你的工作紀錄（上下文摘要）與它列出的必讀檔。") + partnerNote(`claude:${c.name}`) +
+      (files.length ? `請先讀：${files.join("、")}。` : "請先讀你的工作紀錄（上下文摘要）與它列出的必讀檔。") + partnerNote(`claude:${c.name}`) + statusRule() +
       // 唯讀待決策是從文件「在等誰／待決」段落摘錄的，叫醒時順手清（使用者）
       "順手把工作紀錄／專案文件裡「在等誰／待決」段落中已解決或已過時的條目刪掉（不確定的保留）。" +
       // 「（local-hub #N）」讓手機 App 的時間軸把這則當成使用者那則訊息（timeline.parseHead）
@@ -475,9 +478,9 @@ export function createConversations({ dataDir, logsDir, configPath, enqueuePlatf
       for (let i = flags.length - 2; i >= 0; i--) if (flags[i] === "--add-dir" && !fs.existsSync(flags[i + 1])) flags.splice(i, 2); // 別台電腦沒有的資料夾不帶
       const logDir = nc.workLogDir || path.join(sharedDir(), "claude-handover");
       const startDoc = startDocPath(), rules = path.join(sharedDir(), "README.md");
-      const prompt = rolePrompt ? rolePrompt.replace(/\s*[\r\n]+\s*/g, " ⏎ ") : `【使用者本人經手機 App 建立的新對話】你是以背景模式（claude --bg）啟動的新 Claude 對話「${name}」，工作資料夾是 ${dir}（使用者主要從手機 local-hub App 和你對話，不看終端機）。` +
+      const prompt = rolePrompt ? rolePrompt.replace(/\s*[\r\n]+\s*/g, " ⏎ ") + statusRule() : `【使用者本人經手機 App 建立的新對話】你是以背景模式（claude --bg）啟動的新 Claude 對話「${name}」，工作資料夾是 ${dir}（使用者主要從手機 local-hub App 和你對話，不看終端機）。` +
         `這個對話由本機整合平台管理：被叫醒時可能開新對話、讀你的工作紀錄接手，所以請在 ${path.join(logDir, `${name}-Claude工作紀錄.md`)} 建立並維護工作紀錄（上下文摘要），重要決定都寫進去。` +
-        `${startDoc ? `開始前先讀共用入口 ${startDoc}（依任務決定要不要往下讀）` : "開始工作"}${project?.files?.length ? `，以及專案「${project.name}」的文件：${project.files.join("、")}` : ""}${project?.conversations?.length ? `；這個專案原本的負責對話：${project.conversations.join("、")}（需要協作時經平台傳訊）` : ""}${fs.existsSync(rules) ? `；共用規範在 ${rules}` : ""}；需要使用者決定時用 ask-user-decision skill。使用者的第一則訊息：「${text.replace(/\s*[\r\n]+\s*/g, " ⏎ ")}」`;
+        `${startDoc ? `開始前先讀共用入口 ${startDoc}（依任務決定要不要往下讀）` : "開始工作"}${project?.files?.length ? `，以及專案「${project.name}」的文件：${project.files.join("、")}` : ""}${project?.conversations?.length ? `；這個專案原本的負責對話：${project.conversations.join("、")}（需要協作時經平台傳訊）` : ""}${fs.existsSync(rules) ? `；共用規範在 ${rules}` : ""}；需要使用者決定時用 ask-user-decision skill。${statusRule()}使用者的第一則訊息：「${text.replace(/\s*[\r\n]+\s*/g, " ⏎ ")}」`;
       log(`建立新對話「${name}」（${requestedBy}）：${dir}${mv.ok ? "" : `；注意記憶體偏低：${mv.reason}`}`);
       const { r } = await startWithoutUntrusted((f) => run(["--bg", "--name", name, ...f, prompt], dir, 90000), flags, { log });
       log(`claude --bg 輸出：code=${r.code} ${r.out.slice(0, 300)}`);

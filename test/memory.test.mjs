@@ -126,3 +126,21 @@ test("整體整理：條數接近上限才整理；整理後太少不採用；�
   assert.match(fs.readFileSync(path.join(root, "變更紀錄.md"), "utf8"), /整體整理 10 → 6 條/);
   assert.equal(await mem.tidyDue(), null, "整理後沒變動、也沒接近上限：不再整理");
 });
+
+test("記憶關著：仍提醒漏寫的狀態燈，不收記憶、不呼叫模型、不寫 CLAUDE.md", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lh-mem-off-"));
+  const items = [];
+  const timeline = { refresh: async () => {}, lastSeq: () => 0, page: (id, { after }) => ({ items: items.filter((x) => x.seq > (after ?? 0)), hasMore: false }) };
+  const reminders = [];
+  const home = path.join(dir, "home");
+  const mem = createMemory({ dataDir: dir, projects: { load: () => [] }, timeline, convState: () => ({ A: { cwd: dir } }),
+    config: () => ({ memory: { enabled: false, claudeHome: home, root: path.join(dir, "m") } }),
+    runModel: async () => { throw new Error("不該呼叫模型"); }, remind: async (id, text) => reminders.push(text) });
+  await mem.tick(); // 第一次：記下位置
+  items.push({ seq: 1, role: "assistant", kind: "text", final: true, at: new Date().toISOString(), text: "做好了" });
+  await mem.tick();
+  assert.equal(reminders.length, 1);
+  assert.match(reminders[0], /🏁 執行/);
+  assert.doesNotMatch(reminders[0], /📝/);
+  assert.equal(fs.existsSync(path.join(home, "CLAUDE.md")), false);
+});

@@ -82,6 +82,9 @@ export function missingPolicy(problems) {
   return { remind: codes.some((c) => c.onMissing.remind), suppressDone: codes.some((c) => c.onMissing.suppressDone) };
 }
 
+// 沒開記憶功能時沒有 CLAUDE.md 可讀：狀態規則直接寫進開工訊息（一行，指令參數不能換行）
+export const STATUS_LINE = "每則回覆的最後另起一行標示狀態，三選一：「🏁 執行：進行中」「🏁 執行：已完成」「🏁 執行：需要使用者處理」（平台用它顯示燈號，沒寫不會算完成）。";
+
 // 給對話看的規則（產生到共用記憶 CLAUDE.md）
 export const renderRules = () => REPLY_CODES.map((c) => c.rule).join("\n\n");
 
