@@ -1,4 +1,6 @@
-# local-hub 本機整合平台
+# AI 驛站（Relay Inn）
+
+程式代號 local-hub。
 
 在自己的電腦上管理 Claude、Codex、Antigravity 的對話，用手機或網頁收發訊息。只在你的 Tailscale 網路裡使用。
 
