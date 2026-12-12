@@ -136,6 +136,7 @@ class SecureStore(private val context: Context) {
 
     companion object {
         private const val ALIAS = "localhub-pairing-v1"
-        const val DEFAULT_BASE_URL = "https://mypc.example.ts.net:8706"
+        // 預設網址留空：第一次由配對 QR 取得，之後存在手機裡（個人網址不寫進程式碼）
+        const val DEFAULT_BASE_URL = ""
     }
 }
