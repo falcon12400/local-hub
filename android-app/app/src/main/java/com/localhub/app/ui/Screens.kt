@@ -1193,11 +1193,11 @@ private fun NewConversationDialog(busy: Boolean, projects: List<com.localhub.app
                     }
                 }
                 if (provider == "antigravity") {
-                    Text("Antigravity 對話的標題就是第一則訊息；工作資料夾 C:\\Projects\\HubInbox\\agy。不列入平台的叫醒管理（每則訊息單獨執行一次）。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Antigravity 對話的標題就是第一則訊息。不列入平台的叫醒管理（每則訊息單獨執行一次）。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 else OutlinedTextField(folder, { folder = it.lowercase() }, label = { Text("資料夾英文名（可空白）") }, singleLine = true, isError = !folderOk,
-                    supportingText = { Text(if (folderOk) "放在 C:\\Projects\\ClaudeSessions 底下；空白會自動取名" else "只能用小寫英文、數字、-") })
-                if (provider == "claude") Text("平台會用背景模式啟動、列入管理，並通知 MyPC 對話管理登記。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    supportingText = { Text(if (folderOk) "放在平台設定的工作資料夾底下；空白會自動取名" else "只能用小寫英文、數字、-") })
+                if (provider == "claude") Text("平台會用背景模式啟動、列入管理，並通知對話管理者登記。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         },
         confirmButton = { TextButton(enabled = !busy && text.isNotBlank() && (provider == "antigravity" || (name.isNotBlank() && folderOk)), onClick = { onCreate(provider, name, text, folder.ifBlank { null }.takeIf { provider == "claude" }, project?.id, model?.id) }) { Text(if (busy) "建立中…" else "建立") } },

@@ -2,7 +2,7 @@ package com.localhub.app
 
 import org.json.JSONObject
 
-// /app/v1 的資料模型（介面見 C:\Dev\local-hub\docs\APP-API-V1.md）
+// /app/v1 的資料模型（介面見平台的 docs/APP-API-V1.md）
 
 data class Conversation(
     val id: String,
