@@ -14,6 +14,7 @@ import crypto from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { findClaudeExe, findCodexExe, listClaudeSessions, transcriptHas, claudeAttachSend, codexQueueSend } from "./deliver.mjs";
 import { codexSend } from "../codex/adapter.mjs";
+import { cfgPath } from "../config-path.mjs";
 
 const TARGET_RE = /^(claude|codex):[A-Za-z0-9-]{8,80}$/;
 // 內文不可出現的開頭樣式（只有平台自己加的才有效）
@@ -31,7 +32,7 @@ export function createRelay({ dataDir, onLog = () => {}, hooks = {}, deps = {} }
   const keyFile = path.join(dataDir, "relay.key");
   if (!fs.existsSync(keyFile)) fs.writeFileSync(keyFile, crypto.randomBytes(24).toString("hex"));
   const relayKey = fs.readFileSync(keyFile, "utf8").trim();
-  const configFile = path.join(dataDir, "relay-config.json");
+  const configFile = cfgPath(dataDir, "relay-config.json");
 
   function loadConfig() {
     let c = {};

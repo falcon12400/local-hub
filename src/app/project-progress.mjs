@@ -3,6 +3,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { cfgPath } from "../config-path.mjs";
 
 const MAX_READ = 256 * 1024;
 const MAX_EVENTS = 80;
@@ -94,7 +95,7 @@ export function createProjectProgress({ dataDir }) {
     fs.renameSync(`${file}.tmp`, file);
   };
   const project = (key) => {
-    const projects = loadJson(path.join(dataDir, "projects.json"), { projects: [] }).projects || [];
+    const projects = loadJson(cfgPath(dataDir, "projects.json"), { projects: [] }).projects || [];
     return projects.find((x) => x.id === key || x.name === key) || null;
   };
   function attach({ project: projectKey, sourceFile, title }) {

@@ -20,6 +20,7 @@ import { createRestartGuard } from "./restart-guard.mjs";
 import { createJobRunner } from "./jobs/runner.mjs";
 import { agyBusyIds } from "./agy/adapter.mjs";
 import { codexActiveTurns } from "./codex/adapter.mjs";
+import { cfgPath } from "./config-path.mjs";
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const dataDir = process.env.HUB_DATA || path.join(projectRoot, "data");
@@ -31,7 +32,7 @@ const APP_INTERNAL_PORT = Number(process.env.APP_INTERNAL_PORT ?? 8707);
 const APP_GATEWAY_PORT = Number(process.env.APP_GATEWAY_PORT ?? 8706);
 const startedAt = new Date().toISOString();
 
-const configPath = path.join(dataDir, "lifecycle-config.json");
+const configPath = cfgPath(dataDir, "lifecycle-config.json");
 const readJson = (f) => { try { return JSON.parse(fs.readFileSync(f, "utf8").replace(/^﻿/, "")); } catch { return null; } };
 const keeper = createKeeper({ dataDir, logsDir, configPath });
 // 生命週期與送訊互相需要對方：先建 hooks 物件，兩邊建好後再填入

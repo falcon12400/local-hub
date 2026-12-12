@@ -4,6 +4,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { SENSITIVE } from "./mentions.mjs";
+import { cfgPath } from "../config-path.mjs";
 
 const SKIP = new Set(["node_modules", ".git", "build", "dist", ".gradle", ".idea", ".kotlin", "__pycache__", ".venv", "venv", ".claude"]);
 const TEXT = new Set([".md", ".txt", ".json", ".jsonl", ".mjs", ".js", ".ts", ".kt", ".kts", ".py", ".ps1", ".html", ".css", ".yml", ".yaml", ".toml", ".csv", ".log", ".xml", ".gradle", ".bat", ".sh", ".ini", ".cfg"]);
@@ -11,7 +12,7 @@ const IMG = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", 
 const norm = (p) => path.resolve(p).toLowerCase();
 
 export function createProjects({ dataDir }) {
-  const file = path.join(dataDir, "projects.json");
+  const file = cfgPath(dataDir, "projects.json");
   let cache = { mtime: -1, list: [] };
   function load() {
     let mtime = 0; try { mtime = fs.statSync(file).mtimeMs; } catch { return []; }

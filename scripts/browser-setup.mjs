@@ -8,12 +8,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseDaemonStatus } from "../src/browser/service.mjs";
+import { cfgPath } from "../src/config-path.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const DIR = (root) => path.join(root, "data", "browser");
 const readJson = (f) => { try { return JSON.parse(fs.readFileSync(f, "utf8").replace(/^\uFEFF/, "")); } catch { return {}; } };
-export const cliOf = (root = ROOT) => readJson(path.join(root, "data", "browser-config.json")).cli || path.join(DIR(root), "node_modules", "chrome-devtools-mcp", "out", "Default", "gen", "src", "bin", "chrome-devtools.js");
-const tmpOf = (root = ROOT) => { const c = readJson(path.join(root, "data", "browser-config.json")).cliTempDir; const d = c || path.join(DIR(root), "tmp"); fs.mkdirSync(d, { recursive: true }); return d; };
+export const cliOf = (root = ROOT) => readJson(cfgPath(path.join(root, "data"), "browser-config.json")).cli || path.join(DIR(root), "node_modules", "chrome-devtools-mcp", "out", "Default", "gen", "src", "bin", "chrome-devtools.js");
+const tmpOf = (root = ROOT) => { const c = readJson(cfgPath(path.join(root, "data"), "browser-config.json")).cliTempDir; const d = c || path.join(DIR(root), "tmp"); fs.mkdirSync(d, { recursive: true }); return d; };
 const envOf = (root) => { const t = tmpOf(root); return { ...process.env, TMP: t, TEMP: t, TMPDIR: t }; };
 
 export function status(root = ROOT) {

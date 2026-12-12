@@ -7,6 +7,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { cfgPath } from "../src/config-path.mjs";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const src = process.argv[2] || "C:\\Dev\\shared-notes\\專案與負責對話.md";
@@ -57,7 +58,7 @@ function slug(name, existing) {
 if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
   const md = fs.readFileSync(src, "utf8");
   const projects = parseProjects(md, src);
-  const dest = path.join(root, "data", "projects.json");
+  const dest = cfgPath(path.join(root, "data"), "projects.json");
   fs.writeFileSync(dest + ".tmp", JSON.stringify({ source: src, importedAt: new Date().toISOString(), projects }, null, 2));
   fs.renameSync(dest + ".tmp", dest);
   console.log(`${projects.length} 個專案 → ${dest}`);

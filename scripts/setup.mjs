@@ -14,6 +14,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { isTrusted } from "./claude-trust.mjs";
 import { check as checkUpdate, writeStatus } from "./update.mjs";
 import { WIN, findClaudeSync, findCodexUnix, agyExePath, workRoot } from "../src/platform.mjs";
+import { cfgPath } from "../src/config-path.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SKILLS = ["local-hub-messaging", "ask-user-decision", "clickable-links", "send-file", "platform-browser"];
@@ -49,7 +50,8 @@ export function check() {
 
 export function applyConfig({ root = ROOT, tailscale = tailscaleInfo() } = {}) {
   const done = [];
-  const put = (name, value) => { const f = path.join(root, "data", name); if (fs.existsSync(f)) return; writeJson(f, value); done.push(`寫入 data/${name}`); };
+  fs.mkdirSync(path.join(root, "data", "config"), { recursive: true });
+  const put = (name, value) => { const f = cfgPath(path.join(root, "data"), name); if (fs.existsSync(f)) return; writeJson(f, value); done.push(`寫入 data/${name}`); };
   put("lifecycle-config.json", { schemaVersion: 3, enabled: false, sessions: [], idle: { enabled: false } });
   put("app-config.json", { memory: { enabled: false }, agyEnabled: false, codexAuto: true,
     allowedLogins: tailscale?.login ? [tailscale.login] : [], ...(tailscale?.host ? { baseUrl: `https://${tailscale.host}:8706` } : {}) });
@@ -192,13 +194,13 @@ function agyState(cfg) {
   return { installed, loggedIn: installed && /^\S+\t/m.test(capture(exe, ["models"], 20000).text), enabled: cfg.agyEnabled !== false };
 }
 function setAgyEnabled(on, root = ROOT) {
-  const f = path.join(root, "data", "app-config.json");
+  const f = cfgPath(path.join(root, "data"), "app-config.json");
   writeJson(f, { ...readJson(f, {}), agyEnabled: on });
 }
 
 export function status({ root = ROOT } = {}) {
   const claude = findClaudeSync(), codex = codexExe(), ts = tailscaleInfo(), m = loadManifest(root);
-  const cfg = readJson(path.join(root, "data", "app-config.json"), {});
+  const cfg = readJson(cfgPath(path.join(root, "data"), "app-config.json"), {});
   return {
     platform: process.platform,
     claude: { installed: Boolean(claude), loggedIn: Boolean(claude) && /"loggedIn":\s*true/.test(run(claude, ["auth", "status"]) || ""), trusted: isTrusted(path.join(workRoot(), "ClaudeSessions")) },
@@ -217,7 +219,7 @@ export function status({ root = ROOT } = {}) {
 // 手機網址與允許的帳號：只填空的，不蓋掉使用者改過的
 export function fillRemoteConfig({ root = ROOT, tailscale = tailscaleInfo() } = {}) {
   applyConfig({ root, tailscale });
-  const f = path.join(root, "data", "app-config.json");
+  const f = cfgPath(path.join(root, "data"), "app-config.json");
   const cfg = JSON.parse(fs.readFileSync(f, "utf8").replace(/^\uFEFF/, ""));
   if (!cfg.allowedLogins?.length && tailscale?.login) cfg.allowedLogins = [tailscale.login];
   if (!cfg.baseUrl && tailscale?.host) cfg.baseUrl = `https://${tailscale.host}:${PORT}`;

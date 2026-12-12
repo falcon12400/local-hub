@@ -7,6 +7,7 @@ import crypto from "node:crypto";
 import { createAliases } from "./app/aliases.mjs";
 import { agyCatalog } from "./agy/adapter.mjs";
 import { codexHomeDir } from "./platform.mjs";
+import { cfgPath } from "./config-path.mjs";
 
 const norm = (s) => String(s || "").replace(/\s+/g, "").toLowerCase();
 const readJson = (f) => { try { return JSON.parse(fs.readFileSync(f, "utf8").replace(/^\uFEFF/, "")); } catch { return null; } };
@@ -20,7 +21,7 @@ export function createConvIds({ dataDir, codexHome = codexHomeDir(), agyList = a
     const out = new Map();
     const add = (target, ...names) => { const s = out.get(target) || new Set(); for (const n of names) if (n) s.add(String(n)); out.set(target, s); };
     for (const name of Object.keys(readJson(path.join(dataDir, "conversations.json"))?.conversations || {})) add(`claude:${name}`, name);
-    for (const t of readJson(path.join(dataDir, "app-config.json"))?.codexThreads || []) add(`codex:${typeof t === "string" ? t : t.threadId}`, t.title);
+    for (const t of readJson(cfgPath(dataDir, "app-config.json"))?.codexThreads || []) add(`codex:${typeof t === "string" ? t : t.threadId}`, t.title);
     // session_index 改名時是附加一行：由舊到新全部記下
     try { for (const line of fs.readFileSync(path.join(codexHome, "session_index.jsonl"), "utf8").split("\n")) { try { const o = JSON.parse(line); if (o.id && o.thread_name) add(`codex:${o.id}`, o.thread_name); } catch {} } } catch {}
     const titles = readJson(path.join(dataDir, "agy-titles.json")) || {};

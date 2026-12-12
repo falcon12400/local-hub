@@ -4,12 +4,13 @@
 // 另外從專案重要檔案裡「在等誰／待決」之類的段落摘錄（唯讀），讓還沒登記的事也看得到。
 import fs from "node:fs";
 import path from "node:path";
+import { cfgPath } from "../config-path.mjs";
 
 export function createDecisions({ dataDir }) {
   const file = path.join(dataDir, "decisions.json");
   const load = () => { try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch { return { nextId: 1, items: [] }; } };
   const save = (d) => { fs.writeFileSync(file + ".tmp", JSON.stringify(d, null, 2)); fs.renameSync(file + ".tmp", file); };
-  const projectsList = () => { try { return JSON.parse(fs.readFileSync(path.join(dataDir, "projects.json"), "utf8")).projects || []; } catch { return []; } };
+  const projectsList = () => { try { return JSON.parse(fs.readFileSync(cfgPath(dataDir, "projects.json"), "utf8")).projects || []; } catch { return []; } };
 
   // 專案可以用 id、名稱，或負責對話（claude:名稱／codex:threadId／對話名稱）指定
   function resolveProject(key, from) {

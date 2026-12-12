@@ -31,6 +31,7 @@ import { fileURLToPath } from "node:url";
 import { ensureRunning, api } from "./launch-lib.mjs";
 import { createKeeper } from "./lifecycle/keeper.mjs";
 import { createProjectProgress } from "./app/project-progress.mjs";
+import { cfgPath } from "./config-path.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const cmd = process.argv[2] || "status";
@@ -41,7 +42,7 @@ else if (cmd === "status") out(await api("GET", "/api/lifecycle"));
 else if (cmd === "check") out(await api("POST", "/api/lifecycle/check"));
 else if (cmd === "reset-halt") out(await api("POST", "/api/lifecycle/reset-halt"));
 else if (cmd === "dry-run") {
-  const k = createKeeper({ dataDir: path.join(root, "data"), logsDir: path.join(root, "logs"), configPath: path.join(root, "data", "lifecycle-config.json") });
+  const k = createKeeper({ dataDir: path.join(root, "data"), logsDir: path.join(root, "logs"), configPath: cfgPath(path.join(root, "data"), "lifecycle-config.json") });
   out(await k.checkOnce({ forceDryRun: true }));
 } else if (["list", "wake", "fresh", "send", "ids", "relink"].includes(cmd)) {
   const fs = await import("node:fs");

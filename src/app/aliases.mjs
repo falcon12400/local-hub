@@ -4,9 +4,10 @@
 // 顯示名稱優先序：displayName ＞ primaryBase（＋role）＞ 原標題。
 import fs from "node:fs";
 import path from "node:path";
+import { cfgPath } from "../config-path.mjs";
 
 export function createAliases({ dataDir, now = () => Date.now() }) {
-  const file = path.join(dataDir, "conversation-aliases.json");
+  const file = cfgPath(dataDir, "conversation-aliases.json");
   let cache = { mtime: -1, at: 0, map: {} };
   function load() {
     if (now() - cache.at < 2000) return cache.map; // 最多 2 秒讀一次檔

@@ -31,7 +31,7 @@ test("安裝小幫手：不蓋掉原有設定與技能，移除後只拿掉自�
 
   assert.equal(applyConfig({ root, tailscale: { login: "a@example.com", host: "pc.example.ts.net" } }).length, 2);
   assert.deepEqual(applyConfig({ root, tailscale: null }), [], "第二次不覆蓋");
-  const cfg = JSON.parse(fs.readFileSync(path.join(root, "data", "app-config.json"), "utf8"));
+  const cfg = JSON.parse(fs.readFileSync(path.join(root, "data", "config", "app-config.json"), "utf8"));
   assert.deepEqual(cfg.allowedLogins, ["a@example.com"]);
   assert.equal(cfg.baseUrl, "https://pc.example.ts.net:8706");
 

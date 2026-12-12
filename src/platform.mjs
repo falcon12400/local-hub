@@ -4,15 +4,16 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { cfgPath } from "./config-path.mjs";
 
 export const WIN = process.platform === "win32";
 const exists = (f) => Boolean(f) && fs.existsSync(f);
 
-// 個人的資料夾位置放在使用者自己的 data/paths.json（不進程式碼、不進 GitHub）：
+// 個人的資料夾位置放在使用者自己的 data/config/paths.json（不進程式碼、不進 GitHub）：
 //   { "workRoot": "...", "sharedDir": "...", "codexHome": "..." }  都可省略；優先序：環境變數 > paths.json > 預設
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export function pathsConfig() {
-  try { return JSON.parse(fs.readFileSync(path.join(process.env.HUB_DATA || path.join(PROJECT_ROOT, "data"), "paths.json"), "utf8").replace(/^\uFEFF/, "")); } catch { return {}; }
+  try { return JSON.parse(fs.readFileSync(cfgPath(process.env.HUB_DATA || path.join(PROJECT_ROOT, "data"), "paths.json"), "utf8").replace(/^\uFEFF/, "")); } catch { return {}; }
 }
 const configured = (key) => { const v = pathsConfig()[key]; return typeof v === "string" && v.trim() ? v.trim() : null; };
 

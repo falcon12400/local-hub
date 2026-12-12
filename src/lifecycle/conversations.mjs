@@ -20,6 +20,7 @@ import { claudeAttachSend } from "../relay/deliver.mjs";
 import { historyUrl } from "../history.mjs";
 import { findClaude, claudeHomeDir, codexHomeDir, workRoot, sharedDir, startDocPath, availableMemoryMB, defaultMinFreeMB } from "../platform.mjs";
 import { STATUS_LINE, ASK_LINE } from "../app/reply-codes.mjs";
+import { cfgPath } from "../config-path.mjs";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const claudeConfigDir = claudeHomeDir();
@@ -173,7 +174,7 @@ export function createConversations({ dataDir, logsDir, configPath, enqueuePlatf
     } catch { return null; }
   }
   function partnerNote(convId) {
-    const projects = readJson(path.join(dataDir, "projects.json"), { projects: [] }).projects || [];
+    const projects = readJson(cfgPath(dataDir, "projects.json"), { projects: [] }).projects || [];
     const mine = projects.filter((p) => (p.conversations || []).includes(convId));
     const parts = [];
     for (const p of mine) {
@@ -184,13 +185,13 @@ export function createConversations({ dataDir, logsDir, configPath, enqueuePlatf
       });
       if (others.length) parts.push(`專案「${p.name || p.id}」還有：${others.join("、")}${(p.uncertain || []).length ? `（專案表標記待確認：${p.uncertain.join("、")}）` : ""}`);
     }
-    const memRoot = (readJson(path.join(dataDir, "app-config.json"), {}).memory || {}).root || path.join(sharedDir(), "記憶");
+    const memRoot = (readJson(cfgPath(dataDir, "app-config.json"), {}).memory || {}).root || path.join(sharedDir(), "記憶");
     const memFiles = mine.map((p) => path.join(memRoot, "專案", `${String(p.name || p.id).replace(/[\\/:*?"<>|\x00-\x1f]/g, "_").slice(0, 60)}.md`)).filter((f) => fs.existsSync(f));
     if (memFiles.length) parts.push(`專案記憶：${memFiles.join("、")}（工作資料夾有 CLAUDE.md 的話已自動載入；沒有就請讀）`);
     return parts.length ? `【一起負責的對話】${parts.join("；")}。需要協作時經平台傳訊（local-hub send），並確認你的工作紀錄與自動記憶都有寫到這些合作對象與目前分工。` : "";
   }
 
-  const statusRule = () => (readJson(path.join(dataDir, "app-config.json"), {}).memory?.enabled === false ? STATUS_LINE : "") + ` ⏎ ${ASK_LINE} ⏎ `;
+  const statusRule = () => (readJson(cfgPath(dataDir, "app-config.json"), {}).memory?.enabled === false ? STATUS_LINE : "") + ` ⏎ ${ASK_LINE} ⏎ `;
 
   function openingMessage(c, userText, userMessageId = null) {
     const cfg = config().wake || {};

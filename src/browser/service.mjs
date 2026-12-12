@@ -6,6 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { cfgPath } from "../config-path.mjs";
 
 const execFileP = promisify(execFile);
 const DEFAULTS = {
@@ -55,7 +56,7 @@ export function createBrowserService({ dataDir, logsDir, runCli, runScript, runS
   const guardActive = Boolean(runStatus) || !runCli;
   const realScript = !runScript; // 用真的生圖腳本（公開版不附，要自己放）
   const realCli = !runCli && !runStatus; // 用真的 chrome-devtools CLI（選用功能，要先安裝）
-  const configFile = path.join(dataDir, "browser-config.json");
+  const configFile = cfgPath(dataDir, "browser-config.json");
   const jobsFile = path.join(dataDir, "browser-jobs.json");
   const resultsDir = path.join(dataDir, "browser");
   fs.mkdirSync(resultsDir, { recursive: true });

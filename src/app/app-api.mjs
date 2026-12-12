@@ -36,6 +36,7 @@ import { classifyScreen } from "./screen-classify.mjs";
 import { createIncidentReview } from "./incident-review.mjs";
 import { findClaudeExe, peekClaudeScreen } from "../relay/deliver.mjs";
 import { codexHomeDir, availableMemoryMB, defaultMinFreeMB } from "../platform.mjs";
+import { cfgPath } from "../config-path.mjs";
 
 const sha = (s) => crypto.createHash("sha256").update(s).digest("hex");
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // 去掉易混淆的 0/O、1/I
@@ -87,7 +88,7 @@ export function isExecRollout(file, cache = new Map()) {
 }
 
 export function createAppApi({ dataDir, apiV1, conversations, convState, jobs = null, now = () => Date.now(), codexRateLimits = rateLimits, memFreeMB = availableMemoryMB, localSecret = null }) {
-  const configFile = path.join(dataDir, "app-config.json");
+  const configFile = cfgPath(dataDir, "app-config.json");
   function config() {
     let c = {};
     try { c = JSON.parse(fs.readFileSync(configFile, "utf8").replace(/^﻿/, "")); } catch {}
@@ -213,7 +214,7 @@ CREATE INDEX IF NOT EXISTS media_artifacts_conv ON media_artifacts (conv_id, cre
   // ---- 分組（存在平台，所有裝置共用） ----
   // Codex 對話：預設跟 Codex App 側邊欄的自訂分組（.codex-global-state.json 的 sidebar-custom-sections-v3，只讀，依檔案時間快取）。
   // 在平台改過的（data\groups.json 的 assign，空字串＝不分組）優先。Claude 對話只看 assign。
-  const groupsFile = path.join(dataDir, "groups.json");
+  const groupsFile = cfgPath(dataDir, "groups.json");
   const DEFAULT_CLAUDE_GROUPS = {}; // 分組在 App 長按設定
   function loadGroups() {
     try { return JSON.parse(fs.readFileSync(groupsFile, "utf8")); } catch {}
@@ -864,7 +865,7 @@ ${body}`, "local-hub 代轉回覆"); }
         const items = (await listConversations()).map((c) => ({ ...c, group: groupOf(c.id, g, cg) }));
         const body = { items, groups: groupOrder(items) };
         // 記憶體不足警告（2026-11-23 使用者：不凍結，記憶體不夠時提醒）：只在低於門檻時附上，數字取到 100 MB 避免 ETag 一直變
-        const minFree = readJsonSafe(path.join(dataDir, "lifecycle-config.json"))?.minFreeMemoryMB ?? defaultMinFreeMB();
+        const minFree = readJsonSafe(cfgPath(dataDir, "lifecycle-config.json"))?.minFreeMemoryMB ?? defaultMinFreeMB();
         const freeMB = Math.round(memFreeMB() / 100) * 100;
         if (freeMB < minFree) body.memoryWarning = { freeMB, minFreeMB: minFree, running: items.filter((c) => c.provider === "claude" && !["sleeping", "frozen"].includes(c.state)).length };
         const etag = `"${sha(JSON.stringify(body)).slice(0, 16)}"`;
