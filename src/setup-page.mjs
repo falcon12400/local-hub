@@ -4,7 +4,7 @@ import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
-export function createSetupPage({ root, run = null, admin = null }) {
+export function createSetupPage({ root, run = null, admin = null, plugins = null }) {
   const script = path.join(root, "scripts", "setup.mjs");
   const call = run || ((args) => new Promise((resolve) => execFile(process.execPath, [script, ...args], { cwd: root, timeout: 90000, windowsHide: true }, (err, out) => {
     try { resolve(JSON.parse(String(out).trim().split("\n").pop())); }
@@ -29,6 +29,13 @@ export function createSetupPage({ root, run = null, admin = null }) {
         else if (/not trusted/i.test(r.error) && !/added folder not trusted/i.test(r.error)) send(res, 200, { ok: false, needTrust: true, message: "Claude 要先由你同意信任工作資料夾。", detail: r.error });
         else send(res, 200, { ok: false, message: `沒有建立成功：${r.error}` });
         return true;
+      }
+      // 外掛：只有這個（跑平台的電腦上的）設定頁能安裝、啟用；對話裡的 AI 沒有別的啟用介面
+      if (plugins && req.method === "GET" && p === "/api/setup/plugins") { send(res, 200, { items: plugins.list() }); return true; }
+      if (plugins && req.method === "POST" && p.startsWith("/api/setup/plugins/")) {
+        const b = await readBody(req), act = p.slice("/api/setup/plugins/".length);
+        const r = act === "install" ? plugins.install(b.path) : act === "enable" ? plugins.enable(String(b.id || ""), b.hash) : act === "disable" ? plugins.disable(String(b.id || "")) : act === "remove" ? plugins.remove(String(b.id || "")) : act === "disable-all" ? plugins.disableAll() : { ok: false, message: "沒有這個動作" };
+        send(res, 200, r); return true;
       }
       if (req.method === "POST" && p === "/api/setup/action") {
         const { action } = await readBody(req);

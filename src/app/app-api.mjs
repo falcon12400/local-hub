@@ -87,7 +87,7 @@ export function isExecRollout(file, cache = new Map()) {
   return exec;
 }
 
-export function createAppApi({ dataDir, apiV1, conversations, convState, jobs = null, now = () => Date.now(), codexRateLimits = rateLimits, memFreeMB = availableMemoryMB, localSecret = null }) {
+export function createAppApi({ dataDir, apiV1, conversations, convState, jobs = null, now = () => Date.now(), codexRateLimits = rateLimits, memFreeMB = availableMemoryMB, localSecret = null, plugins = null }) {
   const configFile = cfgPath(dataDir, "app-config.json");
   function config() {
     let c = {};
@@ -799,7 +799,7 @@ ${body}`, "local-hub 代轉回覆"); }
       { const mm = decodeURIComponent(p).match(/^\/app\/v1\/conversations\/(agy:[0-9a-f-]{36})\/model$/); if (mm && (req.method === "POST" || req.method === "PUT")) { const b = await readBody(req); const r = await apiV1.switchAgyModel(mm[1], b.model); return r.code === 200 ? send(res, 200, r.body) : err(res, r.code, "model", r.body.error); } }
       if (req.method === "GET" && p === "/app/v1/antigravity/models") return send(res, 200, { items: config().agyEnabled === false ? [] : await apiV1.agyModels() });
       // 常用網頁（app-config 的 links：title、url（手機用，tailnet 網址）、note）
-      if (req.method === "GET" && p === "/app/v1/links") return send(res, 200, { items: (config().links || []).map(({ title, url, note }) => ({ title, url, note: note || null })).filter((l) => l.title && /^https?:\/\//.test(l.url || "")) });
+      if (req.method === "GET" && p === "/app/v1/links") return send(res, 200, { items: [...(config().links || []), ...(plugins ? plugins.links() : [])].map(({ title, url, note, source, sourceName }) => ({ title, url, note: note || null, ...(source ? { source, sourceName } : {}) })).filter((l) => l.title && /^https?:\/\//.test(l.url || "")) });
 
       if (req.method === "GET" && p === "/app/v1/app-update") {
         const r = release();
@@ -1284,7 +1284,7 @@ ${body}`, "local-hub 代轉回覆"); }
     if (req.method === "GET" && url.pathname === "/api/app/activity") { const q = url.searchParams; sendLocal(res, 200, { items: activity.query({ conv: q.get("conv") || undefined, since: q.get("since") || "1h", type: q.get("type") || undefined, limit: q.get("limit") || 200 }) }); return true; }
     if (req.method === "GET" && url.pathname === "/api/app/activity/summary") { sendLocal(res, 200, activity.summary({ since: url.searchParams.get("since") || "24h" })); return true; }
     if (req.method === "GET" && url.pathname === "/api/app/screen-peek/summary") { sendLocal(res, 200, peekSummary(Number(url.searchParams.get("days")) || 7)); return true; }
-    if (req.method === "GET" && url.pathname === "/api/app/links") { sendLocal(res, 200, { items: (config().links || []).map((l) => ({ title: l.title, url: l.localUrl || l.url, note: l.note || null })) }); return true; }
+    if (req.method === "GET" && url.pathname === "/api/app/links") { sendLocal(res, 200, { items: [...(config().links || []), ...(plugins ? plugins.links() : [])].map((l) => ({ title: l.title, url: l.localUrl || l.url, note: l.note || null, ...(l.source ? { source: l.source, sourceName: l.sourceName } : {}) })) }); return true; }
     // 記憶：POST /api/app/memory/consolidate/<專案 id>（不看閒置條件立即整理）、POST /api/app/memory/render（重新產生 CLAUDE.md）
     const mm = url.pathname.match(/^\/api\/app\/memory\/consolidate\/([^/]+)$/);
     if (req.method === "POST" && mm) { const pr = projects.find(decodeURIComponent(mm[1])); if (!pr) { sendLocal(res, 404, { error: "沒有這個專案" }); return true; } sendLocal(res, 200, await memory.consolidate(pr, { force: true })); return true; }

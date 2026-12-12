@@ -5,6 +5,7 @@ import { createLocalWeb } from "./local-web.mjs";
 import { ensurePtyHelper } from "./platform.mjs";
 import { createKeepAwake } from "./keep-awake.mjs";
 import { createSetupPage } from "./setup-page.mjs";
+import { createPlugins } from "./plugins.mjs";
 import http from "node:http";
 import { spawn, execFile } from "node:child_process";
 import fs from "node:fs";
@@ -51,7 +52,8 @@ const apiV1 = createApiV1({ dataDir, logsDir, relay, conversations });
 const history = createHistory({ convState });
 const jobs = createJobRunner({ dataDir, logsDir });
 const localWeb = createLocalWeb({ port: APP_INTERNAL_PORT });
-const appApi = createAppApi({ dataDir, apiV1, conversations, convState, jobs, localSecret: localWeb.secret });
+const plugins = createPlugins({ dataDir });
+const appApi = createAppApi({ dataDir, plugins, apiV1, conversations, convState, jobs, localSecret: localWeb.secret });
 // A job completion is sent to its owning agent, not directly to the user. The
 // notification marker is persisted before a later scan can send it again.
 function notifyFinishedJobs() {
@@ -99,7 +101,7 @@ ensurePtyHelper(projectRoot);
 const keepAwake = createKeepAwake({ flag: path.join(dataDir, "keep-awake") });
 keepAwake.sync();
 setInterval(() => keepAwake.sync(), 5000).unref();
-const setupPage = createSetupPage({ root: projectRoot, admin: { setSteward: (b) => appApi.setSteward(b), listConversations: () => appApi.listConversations() } });
+const setupPage = createSetupPage({ root: projectRoot, plugins, admin: { setSteward: (b) => appApi.setSteward(b), listConversations: () => appApi.listConversations() } });
 
 // 裝過的技能跟著平台版本更新（沒裝過就不動）
 if (fs.existsSync(path.join(dataDir, "setup-installed.json"))) execFile(process.execPath, [path.join(projectRoot, "scripts", "setup.mjs"), "--refresh-skills"], { cwd: projectRoot, windowsHide: true, timeout: 60000 }, (e) => e && console.error(`技能更新失敗：${e.message}`));

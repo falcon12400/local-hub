@@ -162,6 +162,38 @@ async function runUpdate(button) {
   }
   say("等太久沒有結果，重新整理這頁看看。");
 }
+// 外掛：安裝後都是停用，啟用要在這裡按（內容會先給你看）
+const STATE = { enabled: ["已啟用", "ok"], disabled: ["停用中", "hint"], changed: ["內容變了，已停用", "todo"], broken: ["壞掉", "todo"] };
+function pluginsItem() {
+  const box = el("div", { class: "item" }), list = el("div", {});
+  const path = el("input", { type: "text", placeholder: "電腦上外掛資料夾的完整路徑", style: "width:100%;box-sizing:border-box" });
+  const run = async (url, body, button) => { if (button) button.disabled = true; try { const r = await post(url, body); say(r.message || ""); } catch (e) { say(`失敗：${e.message}`); } await draw(); };
+  const card = (p) => {
+    const [label, cls] = STATE[p.state] || [p.state, "hint"];
+    const body = el("details", {}, el("summary", { class: "hint" }, "看內容（啟用前請先看）"), el("div", { class: "hint" },
+      p.error ? el("div", { class: "todo" }, p.error) : null,
+      el("div", {}, `版本 ${p.version || "?"}　識別碼 ${p.hash || "?"}${p.source ? "　來源 " + p.source : ""}`),
+      p.permissions?.length ? el("div", {}, "它宣告會做：" + p.permissions.join("、")) : el("div", {}, "沒有宣告特別權限"),
+      p.notYetWorking?.length ? el("div", { class: "todo" }, "這一版還不會作用的項目：" + p.notYetWorking.join("、")) : null,
+      p.links?.length ? el("div", {}, "新增到「我的工具」：", el("ul", {}, ...p.links.map((l) => el("li", {}, `${l.title}　${l.url}`)))) : null,
+      p.files?.length ? el("div", {}, "檔案：" + p.files.join("、")) : null));
+    const buttons = el("div", {});
+    if (p.state === "enabled") buttons.append(el("button", { type: "button", onclick: (e) => run("/api/setup/plugins/disable", { id: p.id }, e.currentTarget) }, "停用"));
+    else if (p.state !== "broken") buttons.append(el("button", { type: "button", onclick: (e) => { if (confirm(`啟用「${p.name}」？\n它會新增 ${p.links?.length || 0} 個連結到「我的工具」。請確認你看過內容。`)) run("/api/setup/plugins/enable", { id: p.id, hash: p.hash }, e.currentTarget); } }, "啟用"));
+    buttons.append(" ", el("button", { type: "button", onclick: (e) => { if (confirm(`移除「${p.name}」？它提供的連結都會撤掉，資料夾會刪除。`)) run("/api/setup/plugins/remove", { id: p.id }, e.currentTarget); } }, "移除"));
+    return el("div", { class: "item" }, el("div", {}, el("div", {}, `${p.name}　`, el("span", { class: cls }, label)), el("div", { class: "hint" }, p.description || ""), body), buttons);
+  };
+  const draw = async () => {
+    let items = []; try { items = (await (await fetch("/api/setup/plugins")).json()).items || []; } catch {}
+    list.textContent = "";
+    list.append(...(items.length ? items.map(card) : [el("div", { class: "hint" }, "還沒有外掛。")]));
+    if (items.some((p) => p.state === "enabled")) list.append(el("button", { type: "button", onclick: (e) => confirm("全部停用？") && run("/api/setup/plugins/disable-all", {}, e.currentTarget) }, "全部停用（安全模式）"));
+  };
+  box.append(el("div", { class: "hint" }, "外掛是你自己的設定與功能，放在資料夾裡，不在程式碼裡。新增後預設停用，看過內容再啟用。"), list,
+    el("div", {}, path, el("button", { type: "button", onclick: (e) => run("/api/setup/plugins/install", { path: path.value }, e.currentTarget) }, "檢查並安裝（先停用）")));
+  draw();
+  return box;
+}
 // 選用：沒做不算「還剩」
 function agyItem(a) {
   if (!a) return null;
@@ -234,6 +266,7 @@ async function load() {
     section("電腦", sleepRow(), autoRow());
     section("對話", adminItem(s), s.agy?.installed ? agyItem(s.agy) : null);
     section("更新", updateItem());
+    section("外掛", pluginsItem());
   }
   // 設定頁只在一次性項目缺了的時候提醒
   missing = !(s.claude.loggedIn || s.codex.loggedIn) || !s.tailscale.login || !s.skills || !(s.stopHook && s.statusLine);
