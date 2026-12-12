@@ -1,4 +1,4 @@
-# AI 驛站（Reilinn）
+# AI 驛站（Rylinn）
 
 程式代號 local-hub。
 
