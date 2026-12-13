@@ -958,7 +958,7 @@ $("#menu-btn").addEventListener("click", async () => {
     const box = $("#quota"); box.innerHTML = "";
     const side = (name, s, none) => quotaCard(name, ...(!s ? [el("div", { class: "muted small" }, none)]
       : s.error ? [el("div", { class: "error small" }, s.error)]
-      : [quotaBar("5 小時", usedLeft(s.fiveHour), s.fiveHour?.resetsAt), quotaBar("一週", usedLeft(s.weekly), s.weekly?.resetsAt), s.limitReached ? el("div", { class: "error small" }, "已用完") : null]));
+      : [quotaBar("5 小時", usedLeft(s.fiveHour), s.fiveHour?.resetsAt), quotaBar("一週", usedLeft(s.weekly), s.weekly?.resetsAt), s.fullResetAvailable != null ? el("div", { class: "muted small" }, `完整重置：尚餘 ${s.fullResetAvailable} 次`) : null, s.limitReached ? el("div", { class: "error small" }, "已用完") : null]));
     box.append(side("Claude", q.claude, "還沒有資料（Claude 回覆過一次後出現）"), side("Codex", q.codex, "讀不到"));
     for (const g of q.antigravity?.groups || []) box.append(quotaCard(`Antigravity ${g.name}`, quotaBar("5 小時", g.fiveHour?.remainingPercent, g.fiveHour?.resetsAt), quotaBar("一週", g.weekly?.remainingPercent, g.weekly?.resetsAt)));
     const im = q.antigravity?.images;

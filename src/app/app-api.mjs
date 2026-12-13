@@ -397,7 +397,10 @@ CREATE INDEX IF NOT EXISTS media_artifacts_conv ON media_artifacts (conv_id, cre
       try {
         const r = await codexRateLimits();
         const rl = r?.rateLimits;
-        codex = r?.error ? { error: r.error } : rl ? { plan: rl.planType || null, fiveHour: win(rl.primary), weekly: win(rl.secondary), limitReached: Boolean(rl.rateLimitReachedType) } : null;
+        // Full reset 是 Codex 帳號提供的一次性額度；只回報剩餘數量，平台絕不自動使用。
+        const fullResetAvailable = Number.isInteger(r?.rateLimitResetCredits?.availableCount)
+          ? r.rateLimitResetCredits.availableCount : null;
+        codex = r?.error ? { error: r.error } : rl ? { plan: rl.planType || null, fiveHour: win(rl.primary), weekly: win(rl.secondary), fullResetAvailable, limitReached: Boolean(rl.rateLimitReachedType) } : null;
       } catch (e) { codex = { error: e.message }; }
       let claude = null;
       try { claude = JSON.parse(fs.readFileSync(path.join(dataDir, "claude-quota.json"), "utf8")); } catch {}

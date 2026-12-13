@@ -69,6 +69,10 @@
 - 權杖用 Android Keystore 裡的金鑰加密後，存在 App 私有、排除備份的空間。
 - 通知、log、crash report 不放對話內容。
 
+## Codex 完整重置額度
+
+- `GET /app/v1/quota` 的 `codex` 可能附 `fullResetAvailable`（非負整數或 `null`）：目前這個 Codex 帳號可用的「完整重置（5 小時＋每週）」次數。數字由本機 Codex app-server 讀取，客戶端只顯示；平台不會自動使用，也不提供使用它的 API。舊版 Codex 或不提供這個資料的帳號會回 `null`，客戶端不顯示該列。
+
 ## 2026-11-28 媒體產物第一期
 
 - Agent 完成圖片後，必須明確發布，不能只在文字中提到絕對路徑：`node src/cli.mjs artifact publish <claude:名稱|codex:threadId|agy:id> --path "D:\\…\\image.png" --project <projectId> [--title "…"] [--caption "…"]`。發布只接受已登記專案資料夾內、實際檔頭驗證為 PNG／JPEG／WebP／GIF 的檔案；不掃描磁碟，也拒絕敏感路徑與 symlink 跳出專案根目錄。

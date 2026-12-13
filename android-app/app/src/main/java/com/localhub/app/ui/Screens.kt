@@ -1466,6 +1466,9 @@ private fun CompactQuotaCard(title: String, side: com.localhub.app.QuotaSide?, e
             else -> {
                 CompactQuotaMeter("短", side.fiveHour)
                 CompactQuotaMeter("週", side.weekly)
+                side.fullResetAvailable?.let { available ->
+                    Text("完整重置：尚餘 $available 次", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
         }
     }

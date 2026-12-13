@@ -175,10 +175,10 @@ data class QuotaWindow(val usedPercent: Double?, val resetsAt: String?) {
     }
 }
 
-data class QuotaSide(val fiveHour: QuotaWindow?, val weekly: QuotaWindow?, val error: String?, val updatedAt: String?, val limitReached: Boolean) {
+data class QuotaSide(val fiveHour: QuotaWindow?, val weekly: QuotaWindow?, val error: String?, val updatedAt: String?, val limitReached: Boolean, val fullResetAvailable: Int? = null) {
     companion object {
         fun from(o: JSONObject?): QuotaSide? = o?.let {
-            QuotaSide(QuotaWindow.from(it.optJSONObject("fiveHour")), QuotaWindow.from(it.optJSONObject("weekly")), it.optStringOrNull("error"), it.optStringOrNull("updatedAt"), it.optBoolean("limitReached", false))
+            QuotaSide(QuotaWindow.from(it.optJSONObject("fiveHour")), QuotaWindow.from(it.optJSONObject("weekly")), it.optStringOrNull("error"), it.optStringOrNull("updatedAt"), it.optBoolean("limitReached", false), if (it.isNull("fullResetAvailable")) null else it.optInt("fullResetAvailable"))
         }
     }
 }

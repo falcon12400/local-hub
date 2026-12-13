@@ -79,7 +79,7 @@ const jobs = { items: [], active() { return this.items.filter((x) => ["queued", 
 const { createAppApi } = await import("../src/app/app-api.mjs");
 let testMem = 99999;
 let testNow = Date.now();
-let testRateLimits = { rateLimits: { planType: "plus", primary: { usedPercent: 2, windowDurationMins: 300, resetsAt: 1795363088 }, secondary: { usedPercent: 100, windowDurationMins: 10080, resetsAt: 1795480604 }, rateLimitReachedType: "rate_limit_reached" } };
+let testRateLimits = { rateLimitResetCredits: { availableCount: 3 }, rateLimits: { planType: "plus", primary: { usedPercent: 2, windowDurationMins: 300, resetsAt: 1795363088 }, secondary: { usedPercent: 100, windowDurationMins: 10080, resetsAt: 1795480604 }, rateLimitReachedType: "rate_limit_reached" } };
 const app = createAppApi({ dataDir, apiV1, conversations, convState: () => ({ 測試: conv }), jobs, now: () => testNow, memFreeMB: () => testMem, codexRateLimits: async () => testRateLimits });
 const server = http.createServer(app.handle);
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
@@ -277,7 +277,7 @@ test("Codex 額度用完：保存續作工作，恢復後另送提示而不重�
   fs.appendFileSync(roll,
     L({ timestamp: stamp, type: "response_item", payload: { type: "message", id: "quota-u", role: "user", content: [{ type: "input_text", text: `[local-hub #${id}]【使用者本人經手機傳送】\n原本的交辦，不可重送` }] } }) +
     L({ timestamp: new Date(testNow + 1000).toISOString(), type: "event_msg", payload: { type: "task_complete", turn_id: "quota-turn", error: { message: "You've hit your usage limit. Please try again later." } } }));
-  testRateLimits = { rateLimits: { planType: "plus", primary: { usedPercent: 100, windowDurationMins: 300, resetsAt: Math.floor((testNow + 60000) / 1000) }, secondary: null, rateLimitReachedType: "rate_limit_reached" } };
+  testRateLimits = { rateLimitResetCredits: { availableCount: 3 }, rateLimits: { planType: "plus", primary: { usedPercent: 100, windowDurationMins: 300, resetsAt: Math.floor((testNow + 60000) / 1000) }, secondary: null, rateLimitReachedType: "rate_limit_reached" } };
   assert.deepEqual(await app.quotaResumeTick(), { scheduled: 1, dispatched: 0 });
   let s = await call("GET", `/app/v1/messages/${id}`, { token: t });
   assert.equal(s.body.state, "failed");
@@ -285,7 +285,7 @@ test("Codex 額度用完：保存續作工作，恢復後另送提示而不重�
   assert.ok(Date.parse(s.body.resumeAt) > testNow);
 
   testNow += 3 * 60000;
-  testRateLimits = { rateLimits: { planType: "plus", primary: { usedPercent: 2, windowDurationMins: 300, resetsAt: Math.floor((testNow + 300000) / 1000) }, secondary: null, rateLimitReachedType: null } };
+  testRateLimits = { rateLimitResetCredits: { availableCount: 3 }, rateLimits: { planType: "plus", primary: { usedPercent: 2, windowDurationMins: 300, resetsAt: Math.floor((testNow + 300000) / 1000) }, secondary: null, rateLimitReachedType: null } };
   const before = sent.length;
   assert.deepEqual(await app.quotaResumeTick(), { scheduled: 0, dispatched: 1 });
   assert.equal(sent.length, before + 1);
@@ -295,7 +295,7 @@ test("Codex 額度用完：保存續作工作，恢復後另送提示而不重�
   s = await call("GET", `/app/v1/messages/${id}`, { token: t });
   assert.equal(s.body.resumeState, "dispatched");
   assert.equal(s.body.resumeMessageId, sent.at(-1).messageId);
-  testRateLimits = { rateLimits: { planType: "plus", primary: { usedPercent: 2, windowDurationMins: 300, resetsAt: 1795363088 }, secondary: { usedPercent: 100, windowDurationMins: 10080, resetsAt: 1795480604 }, rateLimitReachedType: "rate_limit_reached" } };
+  testRateLimits = { rateLimitResetCredits: { availableCount: 3 }, rateLimits: { planType: "plus", primary: { usedPercent: 2, windowDurationMins: 300, resetsAt: 1795363088 }, secondary: { usedPercent: 100, windowDurationMins: 10080, resetsAt: 1795480604 }, rateLimitReachedType: "rate_limit_reached" } };
 });
 
 test("App 更新：沒發布回 404；發布後回版本資訊與 APK；大小不符（發布到一半）視為沒有", async () => {
@@ -362,6 +362,7 @@ test("額度：Codex 換算成 5 小時／每週；Claude 沒有資料時是 nul
   assert.equal(r.body.codex.fiveHour.usedPercent, 2);
   assert.equal(r.body.codex.weekly.usedPercent, 100);
   assert.equal(r.body.codex.weekly.resetsAt, new Date(1795480604000).toISOString());
+  assert.equal(r.body.codex.fullResetAvailable, 3);
   assert.equal(r.body.codex.limitReached, true);
   assert.equal(r.body.claude, null);
 });
