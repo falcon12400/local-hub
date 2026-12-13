@@ -69,6 +69,11 @@
 - 權杖用 Android Keystore 裡的金鑰加密後，存在 App 私有、排除備份的空間。
 - 通知、log、crash report 不放對話內容。
 
+## 無專案的待決問題
+
+- 對話可用 `decision add --from "<對話 id>" …` 省略專案，建立只屬於該對話的待決問題；它會顯示在該對話上方，使用者回答後只送回原對話。
+- 有帶專案時，既有的跨同專案對話顯示與接手機制不變。無專案問題不可指定 `assignee`，避免未分類問題意外交給其他對話。
+
 ## Codex 完整重置額度
 
 - `GET /app/v1/quota` 的 `codex` 可能附 `fullResetAvailable`（非負整數或 `null`）：目前這個 Codex 帳號可用的「完整重置（5 小時＋每週）」次數。數字由本機 Codex app-server 讀取，客戶端只顯示；平台不會自動使用，也不提供使用它的 API。舊版 Codex 或不提供這個資料的帳號會回 `null`，客戶端不顯示該列。

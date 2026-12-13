@@ -541,6 +541,21 @@ test("待決問題條：同專案對話看得到、在代理對話回答由它�
   assert.equal((await call("GET", `/app/v1/conversations/${encodeURIComponent(agy)}/questions`, { token: t })).body.items.some((x) => x.id === q.item.id), false);
 });
 
+test("待決問題條：不屬於專案的問題只顯示在發問對話，回答只送回原對話", async () => {
+  const { deviceToken: t } = await pair("無專案問題手機");
+  const { createDecisions } = await import("../src/app/decisions.mjs");
+  const own = `codex:${threadId}`;
+  const q = createDecisions({ dataDir }).add({ project: "-", from: own, question: "要保留這個草稿嗎？", options: ["保留"], background: "目前只有草稿", next: "依決定整理" });
+  assert.equal(q.code, 201); assert.equal(q.item.projectId, null);
+  assert.equal((await call("GET", `/app/v1/conversations/${encodeURIComponent(own)}/questions`, { token: t })).body.items.some((x) => x.id === q.item.id), true);
+  assert.equal((await call("GET", `/app/v1/conversations/${C}/questions`, { token: t })).body.items.some((x) => x.id === q.item.id), false);
+  assert.equal((await call("POST", `/app/v1/decisions/${q.item.id}/answer`, { token: t, body: { answer: "保留", conversationId: "claude:測試" } })).code, 403);
+  const before = sent.length;
+  const r = await call("POST", `/app/v1/decisions/${q.item.id}/answer`, { token: t, body: { answer: "保留" } });
+  assert.equal(r.code, 200); assert.equal(r.body.handledBy, own);
+  assert.equal(sent.length, before + 1); assert.equal(sent.at(-1).id, own); assert.doesNotMatch(sent.at(-1).text, /專案：/);
+});
+
 test("Antigravity：清單標題取第一則使用者訊息、歷史解析出使用者／AI 與工具數、平台開頭轉成來源", async () => {
   const { deviceToken: t } = await pair();
   const c = (await call("GET", "/app/v1/conversations", { token: t })).body.items.find((x) => x.provider === "antigravity");

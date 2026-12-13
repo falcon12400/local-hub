@@ -48,7 +48,7 @@ export function createDecisions({ dataDir }) {
     if (question.length > 2000) return { code: 400, error: "body 最多 2000 字" };
     if (!["decision", "task", "note"].includes(kind)) return { code: 400, error: "kind 必須是 decision、task 或 note" };
     let p = resolveProject(project, from);
-    // 還沒建立任何專案（新安裝），或專案寫「-」：不歸專案，只顯示在提問對話的頁面上方
+    // 沒有歸屬專案（也相容舊的「-」）時，只顯示在提問對話的頁面上方。
     if (!p && (!String(project || "").trim() || String(project).trim() === "-" || !projectsList().length)) p = { id: null, name: null, conversations: [] };
     if (!p) return { code: 404, error: "找不到專案（用專案名稱、id，或負責對話指定）" };
     const fromId = String(from || "").trim();
@@ -85,7 +85,7 @@ export function createDecisions({ dataDir }) {
   const convId = (by) => { const b = String(by || "").trim(); return !b ? "" : /^(claude|codex|agy):/.test(b) ? b : `claude:${b}`; };
 
   // 待決問題給誰看（使用者）：發問對話、負責對話，以及同一專案的其他對話；任何一個都能讓使用者回答並接手
-  const eligible = (item, conv) => item.from === conv || item.assignee === conv || Boolean(projectsList().find((x) => x.id === item.projectId)?.conversations?.includes(conv));
+  const eligible = (item, conv) => item.from === conv || item.assignee === conv || Boolean(item.projectId && projectsList().find((x) => x.id === item.projectId)?.conversations?.includes(conv));
   const pendingFor = (conv) => normalized(load()).filter((x) => x.kind === "decision" && x.status === "waiting-user" && eligible(x, conv));
   // 只有發起的對話能取消（使用者：別人只能加註，不能刪）
   function cancel(id, by) {

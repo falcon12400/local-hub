@@ -9,7 +9,7 @@
 //   node src/cli.mjs fresh <名稱> [--from 來源]       已在執行的對話開新對話（只送 /clear，sessionId 換新後才送開工訊息）
 //   node src/cli.mjs ids | relink <hub:編號> <claude:名稱|codex:<id>|agy:<id>>  固定對話編號：查詢／改指向接手的對話
 //   node src/cli.mjs send <hub:編號|名稱|codex:<threadId>|agy:<id>> <內容> [--from 來源]  經平台送訊（Claude 睡著自動叫醒；Codex 不必開 App）
-//   node src/cli.mjs decision add <專案> --from <對話> --question "…" [--option "…"]  登記待使用者決定的事項
+//   node src/cli.mjs decision add [專案] --from <對話> --question "…" [--option "…"]  登記待使用者決定的事項
 //   node src/cli.mjs decision task <專案> --from <對話> --title "…" [--text "…"] [--assignee <對話>]  登記待辦
 //   node src/cli.mjs restart --notify <你的對話>  申請安全重啟：平台接手等回合結束＋安靜期後重啟並通知；申請者送出後直接結束回合
 //   node src/cli.mjs decision note <專案> --from <對話> --title "…" [--text "…"] [--assignee <對話>]  登記備忘
@@ -70,7 +70,7 @@ else if (cmd === "dry-run") {
   const r = await fetch("http://127.0.0.1:8702/api/restart/request", { method: "POST", headers: { "content-type": "application/json", "x-requested-with": "local-hub", "x-relay-key": key }, body: JSON.stringify({ notify: ni > 0 ? process.argv[ni + 1] : null }) });
   out(await r.json());
 } else if (cmd === "decision") {
-  // decision add（預設 decision）／task／note <專案> --from <發起對話> --title "…" --text "…" --assignee <負責對話>
+  // decision add（預設 decision）／task／note [專案] --from <發起對話> --title "…" --text "…" --assignee <負責對話>
   const arg = (k) => { const i = process.argv.indexOf(k); return i > 0 ? process.argv[i + 1] : undefined; };
   const all = (k) => process.argv.flatMap((v, i) => (v === k ? [process.argv[i + 1]] : [])).filter(Boolean);
   const base = "http://127.0.0.1:8702/api/v1/decisions";
@@ -81,7 +81,8 @@ else if (cmd === "dry-run") {
     if (sub === "add" || sub === "task" || (sub === "note" && !/^\d+$/.test(process.argv[4] || ""))) {
       const kind = sub === "add" ? (arg("--kind") || "decision") : sub;
       const body = arg("--text") || arg("--body") || arg("--question") || arg("--title");
-      out(await (await fetch(base, { method: "POST", headers: H, body: JSON.stringify({ project: process.argv[4], from: arg("--from"), kind, title: arg("--title"), body, question: arg("--question"), options: all("--option"), assignee: arg("--assignee"), background: arg("--background"), next: arg("--next"), files: all("--file") }) })).json());
+      const project = process.argv[4]?.startsWith("--") ? undefined : process.argv[4];
+      out(await (await fetch(base, { method: "POST", headers: H, body: JSON.stringify({ project, from: arg("--from"), kind, title: arg("--title"), body, question: arg("--question"), options: all("--option"), assignee: arg("--assignee"), background: arg("--background"), next: arg("--next"), files: all("--file") }) })).json());
     }
     else if (process.argv[3] === "cancel") out(await (await fetch(`${base}/${process.argv[4]}/cancel`, { method: "POST", headers: H, body: JSON.stringify({ by: arg("--from") }) })).json());
     else if (sub === "note") out(await (await fetch(`${base}/${process.argv[4]}/note`, { method: "POST", headers: H, body: JSON.stringify({ by: arg("--from"), text: arg("--text") }) })).json());
