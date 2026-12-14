@@ -321,12 +321,12 @@ function renderChatDialog(c) {
   if (!d) { box.append(el("button", { onclick: peek }, "看對話框內容")); return; }
   box.append(el("pre", {}, d.screenAfter || d.screen || ""));
   if (d.pressed) box.append(el("div", { class: "muted small" }, d.stillWaiting ? "已代按，但畫面仍停在確認視窗，請再看一次。" : "已代按確認。"));
-  else if (!d.canConfirm) box.append(el("div", { class: "muted small" }, "這不是可安全代按的授權視窗（或選項不是「Yes」），請自行在電腦或 claude attach 處理。"));
-  if (d.canConfirm && !d.pressed) box.append(el("button", { class: "primary", onclick: async () => {
-    if (!confirm("由平台代按「Yes」確認？")) return;
-    try { const r = await api("POST", `/app/v1/conversations/${encodeURIComponent(c.id)}/dialog/confirm`); dialogView = { id: c.id, data: r.body }; } catch (e) { banner(e.message || "代按失敗"); }
+  else if (!(d.options || []).length) box.append(el("div", { class: "muted small" }, "這不是可代選的授權視窗，請自行在電腦或 claude attach 處理。"));
+  if (!d.pressed) for (const o of d.options || []) box.append(el("button", { class: o.n === 1 ? "primary" : "", onclick: async () => {
+    if (!confirm(`由平台代選「${o.n}. ${o.text}」？`)) return;
+    try { const r = await api("POST", `/app/v1/conversations/${encodeURIComponent(c.id)}/dialog/confirm`, { body: { n: o.n, text: o.text } }); dialogView = { id: c.id, data: r.body }; } catch (e) { banner(e.message || "代選失敗"); }
     renderChatDialog(conv() || c);
-  } }, "代按確認（Yes）"));
+  } }, `${o.n}. ${o.text}`));
   box.append(el("button", { onclick: peek }, "重新讀取"));
 }
 async function loadProviderModels(provider) {

@@ -81,7 +81,7 @@ const claudePtyOptions = (cwd = os.homedir()) => ({ name: "xterm-256color", cols
 // 唯讀偷看視窗（2026-12-09 使用者，tier 2 檢測用）：attach 後只等畫面出現並穩定、畫成文字，然後 Ctrl+Z 離開。
 // 不打任何字、不按 Enter，只送 Ctrl+Z（和 claudeAttachSend 離開時一樣）。回傳 { ok, lines, box, ms } 或 { ok:false, error, ms }。
 // pressEnterIf(lines)：回傳 true 才送一個 Enter（使用者在手機／網頁按「代按確認」時用，2026-12-14 使用者）；只送 \r，永遠不送 Esc／Ctrl+C。
-export async function peekClaudeScreen(exe, jobId, { timeoutMs = 15000, settleMs = 900, maxDwellMs = 2500, pressEnterIf = null } = {}) {
+export async function peekClaudeScreen(exe, jobId, { timeoutMs = 15000, settleMs = 900, maxDwellMs = 2500, pressEnterIf = null, pressKeyIf = null } = {}) {
   const t0 = Date.now();
   let raw = "", lastDataAt = Date.now(), firstReadyAt = 0, exited = null;
   const p = pty.spawn(exe, ["attach", jobId], claudePtyOptions());
@@ -99,8 +99,10 @@ export async function peekClaudeScreen(exe, jobId, { timeoutMs = 15000, settleMs
     const grid = renderScreen(raw);
     const lines = grid.map((r) => r.map((c) => c.ch).join("").trimEnd()).filter((l) => l.trim()).slice(-30);
     let box = readInputBox(raw), pressed = false, after = null;
-    if (pressEnterIf && pressEnterIf(lines, box)) {
-      p.write("\r"); pressed = true;
+    // pressKeyIf(lines)：回傳單一數字鍵（"1"～"9"）才送；pressEnterIf 回傳 true 送 Enter。絕不送 Esc／方向鍵／Ctrl+C。
+    const key = pressKeyIf ? pressKeyIf(lines, box) : (pressEnterIf && pressEnterIf(lines, box) ? "\r" : null);
+    if (key && /^[1-9\r]$/.test(key)) {
+      p.write(key); pressed = true;
       await sleep(1800);
       const g2 = renderScreen(raw);
       after = g2.map((r) => r.map((c) => c.ch).join("").trimEnd()).filter((l) => l.trim()).slice(-30);

@@ -14,3 +14,11 @@ test("不是授權視窗（一般選單、空畫面、輸入框）→ 不按", (
   assert.equal(canConfirmScreen([]), false);
   assert.equal(canConfirmScreen(["❯ ", "auto mode on"]), false);
 });
+
+import { dialogOptions } from "../src/app/screen-classify.mjs";
+test("選項清單：完整取出編號、文字與目前游標；非授權視窗或編號不連續回空", () => {
+  assert.deepEqual(dialogOptions(yes), [{ n: 1, text: "Yes", selected: true }, { n: 2, text: "Yes, and don't ask again for git commands", selected: false }, { n: 3, text: "No", selected: false }]);
+  assert.deepEqual(dialogOptions(["Pick a model", "❯ 1. Sonnet", "  2. Opus"]), []);
+  assert.deepEqual(dialogOptions(["Do you want to proceed?", "❯ 1. Yes", "  3. No", "Esc to cancel"]), []);
+  assert.deepEqual(dialogOptions([]), []);
+});

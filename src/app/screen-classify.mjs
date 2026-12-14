@@ -17,6 +17,14 @@ export function canConfirmScreen(lines = []) {
   const cur = lines.filter((l) => /^\s*[❯›>]\s*\d\./.test(l));
   return cur.length === 1 && /^\s*[❯›>]\s*1\.\s*Yes\b(?!.*(don't ask again|and don.t ask|always))/i.test(cur[0]);
 }
+// 授權視窗的選項清單：[{ n, text, selected }]；不是授權視窗回 []（使用者：選項完整複製到手機，由平台代選）
+export function dialogOptions(lines = []) {
+  if (classifyScreen({ lines }).kind !== "permission") return [];
+  const out = [];
+  for (const l of lines.slice(-14)) { const m = l.match(/^\s*([❯›>])?\s*(\d)\.\s+(\S.*?)\s*$/); if (m) out.push({ n: Number(m[2]), text: m[3], selected: !!m[1] }); }
+  const ok = out.length >= 2 && out.every((o, i) => o.n === i + 1);
+  return ok ? out : [];
+}
 export function classifyScreen({ lines = [], box = null } = {}) {
   const text = lines.join("\n");
   let kind;
