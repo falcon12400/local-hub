@@ -15,6 +15,24 @@ const store = {
   set: (k, v) => { try { localStorage.setItem("lh." + k, JSON.stringify(v)); } catch {} },
   del: (k) => { try { localStorage.removeItem("lh." + k); } catch {} },
 };
+// Platforms use separate origins and therefore separate tokens. This device
+// list contains only safe launch metadata; it never carries a token or data.
+const platformList = () => store.get("platforms", []);
+function renderPlatforms(current = null) {
+  const box = $("#platform-list"), label = $("#platform-current"); if (!box || !label) return;
+  const here = current?.baseUrl || location.origin.replace(/\/$/, "");
+  label.textContent = current?.name || platformList().find((p) => p.baseUrl === here)?.name || "目前平台";
+  box.innerHTML = "";
+  for (const p of platformList()) box.append(el("button", { class: "menu-row", onclick: () => {
+    if (p.baseUrl !== here) window.open(new URL("/web/", p.baseUrl).href, "_blank", "noopener");
+  } }, `${p.baseUrl === here ? "● " : "○ "}${p.name}`, el("span", {}, p.baseUrl)));
+}
+function rememberPlatform(info = {}) {
+  const baseUrl = location.origin.replace(/\/$/, ""), serverId = String(info.serverId || baseUrl);
+  const entry = { serverId, name: String(info.serverName || location.hostname || baseUrl), baseUrl, addedAt: Date.now() };
+  store.set("platforms", [...platformList().filter((p) => p.serverId !== serverId && p.baseUrl !== baseUrl), entry]);
+  renderPlatforms(entry);
+}
 const THEME_LABELS = { system: "跟隨系統", light: "淺色", dark: "深色" };
 function applyTheme(theme = store.get("theme", "system")) {
   document.documentElement.removeAttribute("data-theme");
@@ -289,6 +307,27 @@ function renderChatHead() {
   $("#readonly").classList.toggle("hidden", !c.readOnly);
   renderChatProjectActions(c.id);
   renderChatQuestions();
+  renderChatDialog(c);
+}
+// 平台代按確認（2026-12-14 使用者）：對話卡在授權視窗時，這裡看畫面、按「代按確認」；按下後由平台操作，LLM 不介入
+let dialogView = null; // { id, data }
+function renderChatDialog(c) {
+  const box = $("#chat-dialog"); if (!box) return;
+  const show = c.provider === "claude" && (c.state === "waiting" || dialogView?.id === c.id);
+  box.classList.toggle("hidden", !show); if (!show) { dialogView = null; return; }
+  box.replaceChildren(el("div", {}, "這個對話停在等你確認的視窗。"));
+  const d = dialogView?.id === c.id ? dialogView.data : null;
+  const peek = async () => { try { const r = await api("GET", `/app/v1/conversations/${encodeURIComponent(c.id)}/dialog`); dialogView = { id: c.id, data: r.body }; } catch (e) { banner(e.message || "讀不到視窗"); } renderChatDialog(conv() || c); };
+  if (!d) { box.append(el("button", { onclick: peek }, "看對話框內容")); return; }
+  box.append(el("pre", {}, d.screenAfter || d.screen || ""));
+  if (d.pressed) box.append(el("div", { class: "muted small" }, d.stillWaiting ? "已代按，但畫面仍停在確認視窗，請再看一次。" : "已代按確認。"));
+  else if (!d.canConfirm) box.append(el("div", { class: "muted small" }, "這不是可安全代按的授權視窗（或選項不是「Yes」），請自行在電腦或 claude attach 處理。"));
+  if (d.canConfirm && !d.pressed) box.append(el("button", { class: "primary", onclick: async () => {
+    if (!confirm("由平台代按「Yes」確認？")) return;
+    try { const r = await api("POST", `/app/v1/conversations/${encodeURIComponent(c.id)}/dialog/confirm`); dialogView = { id: c.id, data: r.body }; } catch (e) { banner(e.message || "代按失敗"); }
+    renderChatDialog(conv() || c);
+  } }, "代按確認（Yes）"));
+  box.append(el("button", { onclick: peek }, "重新讀取"));
 }
 async function loadProviderModels(provider) {
   if (S.modelLists[provider]) return S.modelLists[provider];
@@ -950,6 +989,7 @@ const quotaCard = (name, ...kids) => el("div", { class: "quota-card" }, el("b", 
 const usedLeft = (w) => (w && w.usedPercent != null ? 100 - w.usedPercent : null);
 $("#menu-btn").addEventListener("click", async () => {
   $("#menu-dialog").showModal();
+  renderPlatforms();
   renderThemeToggle();
   refreshSteward();
   if ($("#device-info")) $("#device-info").textContent = `裝置編號 ${store.get("deviceId") || "?"}`;
@@ -995,6 +1035,9 @@ function setOffline(off) { document.body.classList.toggle("offline", off); if (S
 let timers = [];
 function start() {
   $("#pair").classList.add("hidden"); $("#main").classList.remove("hidden");
+  // Read only this page's origin.  We intentionally do not make cross-origin
+  // requests or copy a token to another platform.
+  api("GET", "/app/v1/info").then((r) => rememberPlatform(r.body || {})).catch(() => renderPlatforms());
   setTab(S.tab);
   refreshConversations(); refreshProjects(); refreshNotifications(); refreshSteward();
   timers.forEach(clearInterval);
@@ -1014,3 +1057,15 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden && st
 let autoPair = location.hash.match(/^#pair=([A-Za-z0-9-]+)$/)?.[1];
 if (autoPair) history.replaceState(null, "", location.pathname);
 if (store.get("token")) start(); else showPair();
+
+$("#platform-add")?.addEventListener("click", () => {
+  const value = prompt("另一個平台的 Tailscale HTTPS 網址（例如 https://mac.example.ts.net:8706）");
+  if (!value) return;
+  let baseUrl;
+  try { const u = new URL(value.trim()); if (u.protocol !== "https:") throw new Error(); baseUrl = u.origin; }
+  catch { alert("請輸入 https:// 開頭的平台網址"); return; }
+  const name = prompt("這個平台的顯示名稱", new URL(baseUrl).hostname) || new URL(baseUrl).hostname;
+  store.set("platforms", [...platformList().filter((p) => p.baseUrl !== baseUrl), { serverId: `url:${baseUrl}`, name, baseUrl, addedAt: Date.now() }]);
+  renderPlatforms();
+  window.open(new URL("/web/", baseUrl).href, "_blank", "noopener");
+});

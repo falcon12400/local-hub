@@ -51,6 +51,7 @@
           <button id="model-btn" class="hidden" title="切換模型">模型</button>
           <button id="fresh-btn" class="hidden" title="清掉上下文，讀工作紀錄接手">開新</button>
         </header>
+        <section id="chat-dialog" class="chat-dialog hidden" aria-live="polite"></section>
         <section id="chat-questions" class="chat-questions hidden" aria-live="polite"></section>
         <div id="banner" class="banner hidden"></div>
         <div id="messages" class="messages"></div>
@@ -95,6 +96,11 @@
     <button id="admin-open" type="button" class="menu-row hidden">★ 打開管理員對話<span class="admin-info"></span></button>
     <button id="admin-create" type="button" class="menu-row">★ 建立管理員對話<span class="admin-info">讀取中…</span></button>
     <a id="setup-link" class="menu-row" href="http://127.0.0.1:8702/setup" target="_blank" rel="noopener">⚙ 設定<span>只能在跑平台的那台電腦上打開</span></a>
+    <details id="platform-box">
+      <summary class="menu-row">● 平台<span id="platform-current">讀取中…</span></summary>
+      <div id="platform-list" class="platform-list"></div>
+      <button id="platform-add" type="button" class="menu-row">＋ 開啟另一個平台<span>會在那台平台自己的網頁配對，不會傳送權杖</span></button>
+    </details>
     <details id="theme-box">
       <summary class="menu-row">📱 這台裝置<span>外觀、配對</span></summary>
       <div id="theme-toggle" class="theme-toggle"></div>

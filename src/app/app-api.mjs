@@ -33,7 +33,7 @@ import { createAliases } from "./aliases.mjs";
 import { describeCodes, executionFromReply } from "./reply-codes.mjs";
 import { createAskDetectors } from "./ask-detectors.mjs";
 import { createActivityLog } from "./activity-log.mjs";
-import { classifyScreen } from "./screen-classify.mjs";
+import { classifyScreen, canConfirmScreen } from "./screen-classify.mjs";
 import { createIncidentReview, NEEDS_HUMAN } from "./incident-review.mjs";
 import { findClaudeExe, peekClaudeScreen } from "../relay/deliver.mjs";
 import { codexHomeDir, availableMemoryMB, defaultMinFreeMB } from "../platform.mjs";
@@ -590,6 +590,25 @@ ${body}`, "local-hub 代轉回覆"); }
     } catch (e) { row.error = String(e.message).slice(0, 200); try { save(); } catch {} return { ok: false }; }
     finally { peeking = false; }
   }
+  // 平台代按確認（2026-12-14 使用者）：使用者在手機／網頁按按鈕 → 平台 attach 看畫面，
+  // 只有「授權視窗且游標停在第 1 個選項 Yes」才送一個 Enter；LLM 全程不介入；不送 Esc／Ctrl+C；其餘畫面只回報不按。
+  async function dialogFor(targetConv, press) {
+    if (peeking) return { code: 409, error: "平台正在讀另一個視窗，請數秒後再試" };
+    const c = (await claudeList()).find((x) => x.id === targetConv);
+    if (!c?.jobId) return { code: 404, error: "不是背景 Claude 對話（沒有可 attach 的視窗）" };
+    peeking = true;
+    try {
+      const r = await peekClaudeScreen(await findClaudeExe(), c.jobId, { pressEnterIf: press ? (lines) => canConfirmScreen(lines) : null });
+      if (!r.ok) return { code: 502, error: `讀不到視窗：${String(r.error).slice(0, 120)}` };
+      const cls = classifyScreen({ lines: r.lines, box: r.box });
+      const view = (lines) => lines.filter((l) => l.trim()).slice(-14).join("\n");
+      const out = { code: 200, kind: cls.kind, label: cls.label, canConfirm: canConfirmScreen(r.lines), screen: view(r.lines), pressed: !!r.pressed };
+      if (r.pressed) { const a = classifyScreen({ lines: r.after || [], box: r.box }); out.afterKind = a.kind; out.screenAfter = view(r.after || []); out.stillWaiting = a.kind === "permission"; }
+      db.prepare("INSERT INTO screen_peek_log (at, conv, msg_id, waited_min, target_state, reason, skipped, ok, ms, kind, actionable, excerpt, error) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)").run(iso(), targetConv, null, null, c.state || null, press ? "使用者按代按確認" : "使用者查看對話框", null, 1, r.ms, cls.kind, cls.actionable ? 1 : 0, cls.excerpt, r.pressed ? "已按確認" : null);
+      return out;
+    } catch (e) { return { code: 500, error: String(e.message).slice(0, 160) }; }
+    finally { peeking = false; }
+  }
   function peekSummary(days = 7) {
     const since = iso(Date.now() - days * 86400000);
     const rows = db.prepare("SELECT * FROM screen_peek_log WHERE at > ? ORDER BY id").all(since);
@@ -805,6 +824,8 @@ ${body}`, "local-hub 代轉回覆"); }
       } }
       // 模型選擇：Claude 新對話建立時選，既有對話用 /conversations/claude:<名稱>/model（閒置時打 /model）；Codex／Antigravity 可切既有對話。
       { const mm = decodeURIComponent(p).match(/^\/app\/v1\/conversations\/(codex:[0-9a-f-]{36})\/model$/); if (mm && (req.method === "POST" || req.method === "PUT")) { const b = await readBody(req); const r = await apiV1.switchCodexModel(mm[1], b.model); return r.code === 200 ? send(res, 200, r.body) : err(res, r.code, "model", r.body.error); } }
+      { const dm = decodeURIComponent(p).match(/^\/app\/v1\/conversations\/(claude:[^/]+)\/dialog(\/confirm)?$/);
+        if (dm && ((req.method === "GET" && !dm[2]) || (req.method === "POST" && dm[2]))) { const r = await dialogFor(dm[1], !!dm[2]); const { code, ...body } = r; return send(res, code, body); } }
       if (req.method === "GET" && p === "/app/v1/codex/models") return send(res, 200, { items: apiV1.codexModels ? await apiV1.codexModels() : [] });
       if (req.method === "GET" && p === "/app/v1/claude/models") return send(res, 200, { items: conversations.claudeModels?.() || [] });
       // 新 Antigravity 對話可選的模型（使用者）：[{ id, name }]；不帶 model 就用 agy 預設

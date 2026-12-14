@@ -97,6 +97,9 @@ textarea { resize: vertical; }
 .chat-project-actions button { padding: 4px 7px; font-size: 12px; white-space: nowrap; }
 .back { display: none; }
 .banner { background: var(--chip); padding: 8px 14px; font-size: 13.5px; }
+.chat-dialog { background: color-mix(in srgb, #e0a800 18%, var(--panel)); border-bottom: 1px solid var(--line); padding: 8px 14px; }
+.chat-dialog pre { white-space: pre-wrap; word-break: break-all; max-height: 220px; overflow: auto; margin: 6px 0; font-size: 12px; background: var(--panel); padding: 6px; border-radius: 6px; }
+.chat-dialog button { margin-right: 8px; }
 .chat-questions { background: color-mix(in srgb, var(--chip) 72%, var(--panel)); border-bottom: 1px solid var(--line); padding: 3px 14px 8px; max-height: 42vh; overflow-y: auto; }
 .question-toggle { border: 0; background: transparent; width: 100%; display: flex; justify-content: space-between; align-items: center; padding: 6px 0; text-align: left; font-weight: 650; }
 .question-card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 9px 10px; margin-top: 6px; display: grid; gap: 6px; }

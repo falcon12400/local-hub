@@ -80,7 +80,8 @@ const claudePtyOptions = (cwd = os.homedir()) => ({ name: "xterm-256color", cols
 //   nudgeOnly：只補按 Enter、絕不打字。回傳 nudged（有沒有補按到要送的那則）與 box（empty／other／unknown）。
 // 唯讀偷看視窗（2026-12-09 使用者，tier 2 檢測用）：attach 後只等畫面出現並穩定、畫成文字，然後 Ctrl+Z 離開。
 // 不打任何字、不按 Enter，只送 Ctrl+Z（和 claudeAttachSend 離開時一樣）。回傳 { ok, lines, box, ms } 或 { ok:false, error, ms }。
-export async function peekClaudeScreen(exe, jobId, { timeoutMs = 15000, settleMs = 900, maxDwellMs = 2500 } = {}) {
+// pressEnterIf(lines)：回傳 true 才送一個 Enter（使用者在手機／網頁按「代按確認」時用，2026-12-14 使用者）；只送 \r，永遠不送 Esc／Ctrl+C。
+export async function peekClaudeScreen(exe, jobId, { timeoutMs = 15000, settleMs = 900, maxDwellMs = 2500, pressEnterIf = null } = {}) {
   const t0 = Date.now();
   let raw = "", lastDataAt = Date.now(), firstReadyAt = 0, exited = null;
   const p = pty.spawn(exe, ["attach", jobId], claudePtyOptions());
@@ -97,11 +98,18 @@ export async function peekClaudeScreen(exe, jobId, { timeoutMs = 15000, settleMs
     if (!raw) throw new Error("沒有收到畫面");
     const grid = renderScreen(raw);
     const lines = grid.map((r) => r.map((c) => c.ch).join("").trimEnd()).filter((l) => l.trim()).slice(-30);
-    const box = readInputBox(raw);
+    let box = readInputBox(raw), pressed = false, after = null;
+    if (pressEnterIf && pressEnterIf(lines, box)) {
+      p.write("\r"); pressed = true;
+      await sleep(1800);
+      const g2 = renderScreen(raw);
+      after = g2.map((r) => r.map((c) => c.ch).join("").trimEnd()).filter((l) => l.trim()).slice(-30);
+      box = readInputBox(raw);
+    }
     p.write("");
     const end = Date.now() + 8000; while (!exited && Date.now() < end) await sleep(150);
     killPty(p);
-    return { ok: true, lines, box, ms: Date.now() - t0 };
+    return { ok: true, lines, box, pressed, after, ms: Date.now() - t0 };
   } catch (e) {
     try { killPty(p); } catch {}
     return { ok: false, error: e.message, ms: Date.now() - t0 };

@@ -11,6 +11,12 @@ const LABELS = {
 };
 export const screenLabel = (kind) => LABELS[kind] || kind;
 
+// 平台代按確認的安全條件：是授權視窗，而且游標停在「1. Yes」（不是 No、也不是「不再詢問」之類的後面選項）。（2026-12-14 使用者）
+export function canConfirmScreen(lines = []) {
+  if (classifyScreen({ lines }).kind !== "permission") return false;
+  const cur = lines.filter((l) => /^\s*[❯›>]\s*\d\./.test(l));
+  return cur.length === 1 && /^\s*[❯›>]\s*1\.\s*Yes\b(?!.*(don't ask again|and don.t ask|always))/i.test(cur[0]);
+}
 export function classifyScreen({ lines = [], box = null } = {}) {
   const text = lines.join("\n");
   let kind;
