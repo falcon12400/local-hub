@@ -54,13 +54,15 @@ else if (cmd === "dry-run") {
   const convId = /^(claude|codex|agy|hub):/.test(name || "") ? name : `claude:${name}`;
   const fi = process.argv.indexOf("--from");
   const from = fi > 0 ? process.argv[fi + 1] : "cli";
+  const si = process.argv.indexOf("--from-id");
+  const sourceConversation = si > 0 ? process.argv[si + 1] : undefined;
   try {
     if (cmd === "ids") out(await (await fetch(`${base}/ids`)).json());
     else if (cmd === "relink") out(await (await fetch(`${base}/ids/relink`, { method: "POST", headers: H, body: JSON.stringify({ id: name, target: process.argv[4] }) })).json());
     else if (cmd === "list") out(await (await fetch(`${base}/conversations`)).json());
     else if (cmd === "wake") out(await (await fetch(`${base}/conversations/${encodeURIComponent(convId)}/wake`, { method: "POST", headers: H, body: JSON.stringify({ requestedBy: from }) })).json());
     else if (cmd === "fresh") out(await (await fetch(`${base}/conversations/${encodeURIComponent(convId)}/fresh`, { method: "POST", headers: H, body: JSON.stringify({ requestedBy: from }) })).json());
-    else out(await (await fetch(`${base}/conversations/${encodeURIComponent(convId)}/messages`, { method: "POST", headers: H, body: JSON.stringify({ from, text: process.argv[4], origin: "agent", wake: "auto" }) })).json());
+    else out(await (await fetch(`${base}/conversations/${encodeURIComponent(convId)}/messages`, { method: "POST", headers: H, body: JSON.stringify({ from, sourceConversation, text: process.argv[4], origin: "agent", wake: "auto" }) })).json());
   } catch (e) { out({ error: `連不到 local-hub：${e.message}` }); }
 } else if (cmd === "restart") {
   // restart request [--notify <對話>]：申請安全重啟，平台接手（獨立協調器），申請者送出後直接結束回合

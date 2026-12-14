@@ -6,7 +6,7 @@
 const iso = (ms = Date.now()) => new Date(ms).toISOString();
 export const DEFAULTS = { slowHumanMinutes: 10, slowDetectMinutes: 5, longOpenMinutes: 60, adminConversation: "claude:本機整合平台", adminRemindMinutes: 30 };
 // 這些發現代表「需要有人動手（按確認、選擇、處理額度）」，通知只給 AI 對話沒有用
-const NEEDS_HUMAN = new Set(["waiting", "screen-permission", "screen-menu", "screen-rate-limit", "screen-draft-in-input"]);
+export const NEEDS_HUMAN = new Set(["waiting", "screen-permission", "screen-menu", "screen-rate-limit", "screen-draft-in-input"]);
 
 const SUGGEST = {
   "no-human-notified": (m) => `這類卡住（需要人按確認／選擇）已持續 ${m.openMin} 分鐘，平台只通知了發問的 AI 對話，沒有通知能處理的使用者。建議：偵測到需要人處理的畫面時，平台直接發 App 通知（需要使用者處理），內容寫明哪個對話、卡在什麼、等多久。`,

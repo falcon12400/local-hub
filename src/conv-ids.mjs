@@ -71,7 +71,7 @@ export function createConvIds({ dataDir, codexHome = codexHomeDir(), agyList = a
   }
 
   const idOf = (target) => { const j = load(); const id = owner(j, target) || owner(sync([target]), target); return id ? `hub:${id}` : null; };
-  const list = () => Object.entries(sync().ids).map(([id, e]) => ({ id: `hub:${id}`, target: e.target, names: e.names }));
+  const list = () => Object.entries(sync().ids).map(([id, e]) => { const d = aliases.displayNameOf(e.target); return { id: `hub:${id}`, target: e.target, ...(d ? { displayName: d } : {}), names: e.names }; }); // displayName＝平台上現在的名稱（改過名才有）
 
   // 讓編號改指向接手的對話
   function relink(ref, target) {

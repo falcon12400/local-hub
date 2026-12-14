@@ -2,6 +2,7 @@
 // 只綁 127.0.0.1；Host 白名單；寫入要帶 X-Requested-With: local-hub。
 // 用 port 確保只有一份在跑：port 被佔用就結束。
 import { createLocalWeb } from "./local-web.mjs";
+import { createAliases } from "./app/aliases.mjs";
 import { ensurePtyHelper } from "./platform.mjs";
 import { createKeepAwake } from "./keep-awake.mjs";
 import { createSetupPage } from "./setup-page.mjs";
@@ -38,7 +39,8 @@ const readJson = (f) => { try { return JSON.parse(fs.readFileSync(f, "utf8").rep
 const keeper = createKeeper({ dataDir, logsDir, configPath });
 // 生命週期與送訊互相需要對方：先建 hooks 物件，兩邊建好後再填入
 const hooks = {};
-const relay = createRelay({ dataDir, hooks, onLog: (m) => console.log(`[${new Date().toISOString()}] ${m}`) });
+const relayAliases = createAliases({ dataDir }); // 平台上改過名的對話，送訊標頭用現在的名稱（使用者）
+const relay = createRelay({ dataDir, hooks, displayName: (c) => relayAliases.displayNameOf(c), onLog: (m) => console.log(`[${new Date().toISOString()}] ${m}`) });
 const conversations = createConversations({ dataDir, logsDir, configPath,
   enqueuePlatformMessage: async (name, text) => relay.enqueue({ target: `claude:${name}`, source: "local-hub", text, origin: "platform", wake: "never", priority: 10 }) });
 const convState = () => readJson(path.join(dataDir, "conversations.json"))?.conversations || {};

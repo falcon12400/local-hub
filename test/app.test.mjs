@@ -611,7 +611,7 @@ test("#181 契約：/info 與配對 QR 帶 serverId；上傳 X-Upload-Id 去重�
   const info = (await call("GET", "/app/v1/info")).body;
   assert.match(info.serverId, /^[0-9a-f]{24}$/);
   const pq = JSON.parse(app.createPairing().qr);
-  assert.equal(pq.v, 2); assert.equal(pq.serverId, info.serverId);
+  assert.equal(pq.v, 2); assert.equal(pq.serverId, info.serverId); assert.ok(info.serverName && info.serverName.length <= 40); assert.equal(pq.serverName, info.serverName);
   const { deviceToken: t } = await pair();
   const upload = (uid, conv = C) => fetch(base + `/app/v1/conversations/${conv}/files`, { method: "POST", headers: { ...ID, authorization: `Bearer ${t}`, "x-file-name": "a.txt", "x-upload-id": uid }, body: Buffer.from("abc") }).then(async (r) => ({ code: r.status, body: await r.json() }));
   const u1 = await upload("upload-0001-aaaa");

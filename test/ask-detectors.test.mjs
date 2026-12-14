@@ -66,3 +66,13 @@ test("screen-peek：只在懷疑時才讀視窗；有可處理的畫面才通知
   assert.ok(!quiet.includes("screen-peek"));
   assert.equal(det.history(23).find((h) => h.detector === "screen-peek").lastCode, "screen-working");
 });
+
+test("額度用完：只通知一次「額度用完」(info)，空閒沒回覆等其他檢測全部不報；額度恢復後照舊檢測", async () => {
+  const { det } = mk(); const got = [];
+  await det.runFor(ctx({ quota: "⚠ 對方（Codex）額度已用完，預計 12/14 14:14（台灣時間）恢復。現在不會有回覆" }), (f) => got.push(f));
+  assert.deepEqual(got.map((f) => [f.detector, f.severity]), [["quota-exhausted", "info"]]);
+  assert.match(got[0].note, /^對方（Codex）額度已用完/);
+  const { det: d2 } = mk(); const g2 = [];
+  await d2.runFor(ctx({ ask: { id: 9 }, quota: null }), (f) => g2.push(f.detector));
+  assert.deepEqual(g2, ["idle-no-reply"]);
+});

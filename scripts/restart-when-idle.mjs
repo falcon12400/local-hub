@@ -65,9 +65,9 @@ async function main() {
   const startedAt = new Date().toISOString();
   logRestart("requested", { notify: notifyConversation });
   let lastWaitKey = "";
-  // Draining stops relay dispatch only. The App listener stays up and persists any
-  // new request, so a phone can retry after the restart without losing its message.
-  await api("/api/restart/drain", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ maxWaitSeconds: 30 }) });
+  // Keep the relay running while we wait for turns to finish.  Draining here used
+  // to hold every reply for the entire wait; only drain in the short critical
+  // section immediately before stopping the hub.
   let quietSince = null;
   while (true) {
     const preflight = await api("/api/restart/preflight");

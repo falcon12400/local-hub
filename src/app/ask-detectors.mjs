@@ -81,11 +81,17 @@ export function createAskDetectors({ db, dataDir, log = () => {} }) {
 
 // ctx：{ ask, askerConv, targetConv, waitedMin, target（對話清單的一筆，可能 null）, busy（布林，含 Codex 回合）, transcriptIdleMin（最後紀錄距今分鐘，可能 null）, params }
 function registerBuiltins(register) {
+  // 額度用完（2026-12-14 使用者）：對方額度用完時不會有回覆，這是已知原因不是異常——只通知一次「預計幾點恢復」（info，不產生事件與改善提案），其他檢測此時一律不報。
+  register({
+    id: "quota-exhausted", title: "對方額度用完", tier: 0, intervalSec: 60, params: {},
+    description: "對方（Claude／Codex／Antigravity）額度已用完，預計恢復前不會回覆。只通知一次，不算異常。ctx.quota 由平台填入（額度提示文字）。",
+    check: (c) => (c.quota ? { code: "quota-exhausted", severity: "info", note: String(c.quota).replace(/^⚠\s*/, "").slice(0, 200) } : null),
+  });
   register({
     id: "no-process", title: "對方程序不在", tier: 0, intervalSec: 20, params: { graceMinutes: 1 },
     description: "找不到對話，或 Claude 程序已不在（睡著／凍結）。送達後超過寬限分鐘仍沒回覆就通知。",
     check: (c) => {
-      if (c.waitedMin < c.params.graceMinutes) return null;
+      if (c.quota || c.waitedMin < c.params.graceMinutes) return null;
       if (!c.target) return { code: "missing", severity: "alert", note: "【異常】平台找不到這個對話（可能已結束或改名）" };
       if (["sleeping", "frozen"].includes(c.target.state)) return { code: c.target.state, severity: "alert", note: `【異常】對方目前${c.target.state === "frozen" ? "凍結" : "沒有執行中的程序（睡著）"}，沒有回覆這則 ❓` };
       return null;
@@ -95,7 +101,7 @@ function registerBuiltins(register) {
     id: "waiting-dialog", title: "對方卡在等授權／對話框", tier: 0, intervalSec: 20, params: {},
     description: "Claude 顯示在等授權或有對話框開著，需要有人按確認才能繼續。",
     check: (c) => {
-      if (c.target?.state !== "waiting") return null;
+      if (c.quota || c.target?.state !== "waiting") return null;
       return { code: "waiting", severity: "alert", note: `【異常】對方卡在等待操作（${c.target.waitingFor || "對話框"}），需要有人處理才會繼續；不是沒看到你的 ❓` };
     },
   });
@@ -103,7 +109,7 @@ function registerBuiltins(register) {
     id: "idle-no-reply", title: "對方空閒但沒回覆", tier: 0, intervalSec: 20, params: { graceMinutes: 2 },
     description: "對方回合已結束（空閒），卻沒有用 send 回覆也沒有最終回覆。",
     check: (c) => {
-      if (!c.target || c.busy || c.target.state !== "idle" || c.waitedMin < c.params.graceMinutes) return null;
+      if (c.quota || !c.target || c.busy || c.target.state !== "idle" || c.waitedMin < c.params.graceMinutes) return null;
       return { code: "idle-no-reply", severity: "alert", note: "【異常】對方目前空閒，但沒有回覆這則 ❓，可能沒處理到" };
     },
   });
@@ -111,7 +117,7 @@ function registerBuiltins(register) {
     id: "transcript-stalled", title: "對方忙碌但紀錄停滯", tier: 1, intervalSec: 60, params: { stalledMinutes: 3 },
     description: "對方顯示忙碌，但對話紀錄已超過門檻分鐘沒有新內容，可能卡住（也可能在跑長時間工作）。",
     check: (c) => {
-      if (!c.busy || c.transcriptIdleMin == null || c.transcriptIdleMin < c.params.stalledMinutes) return null;
+      if (c.quota || !c.busy || c.transcriptIdleMin == null || c.transcriptIdleMin < c.params.stalledMinutes) return null;
       return { code: "stalled", severity: "warn", note: `【可能卡住】對方顯示忙碌，但對話紀錄已 ${Math.floor(c.transcriptIdleMin)} 分鐘沒有新內容（也可能在跑長時間工作）` };
     },
   });
@@ -119,7 +125,7 @@ function registerBuiltins(register) {
     id: "screen-peek", title: "讀視窗畫面確認", tier: 2, intervalSec: 300, params: { minWaitMinutes: 5, cooldownMinutes: 10, idleSignalMinutes: 3 },
     description: "（較貴，只在懷疑時）已等超過門檻，且對方空閒、等待中，或忙碌但紀錄停滯時，唯讀 attach 讀一次畫面（不打字、不按 Enter），辨識授權視窗、選單、額度提示、沒送出的草稿。每次使用都記進 screen_peek_log，可用 /api/app/screen-peek/summary 檢討效益與干擾。",
     check: async (c) => {
-      if (!c.peek || !String(c.targetConv).startsWith("claude:") || !c.target) return null;
+      if (c.quota || !c.peek || !String(c.targetConv).startsWith("claude:") || !c.target) return null;
       if (c.waitedMin < c.params.minWaitMinutes || ["sleeping", "frozen"].includes(c.target.state)) return null;
       const stalled = c.busy && c.transcriptIdleMin != null && c.transcriptIdleMin >= c.params.idleSignalMinutes;
       if (!(["waiting", "idle"].includes(c.target.state) || stalled)) return null;

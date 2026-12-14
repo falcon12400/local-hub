@@ -10,6 +10,7 @@ import { spawn, execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { WIN, findCodexUnix, codexHomeDir } from "../platform.mjs";
+import { plainRollout } from "./rollout-file.mjs";
 
 const CODEX_HOME = codexHomeDir();
 
@@ -122,7 +123,7 @@ export function rolloutPath(threadId) {
     for (const e of ents.sort((a, b) => b.name.localeCompare(a.name))) {
       const p = path.join(dir, e.name);
       if (e.isDirectory() && depth < 3) { const f = walk(p, depth + 1); if (f) return f; }
-      else if (e.isFile() && e.name.includes(threadId) && e.name.endsWith(".jsonl")) return p;
+      else if (e.isFile() && e.name.includes(threadId) && /\.jsonl(\.zst)?$/i.test(e.name)) { const plain = plainRollout(p); if (plain) return plain; } // .zst 先解壓縮成快取的純文字檔
     }
     return null;
   };

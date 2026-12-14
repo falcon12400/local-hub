@@ -13,6 +13,7 @@ import http from "node:http";
 import crypto from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import QRCode from "qrcode";
+import { plainRollout } from "../codex/rollout-file.mjs";
 import { createTimeline, sessionFiles, rolloutFiles, agyFiles } from "./timeline.mjs";
 import { agyCatalog, agyBusy } from "../agy/adapter.mjs";
 import { codexActiveTurns } from "../codex/adapter.mjs";
@@ -33,7 +34,7 @@ import { describeCodes, executionFromReply } from "./reply-codes.mjs";
 import { createAskDetectors } from "./ask-detectors.mjs";
 import { createActivityLog } from "./activity-log.mjs";
 import { classifyScreen } from "./screen-classify.mjs";
-import { createIncidentReview } from "./incident-review.mjs";
+import { createIncidentReview, NEEDS_HUMAN } from "./incident-review.mjs";
 import { findClaudeExe, peekClaudeScreen } from "../relay/deliver.mjs";
 import { codexHomeDir, availableMemoryMB, defaultMinFreeMB } from "../platform.mjs";
 import { cfgPath } from "../config-path.mjs";
@@ -137,6 +138,8 @@ CREATE INDEX IF NOT EXISTS media_artifacts_conv ON media_artifacts (conv_id, cre
   // serverId：這個平台的固定識別碼（隨機產生一次）。放進配對 QR 與 /info，App 配對前先確認 /info 的 serverId 和 QR 一致才送配對碼。
   function serverId() { const c = config(); if (!c.serverId) { c.serverId = crypto.randomBytes(12).toString("hex"); fs.writeFileSync(configFile, JSON.stringify(c, null, 2)); } return c.serverId; }
   serverId();
+  // serverName：給人看的平台名稱（手機／網頁同時連多個平台時用來區分，例如「Windows」「Mac」）。app-config.json 的 serverName 可改；沒設就用電腦名稱。
+  const serverName = () => String(config().serverName || os.hostname() || "local-hub").trim().slice(0, 40);
   const iso = (ms = now()) => new Date(ms).toISOString();
   // 手機診斷回報只收明確白名單欄位；不接受訊息、權杖、SSID、IP 或任意附件。
   // 每份報告獨立檔案，方便維護時讀取，也不會混進對話時間軸或一般上傳檔案。
@@ -189,9 +192,9 @@ CREATE INDEX IF NOT EXISTS media_artifacts_conv ON media_artifacts (conv_id, cre
       for (const e of ents) {
         const p = path.join(dir, e.name);
         if (e.isDirectory() && depth < 3) walk(p, depth + 1);
-        else if (e.isFile() && e.name.endsWith(".jsonl")) { // 檔名可能是 rollout-<時間>-<threadId>.jsonl，或輪替後的 rollout-<時間>-<threadId>_<段落id>.jsonl；對話 id 一律取第一個 uuid，同一對話多檔取最新時間。
-          const m = e.name.match(/^rollout-[0-9T-]+?-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:_[0-9a-f-]{36})?\.jsonl$/) || e.name.match(/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/);
-          if (m && !isExecRollout(p, execCache)) { try { const at = fs.statSync(p).mtime.toISOString(); if (!files.has(m[1]) || at > files.get(m[1])) files.set(m[1], at); } catch {} } }
+        else if (e.isFile() && /\.jsonl(\.zst)?$/i.test(e.name)) { // 檔名可能是 rollout-<時間>-<threadId>.jsonl，或輪替後的 rollout-<時間>-<threadId>_<段落id>.jsonl；對話 id 一律取第一個 uuid，同一對話多檔取最新時間。
+          const m = e.name.match(/^rollout-[0-9T-]+?-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:_[0-9a-f-]{36})?\.jsonl(?:\.zst)?$/) || e.name.match(/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl(?:\.zst)?$/);
+          if (m && !isExecRollout(plainRollout(p) || p, execCache)) { try { const at = fs.statSync(p).mtime.toISOString(); if (!files.has(m[1]) || at > files.get(m[1])) files.set(m[1], at); } catch {} } }
       }
     };
     walk(path.join(codexHome(), "sessions"), 0);
@@ -524,12 +527,14 @@ CREATE INDEX IF NOT EXISTS media_artifacts_conv ON media_artifacts (conv_id, cre
   db.exec("CREATE TABLE IF NOT EXISTS ask_reminders (conv_id TEXT PRIMARY KEY, at TEXT NOT NULL)");
   db.exec("CREATE TABLE IF NOT EXISTS reply_forwards (msg_id INTEGER PRIMARY KEY, at TEXT NOT NULL, result TEXT)");
   const convOfName = (x) => (/^(claude|codex|agy):/.test(x) ? x : `claude:${x}`);
+  // 新訊息會帶 source_conv；舊資料沒有時才保留舊的名稱→Claude 相容邏輯。
+  const askerOf = (m) => /^(claude|codex|agy):/.test(String(m.source_conv || "")) ? m.source_conv : convOfName(m.source);
   async function forwardAskReplies() {
     const done = db.prepare("SELECT 1 FROM reply_forwards WHERE msg_id = ?");
     const mark = db.prepare("INSERT OR IGNORE INTO reply_forwards (msg_id, at, result) VALUES (?,?,?)");
     for (const m of apiV1.pendingAsks(new Date(Date.now() - 6 * 3600000).toISOString())) {
       if (done.get(m.id)) continue;
-      const askerConv = convOfName(m.source), targetConv = m.target;
+      const askerConv = askerOf(m), targetConv = m.target;
       if (!/^(claude|codex|agy):/.test(targetConv) || askerConv === targetConv) { mark.run(m.id, iso(), "skip"); continue; }
       try { await timeline.refresh(targetConv); } catch {}
       const reply = timeline.firstFinalAfterRelay(targetConv, m.id, m.delivered_at);
@@ -631,7 +636,7 @@ ${body}`, "local-hub 代轉回覆"); }
       if (timeline.firstFinalAfterRelay(m.target, m.id, m.delivered_at)) return true;
       if (m.origin !== "agent") return false;
       const entry = convIds.list().find((e) => e.target === m.target);
-      return Boolean(apiV1.sentAfter?.([...new Set([m.target, m.target.replace(/^claude:/, ""), ...(entry ? [entry.id, ...entry.names] : [])])], convOfName(m.source), m.delivered_at));
+      return Boolean(apiV1.sentAfter?.([...new Set([m.target, m.target.replace(/^claude:/, ""), ...(entry ? [entry.id, ...entry.names] : [])])], askerOf(m), m.delivered_at));
     },
     notifyUser: (conversationId, summary) => notifications.add({ conversationId, summary: summary.slice(0, 200), title: "本機整合平台", type: "attention", source: "response-watch", status: "需要使用者處理" }),
     tell: (id, text) => { try { apiV1.sendMessage(/^(claude|codex|agy):/.test(id) ? id : convOfName(id), { from: "local-hub", origin: "platform", wake: "auto", text }); } catch {} },
@@ -661,7 +666,7 @@ ${body}`, "local-hub 代轉回覆"); }
   async function watchAsks(all) {
     const fwd = db.prepare("SELECT 1 FROM reply_forwards WHERE msg_id = ?");
     for (const m of apiV1.pendingAsks(new Date(Date.now() - 6 * 3600000).toISOString())) {
-      const askerConv = convOfName(m.source), targetConv = m.target;
+      const askerConv = askerOf(m), targetConv = m.target;
       if (!/^(claude|codex|agy):/.test(targetConv) || askerConv === targetConv || fwd.get(m.id)) continue;
       const entry = convIds.list().find((e) => e.target === targetConv);
       const names = [...new Set([targetConv, targetConv.replace(/^claude:/, ""), ...(entry ? [entry.id, ...entry.names] : [])])];
@@ -672,9 +677,14 @@ ${body}`, "local-hub 代轉回覆"); }
       const waitedMin = Math.floor((Date.now() - Date.parse(m.delivered_at)) / 60000);
       const transcriptIdleMin = target?.lastActivityAt ? (Date.now() - Date.parse(target.lastActivityAt)) / 60000 : null;
       const who = targetConv.replace(/^claude:/, "");
-      await askDetectors.runFor({ ask: m, askerConv, targetConv, waitedMin, target, busy: target ? isBusyNow(target) : false, transcriptIdleMin, peek: (o) => peekScreenFor(targetConv, { msgId: m.id, waitedMin, targetState: target?.state }, o) }, async (fd) => {
+      const quota = waitedMin >= 1 ? await quotaFor(targetConv) : null; // 對方額度用完時，沒回覆是已知原因（不報異常）
+      await askDetectors.runFor({ ask: m, askerConv, targetConv, waitedMin, quota, target, busy: target ? isBusyNow(target) : false, transcriptIdleMin, peek: (o) => peekScreenFor(targetConv, { msgId: m.id, waitedMin, targetState: target?.state }, o) }, async (fd) => {
         activity.append({ type: "ask-finding", msg: m.id, asker: askerConv, target: targetConv, detector: fd.detector, code: fd.code, severity: fd.severity, waitedMin: fd.waitedMin, note: fd.note });
-        review.record({ ask: m, askerConv, targetConv, finding: fd });
+        const incId = review.record({ ask: m, askerConv, targetConv, finding: fd });
+        // 需要人處理的卡法（授權、選單、額度提示、草稿）：平台直接發 App 通知給使用者，不只通知 AI 對話（改善提案 no-human-notified／user-had-to-ask，使用者）
+        if (incId && NEEDS_HUMAN.has(fd.code)) {
+          try { notifications.add({ conversationId: targetConv, summary: `「${who}」卡住需要你處理：${String(fd.note).replace(/^【[^】]*】/, "").slice(0, 120)}（已等 ${fd.waitedMin} 分鐘）`, title: "本機整合平台", type: "attention", source: "stuck-incident", status: "需要使用者處理" }); review.noteNotified(incId, "user", "user"); } catch {}
+        }
         await
         remindConv(askerConv, `📢【平台檢測，不用回覆】你問「${who}」的 ❓ #${m.id} 已等 ${fd.waitedMin} 分鐘還沒有回覆（檢測：${fd.title}）。${fd.note}。${fd.severity === "info" ? "" : "請不要重複發問；需要時告訴使用者。"}`, "local-hub 詢問檢測");
       });
@@ -690,7 +700,7 @@ ${body}`, "local-hub 代轉回覆"); }
     const expiresAt = iso(now() + c.pairingMinutes * 60000);
     db.prepare("INSERT INTO pairings (code_hash, created_at, expires_at) VALUES (?, ?, ?)").run(sha(code), iso(), expiresAt);
     const shown = `${code.slice(0, 4)}-${code.slice(4)}`;
-    return { code: shown, expiresAt, baseUrl: c.baseUrl, serverId: serverId(), qr: JSON.stringify({ v: 2, baseUrl: c.baseUrl, code: shown, serverId: serverId() }) };
+    return { code: shown, expiresAt, baseUrl: c.baseUrl, serverId: serverId(), serverName: serverName(), qr: JSON.stringify({ v: 2, baseUrl: c.baseUrl, code: shown, serverId: serverId(), serverName: serverName() }) };
   }
   const listDevices = () => db.prepare("SELECT id, name, login, created_at AS createdAt, last_seen_at AS lastSeenAt, revoked_at AS revokedAt FROM devices ORDER BY created_at").all();
   function revoke(id) {
@@ -756,7 +766,7 @@ ${body}`, "local-hub 代轉回覆"); }
       if (req.method === "GET" && p.startsWith("/web/")) return serveWeb(res, p.slice(5) || "index.html");
       if (!p.startsWith("/app/v1/")) return err(res, 404, "not-found", "沒有這個路徑");
 
-      if (req.method === "GET" && p === "/app/v1/info") return send(res, 200, { apiVersion: 1, serverTime: iso(), minAppVersion: 1, serverId: serverId() });
+      if (req.method === "GET" && p === "/app/v1/info") return send(res, 200, { apiVersion: 1, serverTime: iso(), minAppVersion: 1, serverId: serverId(), serverName: serverName() });
 
       if (req.method === "POST" && p === "/app/v1/pair") {
         const recent = pairFails.filter((t) => now() - t < 10 * 60000);

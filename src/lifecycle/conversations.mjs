@@ -17,6 +17,7 @@ import { chooseNewConversation } from "./resume-dialog.mjs";
 import { memoryVerdict, recentLowMemory } from "./decide.mjs";
 import { claudeModelFromFlags } from "../model-tier.mjs";
 import { claudeAttachSend } from "../relay/deliver.mjs";
+import { createAliases } from "../app/aliases.mjs";
 import { historyUrl } from "../history.mjs";
 import { findClaude, claudeHomeDir, codexHomeDir, workRoot, sharedDir, startDocPath, availableMemoryMB, defaultMinFreeMB } from "../platform.mjs";
 import { STATUS_LINE, ASK_LINE } from "../app/reply-codes.mjs";
@@ -173,14 +174,16 @@ export function createConversations({ dataDir, logsDir, configPath, enqueuePlatf
       return name;
     } catch { return null; }
   }
+  const aliases = createAliases({ dataDir });
   function partnerNote(convId) {
     const projects = readJson(cfgPath(dataDir, "projects.json"), { projects: [] }).projects || [];
     const mine = projects.filter((p) => (p.conversations || []).includes(convId));
     const parts = [];
     for (const p of mine) {
       const others = (p.conversations || []).filter((x) => x !== convId).map((x) => {
-        if (x.startsWith("codex:")) { const t = codexTitle(x.slice(6)); return `Codex「${t || "?"}」${x}`; }
-        if (x.startsWith("claude:")) return `Claude「${x.slice(7)}」`;
+        const shown = aliases.displayNameOf(x); // 平台上改過名：用現在的名稱，並附原名，讓你認得舊文件裡的稱呼（使用者）
+        if (x.startsWith("codex:")) { const t = codexTitle(x.slice(6)); return shown ? `Codex「${shown}」（原名「${t || "?"}」）${x}` : `Codex「${t || "?"}」${x}`; }
+        if (x.startsWith("claude:")) return shown ? `Claude「${shown}」（原名「${x.slice(7)}」）` : `Claude「${x.slice(7)}」`;
         return x;
       });
       if (others.length) parts.push(`專案「${p.name || p.id}」還有：${others.join("、")}${(p.uncertain || []).length ? `（專案表標記待確認：${p.uncertain.join("、")}）` : ""}`);

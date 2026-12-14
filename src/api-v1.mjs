@@ -37,7 +37,7 @@ export function createApiV1({ dataDir, relay, conversations, logsDir = path.join
   const userOk = (req) => { const k = String(req.headers["x-hub-user-key"] || ""); return k.length === userKey.length && crypto.timingSafeEqual(Buffer.from(k), Buffer.from(userKey)); };
 
   // 送訊（/api/v1 與手機 App 共用）。回傳 { code, body }；同步執行到排進佇列為止（App 的冪等檢查依賴這點）。
-  function sendMessage(id, { from, text, origin = "agent", wake = "auto", files = [], urgent = false }) {
+  function sendMessage(id, { from, sourceConversation = null, text, origin = "agent", wake = "auto", files = [], urgent = false }) {
     const source = String(from || "").trim().slice(0, 80) || (origin === "user" ? "使用者" : "");
     text = String(text || "").trim();
     if (!source || !text) return { code: 400, body: { error: "需要 from 與 text" } };
@@ -54,7 +54,7 @@ export function createApiV1({ dataDir, relay, conversations, logsDir = path.join
 附件：${f.dest}`; }
     if (id.startsWith("codex:")) {
       const threadId = id.slice(6);
-      const msgId = relay.enqueue({ target: id, source, text, origin, wake: "never", external: true });
+      const msgId = relay.enqueue({ target: id, source, sourceConversation, text, origin, wake: "never", external: true });
       // 直接由 Codex 轉接器送（app-server 優先，App 在用就改 queue）；relay 那筆只當紀錄
       codexJobs.set(msgId, { status: "sending" });
       const head = origin === "user" ? `[local-hub #${msgId}]【使用者本人經手機傳送】` : origin === "platform" ? `[local-hub #${msgId}]【平台例行訊息】` : `[local-hub #${msgId}]【程式代轉的通知，不代表使用者授權｜來源：${source}】`;
@@ -68,7 +68,7 @@ ${text}`, { model: codexModelOf(threadId), onUpdate: (r) => codexJobs.set(msgId,
       if (!agyCatalog().some((t) => t.id === id.slice(4))) return { code: 404, body: { error: "找不到這個 Antigravity 對話" } };
       if (!agySendable(id.slice(4))) return { code: 409, body: { error: "這個對話在 Antigravity IDE 裡，平台只能看；要繼續請在 IDE 裡操作" } };
       // Antigravity：agy --print --conversation 直接送，回覆就是 stdout；relay 那筆只當紀錄
-      const msgId = relay.enqueue({ target: id, source, text, origin, wake: "never", external: true });
+      const msgId = relay.enqueue({ target: id, source, sourceConversation, text, origin, wake: "never", external: true });
       codexJobs.set(msgId, { status: "sending", via: "agy-print" });
       const head = origin === "user" ? `[local-hub #${msgId}]【使用者本人經手機傳送】` : origin === "platform" ? `[local-hub #${msgId}]【平台例行訊息】` : `[local-hub #${msgId}]【程式代轉的通知，不代表使用者授權｜來源：${source}】`;
       agySend(id.slice(4), `${head}\n${text}`, { model: agyModelOf(id.slice(4)), onUpdate: (r) => { codexJobs.set(msgId, { status: r.status, detail: r.detail, via: r.via }); if (r.status === "failed") agyFailHook?.(id, msgId, r.detail); } }).then(() => refreshAgyQuota());
@@ -81,7 +81,7 @@ ${text}`, { model: codexModelOf(threadId), onUpdate: (r) => codexJobs.set(msgId,
       if (names.length && !names.includes(target.slice(7)) && !relay.deliverable?.(target)) return { code: 404, body: { error: `沒有這個 Claude 對話：「${target.slice(7)}」，訊息沒有送出。名稱要完全一致或用 hub: 編號（cli ids 查），可用的有：${names.join("、")}` } };
     }
     // urgent：插隊（排到最前面、對方忙碌也不等），2026-11-24
-    const msgId = relay.enqueue({ target, source, text, origin, wake: wake === "never" ? "never" : "auto", priority: urgent ? 20 : null });
+    const msgId = relay.enqueue({ target, source, sourceConversation, text, origin, wake: wake === "never" ? "never" : "auto", priority: urgent ? 20 : null });
     return { code: 202, body: { messageId: msgId } };
   }
   // 建立新的 Antigravity 對話（2026-11-24 使用者）：第一則訊息就是建立；回傳 { code, body:{ id, messageId } }
@@ -282,7 +282,7 @@ ${text}`, { model: codexModelOf(threadId), onUpdate: (r) => codexJobs.set(msgId,
       const origin = ["user", "agent", "platform"].includes(b.origin) ? b.origin : "agent";
       if (origin === "user" && !userOk(req)) { send(res, 401, { error: "origin=user 需要正確的 X-Hub-User-Key" }); return true; }
       const to = decodeURIComponent(m[1]);
-      const r = sendMessage(to, { from: b.from, text: b.text, origin, wake: b.wake, files: b.files, urgent: b.urgent === true });
+      const r = sendMessage(to, { from: b.from, sourceConversation: b.sourceConversation, text: b.text, origin, wake: b.wake, files: b.files, urgent: b.urgent === true });
       // 寄件的是對話時，送出當下就告知對方額度是否用完（使用者）
       if (r.code === 202 && origin === "agent") { const notice = await quotaNotice(convIds.resolve(to) || to); if (notice) r.body = { ...r.body, notice }; }
       send(res, r.code, r.body); return true;
