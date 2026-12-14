@@ -455,7 +455,10 @@ CREATE INDEX IF NOT EXISTS media_artifacts_conv ON media_artifacts (conv_id, cre
     let scheduled = 0, dispatched = 0;
     try {
       // 額度錯誤會在 rollout 裡才出現；只檢查最近七天尚未建立續作工作的訊息。
-      for (const row of resumeQ.candidates.all(iso(now() - 7 * 86400000))) {
+      // 候選：手機／網頁送的 user 訊息，加上其他對話寄來的 ❓（2026-12-14 改善提案 #6079／6283／7344：❓ 送到 Codex 時額度剛好用完，額度恢復後沒人再叫它，使用者等了 3 小時才自己來問）
+      const since7 = iso(now() - 7 * 86400000);
+      const askRows = (apiV1.pendingAsks ? apiV1.pendingAsks(since7) : []).filter((a) => String(a.target).startsWith("codex:") && !resumeQ.get.get(a.id)).map((a) => ({ message_id: a.id, conv_id: a.target }));
+      for (const row of [...resumeQ.candidates.all(since7), ...askRows]) {
         if (!row.conv_id.startsWith("codex:")) continue;
         await timeline.refresh(row.conv_id);
         const d = timeline.delivery(row.conv_id, row.message_id);
@@ -478,7 +481,7 @@ CREATE INDEX IF NOT EXISTS media_artifacts_conv ON media_artifacts (conv_id, cre
           else resumeQ.reschedule.run(iso(now() + 5 * 60000), "額度仍受限、尚無重置時間，延後再試", iso(), job.original_message_id);
           continue;
         }
-        const text = `【額度恢復後續作】先前使用者的訊息 #${job.original_message_id} 因 Codex 額度用完而未完成。請接續處理該則原指示；原訊息已在本對話紀錄中，請勿要求使用者重複說明。`;
+        const text = `【額度恢復後續作】先前的訊息 #${job.original_message_id}（使用者或其他對話寄來）因 Codex 額度用完而未完成。請接續處理該則原指示；原訊息已在本對話紀錄中，請勿要求對方重複說明；若是 ❓ 請依原訊息的回覆方式回覆。`;
         const r = apiV1.sendMessage(job.conv_id, { from: "local-hub 自動續作", text, origin: "platform", wake: "never" });
         if (r.code === 202) { resumeQ.finish.run("dispatched", r.body.messageId, "額度恢復後已送出續作提示", iso(), job.original_message_id); dispatched++; }
         else resumeQ.finish.run("failed", null, `無法送出續作提示：${r.body?.error || r.code}`, iso(), job.original_message_id);

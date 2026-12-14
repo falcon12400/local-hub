@@ -55,7 +55,9 @@ const conv = { name: "測試", sessionId: "s-cur-0002", sessionHistory: ["s-old-
 const sent = [];
 let nextId = 100;
 const relayState = new Map();
+const askRows = [];
 const apiV1 = {
+  pendingAsks: () => askRows,
   sendMessage: (id, b) => { if (!b.text) return { code: 400, body: { error: "需要 from 與 text" } }; const messageId = nextId++; sent.push({ id, ...b, messageId }); relayState.set(messageId, "queued"); return { code: 202, body: { messageId } }; },
   saveUpload: async (to, name, buf, from) => { const dest = path.join(dir, "inbox", name); fs.mkdirSync(path.dirname(dest), { recursive: true }); fs.writeFileSync(dest, buf); return { fileId: "f" + (nextId++), dest }; },
   inboxDir: async (to) => path.join(dir, "inbox"),
@@ -267,6 +269,24 @@ test("傳送失敗顯示 failed 與原因；超過速率限制回 429", async ()
   let last;
   for (let i = 2; i <= 31; i++) last = await call("POST", `/app/v1/conversations/${C}/messages`, { token: t, body: { clientMessageId: `aaaaaaaa-0000-4000-8000-0000000000${String(i).padStart(2, "0")}`, text: "多" } });
   assert.equal(last.code, 429);
+});
+
+test("其他對話寄來的 ❓ 遇到 Codex 額度用完：額度恢復後也會自動送續作提示（改善提案 #6079／6283／7344）", async () => {
+  const id = 9100 + Math.floor(Math.random() * 500);
+  const stamp = new Date(testNow).toISOString();
+  askRows.push({ id, source: "claude:某對話", source_conv: null, target: `codex:${threadId}`, text: "❓ 請問…", delivered_at: stamp });
+  fs.appendFileSync(roll,
+    L({ timestamp: stamp, type: "response_item", payload: { type: "message", id: "quota-ask-u", role: "user", content: [{ type: "input_text", text: `[local-hub #${id}]【程式代轉的通知】\n❓ 請問…` }] } }) +
+    L({ timestamp: new Date(testNow + 1000).toISOString(), type: "event_msg", payload: { type: "task_complete", turn_id: "quota-ask-turn", error: { message: "You've hit your usage limit. Please try again later." } } }));
+  testRateLimits = { rateLimitResetCredits: { availableCount: 3 }, rateLimits: { planType: "plus", primary: { usedPercent: 100, windowDurationMins: 300, resetsAt: Math.floor((testNow + 60000) / 1000) }, secondary: null, rateLimitReachedType: "primary" } };
+  assert.deepEqual(await app.quotaResumeTick(), { scheduled: 1, dispatched: 0 });
+  testNow += 3 * 60000;
+  testRateLimits = { rateLimitResetCredits: { availableCount: 3 }, rateLimits: { planType: "plus", primary: { usedPercent: 2, windowDurationMins: 300, resetsAt: Math.floor((testNow + 300000) / 1000) }, secondary: null, rateLimitReachedType: null } };
+  const before = sent.length;
+  assert.deepEqual(await app.quotaResumeTick(), { scheduled: 0, dispatched: 1 });
+  assert.match(sent.at(-1).text, new RegExp(`訊息 #${id}`));
+  assert.doesNotMatch(sent.at(-1).text, /請問/);
+  askRows.length = 0;
 });
 
 test("Codex 額度用完：保存續作工作，恢復後另送提示而不重送原文", async () => {
