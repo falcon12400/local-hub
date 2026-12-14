@@ -66,8 +66,10 @@ async function main() {
   logRestart("requested", { notify: notifyConversation });
   let lastWaitKey = "";
   // Keep the relay running while we wait for turns to finish.  Draining here used
-  // to hold every reply for the entire wait; only drain in the short critical
-  // section immediately before stopping the hub.
+  // to hold every reply (including answers an agent was waiting for) for the
+  // entire wait, which could make a normal safety restart look like a platform
+  // outage.  We only drain in the short final critical section immediately
+  // before stopping the hub.
   let quietSince = null;
   while (true) {
     const preflight = await api("/api/restart/preflight");

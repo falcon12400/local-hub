@@ -11,13 +11,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { isTrusted } from "./claude-trust.mjs";
-import { check as checkUpdate, writeStatus } from "./update.mjs";
 import { WIN, findClaudeSync, findCodexUnix, agyExePath, workRoot } from "../src/platform.mjs";
-import { cfgPath } from "../src/config-path.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const SKILLS = ["local-hub-messaging", "ask-user-decision", "clickable-links", "send-file", "platform-browser"];
+const SKILLS = ["local-hub-messaging", "ask-user-decision", "clickable-links"];
 const LABEL = "com.local-hub.server";
 
 const readJson = (f, fallback) => { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch (e) { if (e.code === "ENOENT") return fallback; throw new Error(`${f} 讀不懂，請先修好：${e.message}`); } };
@@ -50,8 +47,7 @@ export function check() {
 
 export function applyConfig({ root = ROOT, tailscale = tailscaleInfo() } = {}) {
   const done = [];
-  fs.mkdirSync(path.join(root, "data", "config"), { recursive: true });
-  const put = (name, value) => { const f = cfgPath(path.join(root, "data"), name); if (fs.existsSync(f)) return; writeJson(f, value); done.push(`寫入 data/${name}`); };
+  const put = (name, value) => { const f = path.join(root, "data", name); if (fs.existsSync(f)) return; writeJson(f, value); done.push(`寫入 data/${name}`); };
   put("lifecycle-config.json", { schemaVersion: 3, enabled: false, sessions: [], idle: { enabled: false } });
   put("app-config.json", { memory: { enabled: false }, agyEnabled: false, codexAuto: true,
     allowedLogins: tailscale?.login ? [tailscale.login] : [], ...(tailscale?.host ? { baseUrl: `https://${tailscale.host}:8706` } : {}) });
@@ -188,24 +184,13 @@ function remoteState(ts = findTailscale()) {
   return { on: Boolean(host), url: host ? `https://${host}/web/` : null };
 }
 
-// Antigravity 沒有查登入狀態的指令：列得出模型清單（id<TAB>名稱）就是登入了
-function agyState(cfg) {
-  const exe = agyExePath(), installed = fs.existsSync(exe);
-  return { installed, loggedIn: installed && /^\S+\t/m.test(capture(exe, ["models"], 20000).text), enabled: cfg.agyEnabled !== false };
-}
-function setAgyEnabled(on, root = ROOT) {
-  const f = cfgPath(path.join(root, "data"), "app-config.json");
-  writeJson(f, { ...readJson(f, {}), agyEnabled: on });
-}
-
 export function status({ root = ROOT } = {}) {
   const claude = findClaudeSync(), codex = codexExe(), ts = tailscaleInfo(), m = loadManifest(root);
-  const cfg = readJson(cfgPath(path.join(root, "data"), "app-config.json"), {});
+  const cfg = readJson(path.join(root, "data", "app-config.json"), {});
   return {
     platform: process.platform,
-    claude: { installed: Boolean(claude), loggedIn: Boolean(claude) && /"loggedIn":\s*true/.test(run(claude, ["auth", "status"]) || ""), trusted: isTrusted(path.join(workRoot(), "ClaudeSessions")) },
+    claude: { installed: Boolean(claude), loggedIn: Boolean(claude) && /"loggedIn":\s*true/.test(run(claude, ["auth", "status"]) || "") },
     codex: { installed: Boolean(codex), loggedIn: Boolean(codex) && /^Logged in/m.test((codex.endsWith(".cmd") ? capture("cmd.exe", ["/c", "codex", "login", "status"]) : capture(codex, ["login", "status"])).text) },
-    agy: agyState(cfg),
     tailscale: { installed: Boolean(findTailscale()), login: ts?.login || null },
     remote: remoteState(),
     skills: m.skills.length > 0, stopHook: Boolean(m.stopHook), autostart: Boolean(m.autostart),
@@ -219,7 +204,7 @@ export function status({ root = ROOT } = {}) {
 // 手機網址與允許的帳號：只填空的，不蓋掉使用者改過的
 export function fillRemoteConfig({ root = ROOT, tailscale = tailscaleInfo() } = {}) {
   applyConfig({ root, tailscale });
-  const f = cfgPath(path.join(root, "data"), "app-config.json");
+  const f = path.join(root, "data", "app-config.json");
   const cfg = JSON.parse(fs.readFileSync(f, "utf8").replace(/^\uFEFF/, ""));
   if (!cfg.allowedLogins?.length && tailscale?.login) cfg.allowedLogins = [tailscale.login];
   if (!cfg.baseUrl && tailscale?.host) cfg.baseUrl = `https://${tailscale.host}:${PORT}`;
@@ -230,10 +215,10 @@ const detach = (exe, args, opts = {}) => spawn(exe, args, { detached: true, stdi
 const openThing = (target) => (WIN ? detach("rundll32", ["url.dll,FileProtocolHandler", target]) : detach(process.platform === "darwin" ? "open" : "xdg-open", [target]));
 const shellQuote = (s) => `'${String(s).replaceAll("'", `'\\''`)}'`;
 // 需要使用者自己輸入的指令：開一個看得到的終端機視窗
-function openTerminal(exe, args, { cwd = ROOT, root = ROOT, name, pause = true } = {}) {
+function openTerminal(exe, args, { cwd = ROOT, root = ROOT, name } = {}) {
   if (WIN) {
     const script = path.join(root, "data", `setup-${name}.cmd`);
-    writeFile(script, `@echo off\r\nchcp 65001 >nul\r\ncd /d "${cwd}"\r\ncall "${exe}" ${args.map((a) => (/\s/.test(a) ? `"${a}"` : a)).join(" ")}\r\n${pause ? "pause\r\n" : ""}`);
+    writeFile(script, `@echo off\r\nchcp 65001 >nul\r\ncd /d "${cwd}"\r\ncall "${exe}" ${args.join(" ")}\r\npause\r\n`);
     return detach("cmd.exe", ["/c", "start", '""', `"${script}"`], { windowsVerbatimArguments: true });
   }
   const file = path.join(root, "data", `setup-${name}.command`);
@@ -248,21 +233,14 @@ const ACTIONS = {
   "claude-trust": () => {
     const exe = findClaudeSync(); if (!exe) return { ok: false, message: "找不到 Claude Code" };
     const cwd = path.join(workRoot(), "ClaudeSessions"); fs.mkdirSync(cwd, { recursive: true });
-    if (isTrusted(cwd)) return { message: "已經信任過了", refresh: true };
-    openTerminal(process.execPath, [path.join(ROOT, "scripts", "claude-trust.mjs"), exe], { cwd, name: "claude-trust", pause: false });
-    return { message: "已打開終端機。選「Yes（信任）」之後視窗會自己關掉。" };
+    openTerminal(exe, [], { cwd, name: "claude-trust" });
+    return { message: `已打開終端機（${cwd}）。出現信任提示由你自己選，之後輸入 /exit。` };
   },
   "claude-trust-close": () => {
     if (WIN) return { message: "" };
     for (const pid of capture("pgrep", ["-f", path.join(ROOT, "data", "setup-claude-trust.command")]).text.split(/\s+/).filter(Boolean)) capture("pkill", ["-P", pid]);
     return { message: "" };
   },
-  "update-check": () => checkUpdate(),
-  "update-apply": () => { writeStatus({ state: "updating" }); detach(process.execPath, [path.join(ROOT, "scripts", "update.mjs"), "--apply"]); return { message: "更新中，平台會自己重啟，約一分鐘。" }; },
-  "agy-download": () => { openThing("https://antigravity.google/download"); return { message: "已打開下載頁。裝好指令版（agy）後回來按頁首的「檢查並帶我到下一項」。" }; },
-  "agy-login": () => { const exe = agyExePath(); if (!fs.existsSync(exe)) return { ok: false, message: "找不到 agy" }; setAgyEnabled(true); openTerminal(exe, ["login"], { name: "agy-login" }); return { message: "已打開登入視窗，登入完回來按頁首的「檢查並帶我到下一項」。" }; },
-  "agy-enable": () => { setAgyEnabled(true); return { message: "平台會列出 Antigravity 對話", refresh: true }; },
-  "agy-disable": () => { setAgyEnabled(false); return { message: "平台不再列出 Antigravity 對話", refresh: true }; },
   "tailscale-open": () => {
     if (!findTailscale()) { openThing("https://tailscale.com/download"); return { message: "這台電腦還沒安裝 Tailscale，已打開下載頁。" }; }
     if (process.platform === "darwin") detach("open", ["-a", "Tailscale"]);
@@ -283,7 +261,7 @@ const ACTIONS = {
     let code = null; try { code = JSON.parse(r.text).code; } catch {}
     return code ? { code, message: "在手機輸入：", url: remoteState().url } : { ok: false, message: "拿不到配對碼" };
   },
-  "open-web": () => { const r = capture(process.execPath, [path.join(ROOT, "src", "cli.mjs"), "open"]); return r.ok ? { message: "已用瀏覽器打開平台" } : { ok: false, message: `打不開：${r.text.slice(0, 200)}` }; },
+  "open-web": () => { const r = capture(process.execPath, [path.join(ROOT, "src", "cli.mjs"), "open"]); return r.ok ? { message: "已用瀏覽器打開平台" } : { ok: false, message: "打不開，請先完成「遠端連線」。" }; },
   "keep-awake-on": () => { writeFile(path.join(ROOT, "data", "keep-awake"), "on\n"); return { message: "已開啟。平台執行中且接著電源時，電腦不會自動睡眠。", refresh: true }; },
   "keep-awake-off": () => { fs.rmSync(path.join(ROOT, "data", "keep-awake"), { force: true }); return { message: "已關閉，睡眠照系統原本的設定。", refresh: true }; },
   "power-settings": () => { openThing(WIN ? "ms-settings:powersleep" : "x-apple.systempreferences:com.apple.Battery-Settings.extension"); return { message: "已打開電源設定" }; },
@@ -306,8 +284,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
   if (args[0] === "--status") out.push(JSON.stringify(status()));
   else if (args[0] === "--do") out.push(JSON.stringify(doAction(args[1])));
   else if (args.includes("--uninstall")) out.push(...uninstall());
-  // 平台啟動時呼叫：使用者裝過技能的話，跟著程式換成新版
-  else if (args[0] === "--refresh-skills") { if (loadManifest(ROOT).skills.length) out.push(...installSkills()); }
   else {
     if (args.includes("--apply")) out.push(...applyConfig(), ...installSkills());
     if (args.includes("--stop-hook")) out.push(...installStopHook(), ...installStatusLine());

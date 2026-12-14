@@ -1,7 +1,7 @@
 // 送訊模組（自 agent-relay 移植，2026-11-19）：其他程式把「通知某個對話」交給平台，由平台排隊、送出、確認。
 // API 與 agent-relay 相容（POST /api/send、GET /api/messages[/:id]、POST /api/messages/:id/retry|cancel），
 // 讓審片網頁只改設定就能切換。說明見 docs/RELAY-API.md。
-// 安全（沿用 agent-relay，並加上「桌面工具」11/19 審查意見）：
+// 安全（沿用 agent-relay，並加上「電腦小工具開發」11/19 審查意見）：
 // - 寫入要帶 X-Requested-With（agent-relay 或 local-hub）；送訊要帶共享金鑰 X-Relay-Key（data\relay.key，不進文件）。
 // - 目標必須在 data\relay-config.json 的允許清單；每則必填來源 from；每個目標每小時上限。
 // - 平台強制在訊息前加上「程式代轉、僅通知、不代表授權」的開頭；**內文若含類似開頭的文字一律拒收**，防止偽造。
@@ -14,7 +14,6 @@ import crypto from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { findClaudeExe, findCodexExe, listClaudeSessions, transcriptHas, claudeAttachSend, codexQueueSend } from "./deliver.mjs";
 import { codexSend } from "../codex/adapter.mjs";
-import { cfgPath } from "../config-path.mjs";
 
 const TARGET_RE = /^(claude|codex):[A-Za-z0-9-]{8,80}$/;
 // 內文不可出現的開頭樣式（只有平台自己加的才有效）
@@ -37,7 +36,7 @@ export function createRelay({ dataDir, onLog = () => {}, hooks = {}, deps = {}, 
   const keyFile = path.join(dataDir, "relay.key");
   if (!fs.existsSync(keyFile)) fs.writeFileSync(keyFile, crypto.randomBytes(24).toString("hex"));
   const relayKey = fs.readFileSync(keyFile, "utf8").trim();
-  const configFile = cfgPath(dataDir, "relay-config.json");
+  const configFile = path.join(dataDir, "relay-config.json");
 
   function loadConfig() {
     let c = {};

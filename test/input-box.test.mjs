@@ -15,7 +15,7 @@ test("輸入框：空框、草稿、灰色提示字、沒有框", () => {
   assert.equal(readInputBox(screen("❯ 打到一半")), "打到一半");
   assert.equal(readInputBox(screen('❯ \x1b[0;37;90mTry "fix tests"\x1b[0m')), "");
   // 建議句：顏色丟失時靠游標位置分辨（游標在句首＝沒有打字；在句尾＝草稿）
-  assert.equal(readInputBox(screen("❯ 下載檔案，幫我整理") + "\r\x1b[2A\x1b[3G"), "");
+  assert.equal(readInputBox(screen("❯ 下載相簿，幫我做玩法") + "\r\x1b[2A\x1b[3G"), "");
   assert.equal(readInputBox(screen("❯ 打到一半") + "\r\x1b[2A\x1b[11G"), "打到一半");
   assert.equal(readInputBox("Switch model?\r\n❯ 1. Yes"), null);
 });

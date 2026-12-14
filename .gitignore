@@ -1,7 +1,6 @@
 # 執行資料與機密（配對權杖、金鑰、對話資料庫、額度快照）不進版本控管
 data/
 logs/
-/work/
 *.db
 *.sqlite
 *.sqlite-wal

@@ -29,7 +29,7 @@
 | `GET /app/v1/conversations` | 要 | `{items:[{id, provider, title, state, lastActivityAt, lastSeq, contextTokens}]}`，支援 `ETag`／`If-None-Match`（回 304）。state：idle／busy／waiting／frozen／sleeping（Codex 固定 idle） |
 | `GET /app/v1/conversations/:id/messages` | 要 | 參數 `after` 或 `before`（cursor）、`limit`（1–200，預設 50）。都不給時回最新的 limit 則。回 `{items, hasMore, nextCursor, prevCursor}` |
 | `POST /app/v1/conversations/:id/messages` | 要 | `{clientMessageId, text, wake?:"auto"|"never", fileIds?:[…]}`（fileIds 只能用這台手機上傳到同一對話的；text 可空，會補「（傳送檔案）」；訊息會附上「附件：<路徑>」） → `202 {messageId, state, duplicate}` |
-| `POST /app/v1/conversations/:id/files` | 要 | 上傳附件：本文是檔案原始內容，檔名放 `X-File-Name`（URL 編碼），最大 `uploadMaxMB`（預設 25）MB → `{fileId, name, size}`。存到 Claude 對話工作資料夾的 `inbox`，Codex 放 `C:\Projects\HubInbox\<threadId>` |
+| `POST /app/v1/conversations/:id/files` | 要 | 上傳附件：本文是檔案原始內容，檔名放 `X-File-Name`（URL 編碼），最大 `uploadMaxMB`（預設 25）MB → `{fileId, name, size}`。存到 Claude 對話工作資料夾的 `inbox`，Codex 放 `E:\Projects\HubInbox\<threadId>` |
 | `GET /app/v1/app-update` | 要 | 平台發布的 App 版本 `{versionCode, versionName, size, sha256, publishedAt, notes}`；沒有發布回 404 `no-update` |
 | `GET /app/v1/app-update/apk` | 要 | 下載該版 APK（App 下載後核對 size 與 sha256）。發布：`node src/cli.mjs publish-apk [說明]`（複製 debug APK 到 `android-appdist`） |
 | `GET /app/v1/messages/:messageId` | 要 | `{messageId, conversationId, state, error, deliveredAt, repliedAt, replySeq, resumeAt?, resumeState?}`；只能查自己裝置送的 |
@@ -74,9 +74,9 @@
 - 對話可用 `decision add --from "<對話 id>" …` 省略專案，建立只屬於該對話的待決問題；它會顯示在該對話上方，使用者回答後只送回原對話。
 - 有帶專案時，既有的跨同專案對話顯示與接手機制不變。無專案問題不可指定 `assignee`，避免未分類問題意外交給其他對話。
 
-## Codex 完整重置額度
+## 2026-12-13 Codex 完整重置額度
 
-- `GET /app/v1/quota` 的 `codex` 可能附 `fullResetAvailable`（非負整數或 `null`）：目前這個 Codex 帳號可用的「完整重置（5 小時＋每週）」次數。數字由本機 Codex app-server 讀取，客戶端只顯示；平台不會自動使用，也不提供使用它的 API。舊版 Codex 或不提供這個資料的帳號會回 `null`，客戶端不顯示該列。
+- `GET /app/v1/quota` 的 `codex` 可能附 `fullResetAvailable`（非負整數或 `null`）：Codex 帳號目前可用的「完整重置（5 小時＋每週）」次數。數字由本機 Codex app-server 即時讀取，App／網頁只顯示；平台不會自動使用，也不提供使用它的 API。
 
 ## 2026-11-28 媒體產物第一期
 
@@ -175,6 +175,8 @@
 
 ### 執行狀態 executionState 與安全重啟（2026-11-28，使用者；Codex #799）
 **executionState**：`GET /app/v1/conversations` 的每個對話多一個欄位（三個 provider 都有）：`{ state: "working"|"completed"|"needs-user"|"interrupted"|"unknown", evidence, value?, at, seq? }`。判讀順序：①對話忙碌（Claude busy）或平台自己正在跑的回合（agy 子程序、Codex app-server）→ `working`，evidence `busy`／`platform-run`；②Codex 會直接索引 rollout 的 `task_started`／`task_complete`／`turn_aborted`：尚未結束＝`working`／`rollout-task-started`，明確中斷＝`interrupted`／`rollout-turn-aborted`，正常結束而沒有較新的回覆控制碼＝`completed`／`rollout-task-complete`。若只有 `task_started`、沒有平台受管工作，且 rollout 連續 10 分鐘沒有新內容，會改為 `interrupted`／`rollout-task-stale`，避免主機或平台重啟後永久顯示忙碌；長工作應登記為受管工作。③否則看最後一則「回合結束」AI 回覆的 `🏁 執行` 控制碼 → `進行中`＝working、`已完成`＝completed、`需要使用者處理`＝needs-user（evidence `reply-code`，帶回覆時間與 seq）；④沒有任何回合結束回覆 → `unknown`／`no-final-reply`；回覆沒寫控制碼 → `unknown`／`reply-missing-code`；寫了不認得的值 → `unknown`／`reply-invalid-code`。**普通回覆不會被當成完成**。App 狀態燈請用這個欄位。
+
+**Codex 模型與推理強度**：`GET /app/v1/conversations` 的 Codex 項目可附 `reasoningEffort`（例如 `high`）。未由平台針對該 thread 覆寫模型時，平台從 Codex `config.toml` 讀取實際的預設 `model` 與 `model_reasoning_effort`；模型切換畫面若目前模型未列在 app-server 可選清單，必須明示「目前使用」且不可把清單第一項顯示為已選取。
 
 **安全重啟前檢查／排空／交接**（本機 8702，Host 白名單＋`X-Requested-With: local-hub`；程式 `src/restart-guard.mjs`）：
 - `GET /api/restart/preflight`（唯讀）→ `{ safeToRestart, blockers[], relay:{counts{queued,waiting,waking,sending}, critical[], sendingLong[], queued[]}, platformRuns[]（平台自己啟動、仍活著的 Codex app-server 回合與 agy 子程序）, unknownWork[]（最近 2 分鐘仍有動靜但平台沒追蹤的 Codex／agy 對話）, browserJobs[], cannotGuarantee[], draining }`。

@@ -14,7 +14,7 @@ description: 在 local-hub 對使用者提及可開啟的網址或其他對話�
 提及 local-hub 裡另一個可跳轉的對話時，先從目前對話清單或 專案文件 找到**確切** conversation ID，再輸出：
 
 ```markdown
-[前往排程管理](local-hub://conversation/codex%3A01a19a6a-685c-7e00-80cc-b51694c0007e)
+[前往電腦排程管理](local-hub://conversation/codex%3A01a19a6a-685c-7e00-80cc-b51694c0007e)
 ```
 
 Claude 對話的 ID 是 `claude:<對話名稱>`（不是 sessionId 或 job id）。conversation ID 放在網址路徑時要 percent-encode；不可猜測 ID。找不到確切 ID 時，說明無法建立跳轉連結，並提供對話名稱讓使用者在清單搜尋。

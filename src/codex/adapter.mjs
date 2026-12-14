@@ -47,7 +47,7 @@ export function openAppServer({ onNotification = () => {}, onServerRequest = () 
       if (m.id != null && pending.has(m.id) && !m.method) { pending.get(m.id)(m); pending.delete(m.id); }
       else if (m.method) {
         // 伺服器反過來要求核准或輸入：平台不代替使用者核准。依各請求的格式拒絕，並通知呼叫端（記為需要使用者處理）。
-        // 2026-11-20 依 Codex「整理工作」建議，改為依 schema（codex app-server generate-json-schema）分別回覆。
+        // 2026-11-20 依 Codex「整理對話職責」建議，改為依 schema（codex app-server generate-json-schema）分別回覆。
         if (m.id != null) {
           const reply = serverRequestReply(m.method);
           child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: m.id, ...reply }) + "\n");
@@ -174,7 +174,7 @@ function withThreadLock(threadId, fn) {
 // 回傳（waitMs 內）：{ ok, via, status, detail, turnId, approvals }
 //   status：replied（回合結束）／sending（已送出、回合還在跑；背景繼續等，結果用 onUpdate 通知）／queued（改用 codex queue，等 App 處理）／failed／unknown
 //   approvals：回合中被拒絕的核准或輸入請求（平台不代替使用者核准）
-// 規則（2026-11-20 Codex「整理工作」審查）：
+// 規則（2026-11-20 Codex「整理對話職責」審查）：
 // - 不設定 approvalPolicy／sandboxPolicy：turn/start 的這兩個參數會沿用到之後的回合，會改到使用者在 App 的設定。
 // - 等待逾時不砍掉 app-server（會中斷回合）；背景繼續等到 maxMs，回合結束才關閉、釋放寫入權。
 // - 走了 queue 的訊息不會再改走 app-server 重送（呼叫端不要自動重試）。

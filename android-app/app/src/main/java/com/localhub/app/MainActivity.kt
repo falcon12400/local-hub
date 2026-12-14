@@ -82,10 +82,17 @@ class MainActivity : ComponentActivity() {
                         onOpenProjects = { vm.open(null); vm.setTab("projects") },
                         onOpenManager = manager?.let { { vm.open(it.id) } },
                         links = s.links,
+                        serverName = s.pairing?.serverName?.takeIf { it.isNotBlank() } ?: s.pairing?.baseUrl,
+                        onOpenServers = { vm.openServerPicker(true) },
                     )
                 }
+                if (s.serverPickerOpen) com.localhub.app.ui.ServerPickerDialog(
+                    servers = s.servers, onSelect = vm::selectServer, onAdd = vm::addServer,
+                    onRemove = vm::removeServer, onDismiss = { vm.openServerPicker(false) },
+                )
                 when {
-                    s.pairing == null -> PairScreen(vm.defaultBaseUrl, s.busy, s.banner, vm::pair, vm::dismissBanner)
+                    s.pairing == null || s.addingServer -> PairScreen(vm.defaultBaseUrl, s.busy, s.banner, vm::pair, vm::dismissBanner,
+                        onBack = if (s.pairing != null) vm::cancelAddServer else null)
                     s.downloads != null -> {
                         BackHandler { vm.closeDownloads() }
                         com.localhub.app.ui.DownloadsScreen(s.downloads!!, { vm.openDownloaded(Downloaded(android.net.Uri.parse(it.uri), it.name)) }, vm::closeDownloads)
@@ -143,6 +150,7 @@ class MainActivity : ComponentActivity() {
                             onOpenProject = vm::openProjectFromConversation,
                             questions = s.questions[s.openConv].orEmpty(),
                             onAnswerQuestion = { id, answer -> vm.answerConversationQuestion(s.openConv!!, id, answer) },
+                            dialog = s.dialogs[s.openConv], onLoadDialog = { vm.loadDialog(s.openConv!!) }, onConfirmDialog = { option -> vm.confirmDialog(s.openConv!!, option) },
                             agyModels = s.agyModels,
                             onSetAgyModel = vm::setAgyModel,
                             onNeedAgyModels = vm::refreshAgyModels,
@@ -222,12 +230,16 @@ class MainActivity : ComponentActivity() {
 
     private fun openNotificationConversation(intent: Intent?) {
         if (intent?.action != ACTION_OPEN_CONVERSATION) return
-        intent.getStringExtra(EXTRA_CONVERSATION_ID)?.takeIf { it.isNotBlank() }?.let(vm::open)
+        intent.getStringExtra(EXTRA_CONVERSATION_ID)?.takeIf { it.isNotBlank() }?.let { convId ->
+            intent.getStringExtra(EXTRA_SERVER_ID)?.takeIf { it.isNotBlank() }?.let(vm::selectServer)
+            vm.open(convId)
+        }
     }
 
     companion object {
         const val ACTION_OPEN_CONVERSATION = "com.localhub.app.OPEN_CONVERSATION"
         const val EXTRA_CONVERSATION_ID = "conversationId"
+        const val EXTRA_SERVER_ID = "serverId"
     }
 
     /** 其他 App 「分享」進來的檔案（截圖、照片、文件） */

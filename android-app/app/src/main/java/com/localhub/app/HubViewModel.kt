@@ -50,10 +50,22 @@ data class Downloaded(val uri: android.net.Uri, val name: String)
 /** 下載紀錄的一筆；exists 是打開清單時才檢查 */
 data class DownloadEntry(val uri: String, val name: String, val at: Long, val exists: Boolean = true)
 
+/** A registered platform, deliberately excluding its token from Compose state. */
+data class ServerEntry(val serverId: String, val name: String, val baseUrl: String, val active: Boolean, val status: String = "unknown")
+
+private data class ServerCache(
+    val conversations: List<Conversation>, val groupOrder: List<String>, val memory: MemoryWarning?,
+    val projects: List<ProjectSummary>, val quota: Quota?, val notifications: List<HubNotification>,
+    val unreadTotal: Int, val unreadByConversation: Map<String, Int>,
+)
+
 data class UiState(
     val downloaded: Downloaded? = null,
     val downloads: List<DownloadEntry>? = null,
     val pairing: SecureStore.Pairing? = null,
+    val servers: List<ServerEntry> = emptyList(),
+    val serverPickerOpen: Boolean = false,
+    val addingServer: Boolean = false,
     val conversations: List<Conversation> = emptyList(),
     val agyModels: List<AgyModel> = emptyList(),
     val claudeModels: List<AgyModel> = emptyList(),
@@ -83,6 +95,7 @@ data class UiState(
     val messages: Map<String, ConvMessages> = emptyMap(),
     /** 對話頂端的待回答問題；只在開啟該對話時讀取。 */
     val questions: Map<String, List<ConversationQuestion>> = emptyMap(),
+    val dialogs: Map<String, ConversationDialog> = emptyMap(),
     val pending: List<Pending> = emptyList(),
     val banner: String? = null,
     val busy: Boolean = false,
@@ -122,12 +135,14 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
     private val draftPrefs = app.getSharedPreferences("drafts", android.content.Context.MODE_PRIVATE)
     private val _state = MutableStateFlow(UiState(
         pairing = store.load(),
-        textDrafts = draftPrefs.all.mapNotNull { (k, v) -> (v as? String)?.let { k to it } }.toMap(),
+        servers = store.servers().map { ServerEntry(it.serverId, it.serverName.ifBlank { it.baseUrl }, it.baseUrl, it.serverId == store.activeServerId()) },
+        textDrafts = loadTextDrafts(),
         pending = restoreOutbox(),
         replyTimings = restoreReplyTimings(),
     ))
     val state: StateFlow<UiState> = _state
     private var convEtag: String? = null
+    private val serverCaches = mutableMapOf<String, ServerCache>()
     private var poller: Job? = null
     private var conversationsRefreshJob: Job? = null
     private var projectsRefreshJob: Job? = null
@@ -148,6 +163,53 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     val defaultBaseUrl: String get() = store.lastBaseUrl()
+
+    private fun activeServerId(): String = _state.value.pairing?.serverId.orEmpty()
+    private fun draftPrefix(): String = "server:${activeServerId()}:"
+    private fun loadTextDrafts(): Map<String, String> = draftPrefs.all.mapNotNull { (k, v) ->
+        val text = v as? String ?: return@mapNotNull null
+        if (k.startsWith(draftPrefix())) k.removePrefix(draftPrefix()) to text else null
+    }.toMap()
+    private fun syncServers(status: String? = null) {
+        val active = store.activeServerId()
+        _state.update { s -> s.copy(servers = store.servers().map { p ->
+            ServerEntry(p.serverId, p.serverName.ifBlank { p.baseUrl }, p.baseUrl, p.serverId == active,
+                if (p.serverId == active && status != null) status else s.servers.firstOrNull { it.serverId == p.serverId }?.status ?: "unknown")
+        }) }
+    }
+    private fun cacheCurrent(s: UiState = _state.value) {
+        val id = s.pairing?.serverId ?: return
+        serverCaches[id] = ServerCache(s.conversations, s.groupOrder, s.memory, s.projects, s.quota, s.notifications, s.unreadTotal, s.unreadByConversation)
+    }
+
+    /** Switch only changes device-local state; remote data is revalidated straight away. */
+    fun selectServer(serverId: String) {
+        if (serverId == activeServerId()) { openServerPicker(false); return }
+        val next = store.servers().firstOrNull { it.serverId == serverId } ?: return
+        cacheCurrent()
+        store.saveActive(serverId)
+        val cached = serverCaches[serverId]
+        convEtag = null; lastNotificationId = null; outboxRecovered = false
+        _state.update { s -> UiState(
+            pairing = next,
+            servers = store.servers().map { p -> ServerEntry(p.serverId, p.serverName.ifBlank { p.baseUrl }, p.baseUrl, p.serverId == serverId) },
+            conversations = cached?.conversations.orEmpty(), groupOrder = cached?.groupOrder.orEmpty(), memory = cached?.memory,
+            projects = cached?.projects.orEmpty(), quota = cached?.quota,
+            notifications = cached?.notifications.orEmpty(), unreadTotal = cached?.unreadTotal ?: 0, unreadByConversation = cached?.unreadByConversation.orEmpty(),
+            textDrafts = loadTextDrafts(), pending = restoreOutbox(), replyTimings = restoreReplyTimings(),
+            banner = "已切換到 ${next.serverName.ifBlank { next.baseUrl }}",
+        ) }
+        refreshConversations(); refreshProjects(force = true); refreshQuota(force = true); refreshNotifications(); recoverOutbox()
+    }
+    fun openServerPicker(open: Boolean) = _state.update { it.copy(serverPickerOpen = open) }
+    fun addServer() = _state.update { it.copy(serverPickerOpen = false, addingServer = true, banner = null) }
+    fun cancelAddServer() = _state.update { it.copy(addingServer = false, banner = null) }
+    fun removeServer(serverId: String) {
+        val wasActive = serverId == activeServerId()
+        store.remove(serverId); serverCaches.remove(serverId)
+        if (wasActive) store.load()?.let { selectServer(it.serverId) } ?: _state.update { UiState(banner = "已移除平台；掃描 QR 可重新配對") }
+        else syncServers()
+    }
 
     /** 給畫面抓附件圖片用（IO 執行緒） */
     fun fetchAttachment(convId: String, name: String): ByteArray = api()?.attachment(convId, name) ?: throw HubException(401, "auth", "尚未配對")
@@ -619,7 +681,8 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setTextDraft(convId: String, text: String) {
         _state.update { s -> s.copy(textDrafts = if (text.isEmpty()) s.textDrafts - convId else s.textDrafts + (convId to text)) }
-        draftPrefs.edit().apply { if (text.isEmpty()) remove(convId) else putString(convId, text) }.apply()
+        val key = draftPrefix() + convId
+        draftPrefs.edit().apply { if (text.isEmpty()) remove(key) else putString(key, text) }.apply()
     }
 
     fun dismissBanner() = _state.update { it.copy(banner = null) }
@@ -640,13 +703,20 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
                     throw HubException(403, "server-mismatch", "配對 QR 與這台 local-hub 不相符，已取消配對")
                 }
                 val (id, token) = io { anonymous.pair(parsed.code, Build.MODEL ?: "Android") }
-                val p = SecureStore.Pairing(baseUrl, id, token)
+                val serverId = actualServerId ?: "legacy:$baseUrl"
+                val serverName = info.optString("serverName").ifBlank { baseUrl }
+                val p = SecureStore.Pairing(baseUrl, id, token, serverId, serverName)
                 store.save(p)
-                _state.update { it.copy(pairing = p, banner = "配對完成") }
-                outboxRecovered = false
-                recoverOutbox()
-                refreshConversations()
-                refreshQuota(force = true)
+                // Pairing the same server again updates its device token rather than adding a duplicate.
+                val prior = _state.value.pairing
+                if (prior?.serverId == serverId) _state.update { it.copy(pairing = p, addingServer = false, banner = "配對已更新") }
+                else {
+                    cacheCurrent()
+                    _state.update { UiState(pairing = p, servers = store.servers().map { x -> ServerEntry(x.serverId, x.serverName.ifBlank { x.baseUrl }, x.baseUrl, x.serverId == serverId) }, banner = "已新增平台：$serverName") }
+                }
+                syncServers("ok")
+                convEtag = null; lastNotificationId = null; outboxRecovered = false
+                refreshConversations(); refreshProjects(force = true); refreshQuota(force = true); refreshNotifications(); recoverOutbox()
             } catch (e: Throwable) {
                 fail(e)
             } finally {
@@ -656,8 +726,8 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun unpair() {
-        store.clear()
-        _state.update { UiState(banner = "已移除這台手機的配對資料（電腦端也請撤銷這台裝置）") }
+        val current = _state.value.pairing ?: return
+        removeServer(current.serverId)
     }
 
     /** 讓已配對的手機為 Mac／電腦網頁產生短效、一次性的配對碼。 */
@@ -689,28 +759,37 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
                     val stale = r.items.filter { c -> (s.messages[c.id]?.items?.lastOrNull()?.seq ?: 0) > c.lastSeq }.map { it.id }.toSet()
                     s.copy(conversations = r.items, groupOrder = r.groups, memory = r.memory, messages = if (stale.isEmpty()) s.messages else s.messages - stale)
                 }
-            } catch (e: Throwable) { fail(e) }
+                syncServers("ok")
+            } catch (e: Throwable) { if (e is HubException && e.isNetwork) syncServers("offline"); fail(e) }
             finally { conversationsRefreshJob = null }
         }
     }
 
     fun refreshNotifications() {
         val a = api() ?: return
+        val source = _state.value.pairing
         viewModelScope.launch {
             try {
                 val n = io { a.notifications(lastNotificationId) }
                 lastNotificationId = n.lastId
                 _state.update { s ->
-                    val merged = (n.items + s.notifications).distinctBy { it.id }.sortedByDescending { it.id }.take(100)
+                    val tagged = n.items.map { it.copy(serverId = source?.serverId, serverName = source?.serverName) }
+                    val merged = (tagged + s.notifications).distinctBy { "${it.serverId}:${it.id}" }.sortedByDescending { it.id }.take(100)
                     s.copy(notifications = merged, unreadTotal = n.unreadTotal, unreadByConversation = n.unreadByConversation)
                 }
-            } catch (e: Throwable) { if (e is HubException && e.isAuth) fail(e) }
+                syncServers("ok")
+            } catch (e: Throwable) { if (e is HubException && e.isNetwork) syncServers("offline"); if (e is HubException && e.isAuth) fail(e) }
         }
     }
 
     fun openNotifications(open: Boolean) {
         _state.update { it.copy(notificationsOpen = open) }
         if (open) refreshNotifications()
+    }
+
+    fun openNotification(serverId: String?, convId: String) {
+        serverId?.takeIf { it != activeServerId() }?.let(::selectServer)
+        open(convId)
     }
 
     private fun markConversationNotificationsRead(convId: String) {
@@ -759,6 +838,24 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
                 convEtag = null
                 refreshConversations()
             } catch (e: Throwable) { fail(e) }
+        }
+    }
+
+    fun loadDialog(convId: String) {
+        val a = api() ?: return
+        viewModelScope.launch {
+            try { val d = io { a.dialog(convId) }; _state.update { it.copy(dialogs = it.dialogs + (convId to d)) } }
+            catch (e: Throwable) { _state.update { it.copy(banner = "讀不到對話框：${e.message}") } }
+        }
+    }
+    fun confirmDialog(convId: String, option: DialogOption) {
+        val a = api() ?: return
+        viewModelScope.launch {
+            try {
+                val d = io { a.confirmDialog(convId, option) }
+                _state.update { it.copy(dialogs = it.dialogs + (convId to d), banner = if (d.pressed) "已代選「${option.n}. ${option.text}」" else "平台沒有按下選項") }
+                refreshConversations()
+            } catch (e: Throwable) { _state.update { it.copy(banner = "代按失敗：${e.message}") } }
         }
     }
 
@@ -821,10 +918,18 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
         questionJobs[convId] = viewModelScope.launch {
             try {
                 val questions = io { a.questions(convId) }
-                _state.update { it.copy(questions = it.questions + (convId to questions)) }
+                // 內容真的變了才重組畫面，避免十秒輪詢打斷正在輸入的自訂答案。
+                _state.update { state ->
+                    if (state.questions[convId] == questions) state
+                    else state.copy(questions = state.questions + (convId to questions))
+                }
             } catch (_: Throwable) {
-                // 舊平台或尚未重啟時沒有端點：不要干擾正常聊天。
-                _state.update { it.copy(questions = it.questions + (convId to emptyList())) }
+                // 短暫斷線不清空已顯示的問題，否則 Compose 會銷毀使用者的輸入框。
+                // 第一次讀取失敗才記空清單，讓舊平台仍能正常使用聊天。
+                _state.update { state ->
+                    if (state.questions.containsKey(convId)) state
+                    else state.copy(questions = state.questions + (convId to emptyList()))
+                }
             } finally { questionJobs.remove(convId) }
         }
     }

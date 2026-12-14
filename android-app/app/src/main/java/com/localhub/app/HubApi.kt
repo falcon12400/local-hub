@@ -100,6 +100,13 @@ class HubApi(baseUrl: String, private val token: String?) {
         return o.optString("note", if (action == "freeze") "已凍結對話" else "已解凍對話")
     }
 
+    fun dialog(convId: String): ConversationDialog = ConversationDialog.from(
+        request("GET", "/app/v1/conversations/${enc(convId)}/dialog").second ?: JSONObject()
+    )
+    fun confirmDialog(convId: String, option: DialogOption): ConversationDialog = ConversationDialog.from(
+        request("POST", "/app/v1/conversations/${enc(convId)}/dialog/confirm", JSONObject().put("n", option.n).put("text", option.text)).second ?: JSONObject()
+    )
+
     /** 只停止平台已登記的工作；伺服器會再次核對它的 owner，不能當成任意指令入口。 */
     fun stopManagedJob(jobId: String): String {
         val o = request("POST", "/app/v1/jobs/${enc(jobId)}/stop", JSONObject()).second ?: JSONObject()

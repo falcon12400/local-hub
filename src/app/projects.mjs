@@ -1,10 +1,9 @@
 // 專案（docs/PROJECT-VIEW-PROPOSAL.md）。清單在 data\projects.json，由 scripts/import-projects.mjs 從
-// 對話總管的「shared-notes\專案與負責對話.md」匯入；一個專案通常由一個 Claude＋一個 Codex 對話共同負責。
+// 對話總管的「conversation-management\專案與負責對話.md」匯入；一個專案通常由一個 Claude＋一個 Codex 對話共同負責。
 // 檔案只唯讀：只能讀專案 folders 底下或 files 列出的檔案。
 import fs from "node:fs";
 import path from "node:path";
 import { SENSITIVE } from "./mentions.mjs";
-import { cfgPath } from "../config-path.mjs";
 
 const SKIP = new Set(["node_modules", ".git", "build", "dist", ".gradle", ".idea", ".kotlin", "__pycache__", ".venv", "venv", ".claude"]);
 const TEXT = new Set([".md", ".txt", ".json", ".jsonl", ".mjs", ".js", ".ts", ".kt", ".kts", ".py", ".ps1", ".html", ".css", ".yml", ".yaml", ".toml", ".csv", ".log", ".xml", ".gradle", ".bat", ".sh", ".ini", ".cfg"]);
@@ -12,7 +11,7 @@ const IMG = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", 
 const norm = (p) => path.resolve(p).toLowerCase();
 
 export function createProjects({ dataDir }) {
-  const file = cfgPath(dataDir, "projects.json");
+  const file = path.join(dataDir, "projects.json");
   let cache = { mtime: -1, list: [] };
   function load() {
     let mtime = 0; try { mtime = fs.statSync(file).mtimeMs; } catch { return []; }

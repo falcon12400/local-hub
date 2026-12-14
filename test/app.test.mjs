@@ -477,7 +477,7 @@ test("專案：清單、詳細（負責對話、檔案、最近修改）、唯�
   const ps = parseProjects(md, "D:\\doc.md");
   assert.equal(ps.length, 2);
   assert.deepEqual(ps[0].conversations, ["claude:甲", "codex:01a1644e-3082-7832-b25e-d601767d4d2b"]);
-  assert.deepEqual(ps[0].files, ["C:\\Dev\\shared-notes\\claude-handover\\a.md", "D:\\doc.md"]);
+  assert.deepEqual(ps[0].files, ["D:\\VSCode\\conversation-management\\claude-handover\\a.md", "D:\\doc.md"]);
   assert.deepEqual(ps[0].uncertain, ["Claude"]); assert.equal(ps[0].group, "總覽與管理");
   assert.deepEqual(ps[1].conversations, []); assert.deepEqual(ps[1].uncertain, ["資料夾"]);
 });
@@ -565,7 +565,7 @@ test("待決問題條：不屬於專案的問題只顯示在發問對話，回�
   const { deviceToken: t } = await pair("無專案問題手機");
   const { createDecisions } = await import("../src/app/decisions.mjs");
   const own = `codex:${threadId}`;
-  const q = createDecisions({ dataDir }).add({ project: "-", from: own, question: "要保留這個草稿嗎？", options: ["保留"], background: "目前只有草稿", next: "依決定整理" });
+  const q = createDecisions({ dataDir }).add({ from: own, question: "要保留這個草稿嗎？", options: ["保留"], background: "目前只有草稿", next: "依決定整理" });
   assert.equal(q.code, 201); assert.equal(q.item.projectId, null);
   assert.equal((await call("GET", `/app/v1/conversations/${encodeURIComponent(own)}/questions`, { token: t })).body.items.some((x) => x.id === q.item.id), true);
   assert.equal((await call("GET", `/app/v1/conversations/${C}/questions`, { token: t })).body.items.some((x) => x.id === q.item.id), false);

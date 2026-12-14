@@ -29,6 +29,7 @@ import kotlinx.coroutines.launch
 class CompletionNotificationService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var polling: Job? = null
+    private var pollCount = 0
 
     override fun onCreate() {
         super.onCreate()
@@ -50,21 +51,31 @@ class CompletionNotificationService : Service() {
 
     private fun pollOnce() {
         if (!CompletionNotifications.canPost(this)) return
-        val prefs = ListPrefs(this)
-        val pairing = SecureStore(this).load() ?: return
-        val cursor = prefs.completionNotificationCursor.takeIf { it > 0L }
+        val store = SecureStore(this)
+        val activeId = store.activeServerId()
+        // Keep the selected platform responsive; platforms that already have unread
+        // work get a low-frequency check without spending a request every minute.
+        val checkOthers = pollCount++ % 3 == 0
+        val candidates = store.servers().filter { it.serverId == activeId || checkOthers }
+        val prefs = getSharedPreferences("completion-notifications", Context.MODE_PRIVATE)
+        candidates.forEach { pairing -> pollServer(pairing, prefs) }
+    }
+
+    private fun pollServer(pairing: SecureStore.Pairing, prefs: android.content.SharedPreferences) {
+        val key = "cursor.${pairing.serverId}"
+        val cursor = prefs.getLong(key, 0L).takeIf { it > 0L }
         val result = runCatching { HubApi(pairing.baseUrl, pairing.token).notifications(cursor) }.getOrNull() ?: return
         // Do not turn all existing unread platform records into a burst of old
         // system notifications when this feature is first enabled.
         if (cursor == null) {
-            result.lastId?.let { prefs.completionNotificationCursor = it }
+            result.lastId?.let { prefs.edit().putLong(key, it).apply() }
             return
         }
         result.items.asSequence()
             .filter { it.type in setOf("done", "attention") && !it.read }
             .sortedBy { it.id }
-            .forEach { CompletionNotifications.complete(this, it) }
-        result.lastId?.let { prefs.completionNotificationCursor = it }
+            .forEach { CompletionNotifications.complete(this, it, pairing.serverId, pairing.serverName.ifBlank { pairing.baseUrl }) }
+        result.lastId?.let { prefs.edit().putLong(key, it).apply() }
     }
 
     override fun onDestroy() {
@@ -117,23 +128,24 @@ object CompletionNotifications {
         .setCategory(NotificationCompat.CATEGORY_SERVICE)
         .build()
 
-    fun complete(context: Context, event: HubNotification) {
+    fun complete(context: Context, event: HubNotification, serverId: String? = null, serverName: String? = null) {
         if (!canPost(context)) return
         val open = Intent(context, MainActivity::class.java).apply {
             action = MainActivity.ACTION_OPEN_CONVERSATION
             putExtra(MainActivity.EXTRA_CONVERSATION_ID, event.conversationId)
+            serverId?.let { putExtra(MainActivity.EXTRA_SERVER_ID, it) }
             flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
         val pending = PendingIntent.getActivity(
             context,
-            event.id.toInt(),
+            ("${serverId.orEmpty()}:${event.id}").hashCode(),
             open,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val requiresAction = event.type == "attention"
         val notification = NotificationCompat.Builder(context, CHANNEL_COMPLETIONS)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle(if (requiresAction) "需要你處理：${event.title.ifBlank { "對話" }}" else event.title.ifBlank { "對話已完成" })
+            .setContentTitle((serverName?.let { "$it · " } ?: "") + if (requiresAction) "需要你處理：${event.title.ifBlank { "對話" }}" else event.title.ifBlank { "對話已完成" })
             .setContentText(event.summary)
             .setStyle(NotificationCompat.BigTextStyle().bigText(event.summary))
             .setAutoCancel(true)

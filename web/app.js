@@ -53,6 +53,10 @@ const tw = (iso) => { if (!iso) return ""; const d = new Date(iso); if (isNaN(d)
 const STATE = { idle: "閒置", busy: "工作中", waiting: "等待中", frozen: "凍結", sleeping: "睡著", waking: "叫醒中", unknown: "" };
 const DELIVERY = { queued: "排隊中", waking: "叫醒中", sending: "送出中", delivered: "已送達，等回覆", replied: "已回覆", failed: "失敗", cancelled: "已取消" };
 const PROVIDER = { claude: "Claude", codex: "Codex", antigravity: "Antigravity" };
+// 對使用者只顯示平台已判讀的「忙碌中／已完成」；不要把底層掃描到的一瞬 idle 當成工作已結束。
+const executionState = (c) => (c?.executionState?.state === "working" || ["busy", "waking"].includes(c?.state)) ? "working" : "completed";
+const executionLabel = (c) => executionState(c) === "working" ? "忙碌中" : "已完成";
+const modelLabel = (c) => c?.model ? `${c.model}${c.reasoningEffort ? `・${String(c.reasoningEffort).replace(/^./, (x) => x.toUpperCase())}` : ""}` : "預設模型";
 const projectModelLabel = (conversation) => {
   const model = conversation.model || null;
   if (conversation.provider !== "antigravity") return model ? `模型 ${model}` : null;
@@ -98,6 +102,7 @@ const S = {
   conversationBackStack: [], // only links inside a chat add an entry; normal list navigation clears it
   msgs: new Map(),       // convId -> { items: [], hasOlder, loaded }
   questions: new Map(),  // convId -> platform decisions eligible for this conversation
+  questionDrafts: new Map(), // key=question id；背景輪詢重繪時不遺失正在輸入的回答
   questionRefreshAt: new Map(),
   questionRequests: new Map(),
   questionsExpanded: false,
@@ -243,10 +248,10 @@ function renderList() {
       navigator.clipboard.writeText(c.hubId).then(() => banner(`已複製 ${c.hubId}`)).catch(() => banner("無法複製編號"));
     };
     list.append(el("button", { class: "row" + (unread ? " unread" : "") + (S.open?.type === "conv" && S.open.id === c.id ? " active" : ""), onclick: () => openConv(c.id) },
-      el("div", { class: "row-top" }, unread ? el("span", { class: "unread-dot", "aria-label": "有未讀通知" }) : null, el("span", { class: `prov ${c.provider}` }, PROVIDER[c.provider] || c.provider), el("span", { class: "row-title" }, c.title), el("span", { class: "state " + c.state }, STATE[c.state] ?? c.state), unread ? el("span", { class: "badge unread-badge" }, `未讀 ${unread}`) : null),
+      el("div", { class: "row-top" }, unread ? el("span", { class: "unread-dot", "aria-label": "有未讀通知" }) : null, el("span", { class: `prov ${c.provider}` }, PROVIDER[c.provider] || c.provider), el("span", { class: "row-title" }, c.title), el("span", { class: "state " + executionState(c) }, executionLabel(c)), unread ? el("span", { class: "badge unread-badge" }, `未讀 ${unread}`) : null),
       c.hubId ? el("span", { class: "hub-id", title: "長按（或按右鍵）複製固定對話編號", oncontextmenu: copyHubId }, c.hubId) : null,
       el("div", { class: "muted small" }, c.lastUserMessageAt ? tw(c.lastUserMessageAt) : "尚無本人訊息", c.group ? `・${c.group}` : ""),
-      c.model ? el("div", { class: "muted small" }, `模型 ${c.model}`, c.modelTier ? el("b", { class: "tier tier-" + c.modelTier }, `・${c.modelTier}`) : null) : null,
+      c.model ? el("div", { class: "muted small" }, `模型 ${modelLabel(c)}`, c.modelTier ? el("b", { class: "tier tier-" + c.modelTier }, `・${c.modelTier}`) : null) : null,
       contextMeter(c.contextTokens)));
   };
   if (S.convListMode === "group") {
@@ -299,7 +304,7 @@ function renderChatHead() {
     if (!navigator.clipboard?.writeText) return banner("這個瀏覽器無法複製編號");
     try { await navigator.clipboard.writeText(c.hubId); banner(`已複製 ${c.hubId}`); } catch { banner("無法複製編號"); }
   } : null;
-  $("#chat-state").textContent = `${PROVIDER[c.provider] || c.provider}${c.model ? `・${c.model}` : ""}・${STATE[c.state] ?? c.state}`;
+  $("#chat-state").textContent = `${PROVIDER[c.provider] || c.provider}${c.model ? `・${modelLabel(c)}` : ""}・${executionLabel(c)}`;
   $("#fresh-btn").classList.toggle("hidden", c.provider !== "claude");
   renderAdminButton();
   $("#model-btn").classList.toggle("hidden", !["antigravity", "codex", "claude"].includes(c.provider));
@@ -339,11 +344,15 @@ $("#model-btn").addEventListener("click", async () => {
   try {
     const models = await loadProviderModels(c.provider);
     const dlg = el("dialog", { class: "file-dialog" });
-    const choices = models.map((m) => el("option", { value: m.id, selected: m.id === (c.model || (c.provider === "claude" ? "sonnet" : null)) }, m.name || m.id));
+    const currentId = c.model || (c.provider === "claude" ? "sonnet" : null);
+    const current = currentId ? models.find((m) => m.id === currentId) : null;
+    const currentLabel = current?.name || modelLabel(c);
+    const choices = models.map((m) => el("option", { value: m.id }, m.name || m.id));
     // Codex API 需要明確模型；只有 Antigravity 支援空值回到其預設模型。
-    const select = el("select", {}, ...(c.provider === "antigravity" ? [el("option", { value: "" }, "預設模型")] : []), ...choices);
+    const select = el("select", {}, ...(c.provider === "antigravity" ? [el("option", { value: "" }, "預設模型")] : []), ...(currentId && !current ? [el("option", { value: "", selected: true, disabled: true }, `目前使用：${currentLabel}（不在可切換清單）`)] : []), ...choices);
+    if (current) select.value = current.id;
     const close = () => { dlg.close(); dlg.remove(); };
-    dlg.append(el("div", { class: "file-head" }, el("b", {}, `切換 ${PROVIDER[c.provider]} 模型`), el("button", { onclick: close }, "取消")), el("div", { class: "file-body" }, select, el("button", { class: "primary", onclick: async () => { try { await api("POST", `/app/v1/conversations/${encodeURIComponent(c.id)}/model`, { body: { model: select.value } }); c.model = select.value || null; renderChatHead(); close(); banner(c.provider === "claude" ? "已切換（正在工作的話會等做完再切；下一則訊息會用新模型重新讀上下文）" : "模型已切換，下一則訊息起生效"); } catch (e) { banner(e.message); } } }, "套用")));
+    dlg.append(el("div", { class: "file-head" }, el("b", {}, `切換 ${PROVIDER[c.provider]} 模型`), el("button", { onclick: close }, "取消")), el("div", { class: "file-body" }, el("div", { class: "muted small" }, `目前：${currentLabel}`), select, el("button", { class: "primary", onclick: async () => { if (!select.value) return banner("請先明確選擇要切換的新模型"); try { await api("POST", `/app/v1/conversations/${encodeURIComponent(c.id)}/model`, { body: { model: select.value } }); c.model = select.value || null; renderChatHead(); close(); banner(c.provider === "claude" ? "已切換（正在工作的話會等做完再切；下一則訊息會用新模型重新讀上下文）" : "模型已切換，下一則訊息起生效"); } catch (e) { banner(e.message); } } }, "套用")));
     document.body.append(dlg); dlg.showModal();
   } catch (e) { banner(e.message); }
 });
@@ -391,6 +400,8 @@ async function loadQuestions(id, force = false) {
 function renderChatQuestions() {
   const box = $("#chat-questions"), c = conv();
   const questions = c ? (S.questions.get(c.id) || []) : [];
+  // 輪詢剛好在打字時，也先把 DOM 裡尚未觸發 input 事件的文字收回草稿。
+  box.querySelectorAll("input[data-question-id]").forEach((input) => S.questionDrafts.set(input.dataset.questionId, input.value));
   box.innerHTML = "";
   box.classList.toggle("hidden", !questions.length);
   if (!questions.length) return;
@@ -407,7 +418,10 @@ function renderChatQuestions() {
     if (q.next) card.append(el("div", { class: "muted small" }, `回答後：${q.next}`));
     if ((q.files || []).length) card.append(el("div", { class: "muted small" }, `相關檔案：${q.files.join("、")}`));
     for (const option of q.options || []) card.append(el("button", { class: "opt", onclick: () => answerConversationQuestion(q.id, option) }, option));
-    const input = el("input", { placeholder: "或自行回答" });
+    const draftKey = String(q.id);
+    const input = el("input", { placeholder: "或自行回答", "data-question-id": draftKey });
+    input.value = S.questionDrafts.get(draftKey) || "";
+    input.addEventListener("input", () => S.questionDrafts.set(draftKey, input.value));
     card.append(el("div", { class: "row-inline" }, input, el("button", { class: "primary", onclick: () => { const text = input.value.trim(); if (text) answerConversationQuestion(q.id, text); } }, "送出")));
     box.append(card);
   }
@@ -417,6 +431,7 @@ async function answerConversationQuestion(id, answer) {
   const c = conv(); if (!c || !answer?.trim()) return;
   try {
     await api("POST", `/app/v1/decisions/${id}/answer`, { body: { answer: answer.trim(), conversationId: c.id } });
+    S.questionDrafts.delete(String(id));
     banner("已送出回答，由目前對話接手");
     await loadQuestions(c.id, true);
     loadNewer(c.id);
@@ -701,22 +716,31 @@ function renderMessages(scroll) {
   if (!m) return;
   if (m.hasOlder) box.append(el("button", { class: "older", onclick: loadOlder }, "載入較早的訊息"));
   else if (!m.loaded) box.append(el("div", { class: "muted pad" }, "載入中…"));
-  // AI 工作過程（沒有 final 的 AI 訊息、事件）收合成一列
+  // 與手機 App 同規則：連續兩則以上的中間步驟收成可展開卡；只有一則仍以小泡泡顯示。
   let work = [];
   const flush = () => {
     if (!work.length) return;
+    if (work.length < 2) {
+      for (const x of work) box.append(bubble(x, id));
+      work = [];
+      return;
+    }
     const key = `${id}:${work[0].seq}`;
     const tools = work.reduce((n, x) => n + (x.toolCount || 0), 0);
     const open = S.expanded.has(key);
+    const msgs = work.filter((x) => x.kind !== "event");
+    const last = msgs.at(-1) || work.at(-1);
+    const updatedAt = tw(last.at);
+    const summary = (last.text || "").split("\n").map((line) => line.trim()).find(Boolean)?.slice(0, 100) || "";
     const head = el("button", { class: "work", onclick: () => { open ? S.expanded.delete(key) : S.expanded.add(key); renderMessages(false); } },
-      `${open ? "▾" : "▸"} 工作過程 ${work.length} 則${tools ? `・工具 ${tools} 次` : ""}`, open ? "" : el("span", { class: "muted" }, `：${(work.at(-1).text || "").split("\n")[0].slice(0, 60)}`));
+      el("span", { class: "work-arrow" }, open ? "▾" : "▸"), el("span", { class: "work-body" }, el("span", { class: "work-title" }, `AI 工作過程・${msgs.length} 則${tools ? `・工具 ${tools} 次` : ""}${updatedAt ? `・${updatedAt}` : ""}`), !open && summary ? el("span", { class: "work-summary" }, summary) : null));
     box.append(head);
     if (open) for (const x of work) box.append(bubble(x, id));
     work = [];
   };
   for (let index = 0; index < m.items.length; index += 1) {
     const it = m.items[index];
-    const process = (it.role === "assistant" && !it.final && !/傳送檔案：/.test(it.text || "")) || it.kind === "event";
+    const process = ((it.role === "assistant" && !it.final) || it.kind === "event") && !/傳送檔案：/.test(it.text || "");
     if (process) { work.push(it); continue; }
     flush();
     if (it.kind === "media") {
@@ -739,7 +763,7 @@ function renderMessages(scroll) {
     box.append(el("div", { class: "line right" }, b));
   }
   const c = conv();
-  if (c && (c.state === "busy" || c.state === "waking")) box.append(el("div", { class: "working" }, c.state === "waking" ? "叫醒中…" : "AI 工作中…"));
+  if (c && executionState(c) === "working") box.append(el("div", { class: "working" }, "AI 忙碌中…"));
   if (followBottom) box.scrollTop = box.scrollHeight;
   else if (previousScrollTop != null) box.scrollTop = Math.min(previousScrollTop, Math.max(0, box.scrollHeight - box.clientHeight));
 }
@@ -948,10 +972,13 @@ function renderAdminButton() {
 function renderAdminInfo() {
   const c = S.conversations.find((x) => x.id === S.steward);
   // 已經有管理員就給「打開」，沒有才給「建立」
-  $("#admin-open").classList.toggle("hidden", !c);
-  $("#admin-create").classList.toggle("hidden", Boolean(S.steward));
-  $("#admin-open span").textContent = `目前：${c?.title || S.steward}`;
-  $("#admin-create span").textContent = "還沒指定。也可以打開一個對話按「設為管理員」";
+  const open = $("#admin-open"), create = $("#admin-create");
+  if (open && create) {
+    open.classList.toggle("hidden", !c);
+    create.classList.toggle("hidden", Boolean(S.steward));
+    $("#admin-open span").textContent = `目前：${c?.title || S.steward}`;
+    $("#admin-create span").textContent = "還沒指定。也可以打開一個對話按「設為管理員」";
+  } else $("#admin-info") && ($("#admin-info").textContent = S.steward ? `目前：${c?.title || S.steward}` : "還沒指定管理員對話");
 }
 async function refreshSteward() {
   try { S.steward = (await api("GET", "/app/v1/steward")).body.steward; } catch {}
@@ -966,7 +993,7 @@ $("#admin-btn").addEventListener("click", () => {
   const c = conv(); if (!c || !confirm(`把「${c.title}」設為管理員對話？平台會傳一則訊息告訴它職責。`)) return;
   setSteward({ id: c.id }, banner);
 });
-$("#admin-open").addEventListener("click", () => { $("#menu-dialog").close(); setTab("conversations"); openConv(S.steward); });
+$("#admin-open")?.addEventListener("click", () => { $("#menu-dialog").close(); setTab("conversations"); openConv(S.steward); });
 $("#admin-create").addEventListener("click", async () => {
   if (!confirm("建立一個新的 Claude 對話當管理員？會使用一些 Claude 額度。")) return;
   const btn = $("#admin-create"); btn.disabled = true; btn.querySelector("span").textContent = "建立中…";
@@ -1030,7 +1057,7 @@ document.addEventListener("click", (e) => {
 // ---------- 其他 ----------
 let bannerTimer = null;
 function banner(text) { const b = $("#banner"); b.textContent = text; b.classList.remove("hidden"); clearTimeout(bannerTimer); bannerTimer = setTimeout(() => b.classList.add("hidden"), 6000); }
-function setOffline(off) { document.body.classList.toggle("offline", off); if (S.open?.type === "conv") { const c = conv(); $("#chat-state").textContent = off ? "連不上平台，重試中" : c ? `${PROVIDER[c.provider] || c.provider}・${STATE[c.state] ?? c.state}` : ""; } }
+function setOffline(off) { document.body.classList.toggle("offline", off); if (S.open?.type === "conv") { const c = conv(); $("#chat-state").textContent = off ? "連不上平台，重試中" : c ? `${PROVIDER[c.provider] || c.provider}・${executionLabel(c)}` : ""; } }
 
 let timers = [];
 function start() {

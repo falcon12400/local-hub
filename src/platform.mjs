@@ -3,19 +3,9 @@ import { execFile, execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { cfgPath } from "./config-path.mjs";
 
 export const WIN = process.platform === "win32";
 const exists = (f) => Boolean(f) && fs.existsSync(f);
-
-// 個人的資料夾位置放在使用者自己的 data/config/paths.json（不進程式碼、不進 GitHub）：
-//   { "workRoot": "...", "sharedDir": "...", "codexHome": "..." }  都可省略；優先序：環境變數 > paths.json > 預設
-const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-export function pathsConfig() {
-  try { return JSON.parse(fs.readFileSync(cfgPath(process.env.HUB_DATA || path.join(PROJECT_ROOT, "data"), "paths.json"), "utf8").replace(/^\uFEFF/, "")); } catch { return {}; }
-}
-const configured = (key) => { const v = pathsConfig()[key]; return typeof v === "string" && v.trim() ? v.trim() : null; };
 
 // Windows：npm 裝的 claude.cmd 旁邊才是真正的 claude.exe（直接 spawn "claude" 找不到）
 const fromShims = (out) => String(out).split(/\r?\n/).filter(Boolean)
@@ -35,13 +25,13 @@ export function findClaudeSync() {
 export function findCodexUnix() {
   return [process.env.CODEX_EXE, "/Applications/Codex.app/Contents/Resources/codex", "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex", "/opt/homebrew/bin/codex", "/usr/local/bin/codex", path.join(os.homedir(), ".local", "bin", "codex")].find(exists) || null;
 }
-export const codexHomeDir = () => process.env.CODEX_HOME || configured("codexHome") || path.join(os.homedir(), ".codex");
+export const codexHomeDir = () => process.env.CODEX_HOME || (WIN && exists("E:\\Projects\\CodexHome") ? "E:\\Projects\\CodexHome" : path.join(os.homedir(), ".codex"));
 export const claudeHomeDir = () => process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude");
 export const agyExePath = () => process.env.AGY_EXE || (WIN
   ? path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local"), "agy", "bin", "agy.exe")
   : path.join(os.homedir(), ".local", "bin", "agy"));
 // 平台自己放工作資料夾的地方
-export const workRoot = () => process.env.HUB_WORK_ROOT || configured("workRoot") || path.join(os.homedir(), "local-hub-work");
+export const workRoot = () => process.env.HUB_WORK_ROOT || (WIN && exists("E:\\Projects") ? "E:\\Projects" : path.join(os.homedir(), "local-hub-work"));
 
 // Mac／Linux 的程序表（pid、父 pid、名稱、記憶體 MB、完整指令）
 export function unixProcessTable() {
@@ -51,9 +41,6 @@ export function unixProcessTable() {
       .map((m) => ({ pid: +m[1], ppid: +m[2], ws: Math.round(+m[3] / 1024), name: path.basename(m[4].split(" ")[0]), command: m[4] })));
   }));
 }
-
-// 開 Claude 前要求的最少可用記憶體。Mac 會壓縮記憶體、可用量本來就偏低，8 GB 機型常在 2 GB 以下
-export const defaultMinFreeMB = () => (process.platform === "darwin" ? 1024 : 2048);
 
 // 同名程式加總，取最吃記憶體的前幾名
 export function topByName(rows, count = 10) {
@@ -94,5 +81,5 @@ export async function killTree(pid) {
 }
 
 // 對話之間共用的規範、工作紀錄、記憶資料夾，與新對話要先讀的入口文件（沒有就不提）
-export const sharedDir = () => process.env.HUB_SHARED_DIR || configured("sharedDir") || path.join(workRoot(), "shared-notes");
+export const sharedDir = () => process.env.HUB_SHARED_DIR || (WIN && exists("D:\\VSCode\\conversation-management") ? "D:\\VSCode\\conversation-management" : path.join(workRoot(), "conversation-management"));
 export const startDocPath = () => { const f = path.join(os.homedir(), "Desktop", "AGENT-START-HERE.md"); return exists(f) ? f : null; };

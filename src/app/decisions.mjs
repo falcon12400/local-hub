@@ -4,13 +4,12 @@
 // 另外從專案重要檔案裡「在等誰／待決」之類的段落摘錄（唯讀），讓還沒登記的事也看得到。
 import fs from "node:fs";
 import path from "node:path";
-import { cfgPath } from "../config-path.mjs";
 
 export function createDecisions({ dataDir }) {
   const file = path.join(dataDir, "decisions.json");
   const load = () => { try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch { return { nextId: 1, items: [] }; } };
   const save = (d) => { fs.writeFileSync(file + ".tmp", JSON.stringify(d, null, 2)); fs.renameSync(file + ".tmp", file); };
-  const projectsList = () => { try { return JSON.parse(fs.readFileSync(cfgPath(dataDir, "projects.json"), "utf8")).projects || []; } catch { return []; } };
+  const projectsList = () => { try { return JSON.parse(fs.readFileSync(path.join(dataDir, "projects.json"), "utf8")).projects || []; } catch { return []; } };
 
   // 專案可以用 id、名稱，或負責對話（claude:名稱／codex:threadId／對話名稱）指定
   function resolveProject(key, from) {
@@ -47,19 +46,21 @@ export function createDecisions({ dataDir }) {
     if (!question) return { code: 400, error: "需要 body（或舊欄位 question）" };
     if (question.length > 2000) return { code: 400, error: "body 最多 2000 字" };
     if (!["decision", "task", "note"].includes(kind)) return { code: 400, error: "kind 必須是 decision、task 或 note" };
-    let p = resolveProject(project, from);
-    // 沒有歸屬專案（也相容舊的「-」）時，只顯示在提問對話的頁面上方。
-    if (!p && (!String(project || "").trim() || String(project).trim() === "-" || !projectsList().length)) p = { id: null, name: null, conversations: [] };
-    if (!p) return { code: 404, error: "找不到專案（用專案名稱、id，或負責對話指定）" };
     const fromId = String(from || "").trim();
+    const projectKey = String(project || "").trim();
+    // 相容舊呼叫：沒明講專案時，已屬於某專案的對話仍自動掛回原專案；完全未歸類才是無專案問題。
+    const p = resolveProject(projectKey, fromId);
+    if (projectKey && !p) return { code: 404, error: "找不到專案（用專案名稱、id，或負責對話指定）" };
+    // 不屬於專案的問題仍可問；它只會在發問對話顯示，不能由其他對話接手。
     const conv = /^(claude|codex|agy):/.test(fromId) ? fromId
-      : (p.conversations || []).find((c) => c === `claude:${fromId}` || c === `codex:${fromId}`) || (fromId ? `claude:${fromId}` : null);
+      : (p?.conversations || []).find((c) => c === `claude:${fromId}` || c === `codex:${fromId}`) || (fromId ? `claude:${fromId}` : null);
     if (!conv) return { code: 400, error: "需要 from（提問的對話，答案會送回去）" };
     const d = load();
     const assigneeId = assignee ? convId(assignee) : null;
+    if (assigneeId && !p) return { code: 400, error: "沒有專案的問題不能指定其他對話接手" };
     if (assigneeId && !(p.conversations || []).includes(assigneeId)) return { code: 400, error: "assignee 必須是這個專案的負責對話" };
     const now = new Date().toISOString();
-    const item = { id: d.nextId++, projectId: p.id, kind, title: String(title || question.split(/\r?\n/, 1)[0]).trim().slice(0, 120) || "未命名事項", body: question, from: conv, assignee: assigneeId, question, options: (Array.isArray(options) ? options : [options]).map(String).filter(Boolean).slice(0, 8), status: kind === "decision" ? "waiting-user" : "in-progress", createdAt: now, answer: null, answeredAt: null, comments: [], notes: [], history: [],
+    const item = { id: d.nextId++, projectId: p?.id || null, kind, title: String(title || question.split(/\r?\n/, 1)[0]).trim().slice(0, 120) || "未命名事項", body: question, from: conv, assignee: assigneeId, question, options: (Array.isArray(options) ? options : [options]).map(String).filter(Boolean).slice(0, 8), status: kind === "decision" ? "waiting-user" : "in-progress", createdAt: now, answer: null, answeredAt: null, comments: [], notes: [], history: [],
       // 讓別的對話能接手（使用者）：背景、回答後要做什麼、相關檔案
       background: String(background || "").trim().slice(0, 1500) || null, next: String(next || "").trim().slice(0, 1000) || null, files: (Array.isArray(files) ? files : [files]).map((f) => String(f || "").trim()).filter(Boolean).slice(0, 10) };
     d.items.push(item); save(d);

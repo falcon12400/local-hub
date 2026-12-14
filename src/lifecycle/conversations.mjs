@@ -19,25 +19,10 @@ import { claudeModelFromFlags } from "../model-tier.mjs";
 import { claudeAttachSend } from "../relay/deliver.mjs";
 import { createAliases } from "../app/aliases.mjs";
 import { historyUrl } from "../history.mjs";
-import { findClaude, claudeHomeDir, codexHomeDir, workRoot, sharedDir, startDocPath, availableMemoryMB, defaultMinFreeMB } from "../platform.mjs";
-import { STATUS_LINE, ASK_LINE } from "../app/reply-codes.mjs";
-import { cfgPath } from "../config-path.mjs";
+import { findClaude, claudeHomeDir, codexHomeDir, workRoot, sharedDir, startDocPath, availableMemoryMB } from "../platform.mjs";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const claudeConfigDir = claudeHomeDir();
-
-// claude --bg 只要有一個 --add-dir 沒被使用者信任就整個失敗：拿掉那一個再試，不要求使用者多信任資料夾
-export async function startWithoutUntrusted(run, flags, { home = os.homedir(), log = () => {} } = {}) {
-  const norm = (p) => { let s = path.resolve(p.replace(/^~(?=$|[\\/])/, home)); try { s = fs.realpathSync(s); } catch {} return process.platform === "win32" ? s.toLowerCase() : s; };
-  for (;;) {
-    const r = await run(flags);
-    const bad = r.code !== 0 && String(r.out).replace(/\x1b\[[0-9;]*m/g, "").match(/Added folder not trusted:\s*(.+?)(?:\.\s+Leave out|\r?\n|$)/)?.[1];
-    const i = bad ? flags.findIndex((f, n) => f === "--add-dir" && flags[n + 1] && norm(flags[n + 1]) === norm(bad.trim())) : -1;
-    if (i < 0) return { r, flags };
-    log(`沒信任過的資料夾不帶，重試：${flags[i + 1]}`);
-    flags = [...flags.slice(0, i), ...flags.slice(i + 2)];
-  }
-}
 
 export function createConversations({ dataDir, logsDir, configPath, enqueuePlatformMessage }) {
   const statePath = path.join(dataDir, "conversations.json");
@@ -176,7 +161,7 @@ export function createConversations({ dataDir, logsDir, configPath, enqueuePlatf
   }
   const aliases = createAliases({ dataDir });
   function partnerNote(convId) {
-    const projects = readJson(cfgPath(dataDir, "projects.json"), { projects: [] }).projects || [];
+    const projects = readJson(path.join(dataDir, "projects.json"), { projects: [] }).projects || [];
     const mine = projects.filter((p) => (p.conversations || []).includes(convId));
     const parts = [];
     for (const p of mine) {
@@ -188,27 +173,24 @@ export function createConversations({ dataDir, logsDir, configPath, enqueuePlatf
       });
       if (others.length) parts.push(`專案「${p.name || p.id}」還有：${others.join("、")}${(p.uncertain || []).length ? `（專案表標記待確認：${p.uncertain.join("、")}）` : ""}`);
     }
-    const memRoot = (readJson(cfgPath(dataDir, "app-config.json"), {}).memory || {}).root || path.join(sharedDir(), "記憶");
+    const memRoot = (readJson(path.join(dataDir, "app-config.json"), {}).memory || {}).root || path.join(sharedDir(), "記憶");
     const memFiles = mine.map((p) => path.join(memRoot, "專案", `${String(p.name || p.id).replace(/[\\/:*?"<>|\x00-\x1f]/g, "_").slice(0, 60)}.md`)).filter((f) => fs.existsSync(f));
     if (memFiles.length) parts.push(`專案記憶：${memFiles.join("、")}（工作資料夾有 CLAUDE.md 的話已自動載入；沒有就請讀）`);
     return parts.length ? `【一起負責的對話】${parts.join("；")}。需要協作時經平台傳訊（local-hub send），並確認你的工作紀錄與自動記憶都有寫到這些合作對象與目前分工。` : "";
   }
 
-  const statusRule = () => (readJson(cfgPath(dataDir, "app-config.json"), {}).memory?.enabled === false ? STATUS_LINE : "") + ` ⏎ ${ASK_LINE} ⏎ `;
-
   function openingMessage(c, userText, userMessageId = null) {
     const cfg = config().wake || {};
     let files = (cfg.contextFiles || {})[c.name] || [];
     if (!files.length) {
-      // 和建立對話時告訴它的位置一致
-      const wl = path.join(config().newConversation?.workLogDir || path.join(sharedDir(), "claude-handover"), `${c.name}-Claude工作紀錄.md`);
+      const wl = path.join("D:/VSCode/conversation-management/claude-handover", `${c.name}-Claude工作紀錄.md`);
       if (fs.existsSync(wl)) files = [wl];
     }
     const hist = [c.sessionId, ...(c.sessionHistory || [])].filter(Boolean).slice(0, 3).map((s) => s.slice(0, 8)).join("、");
     // 舊紀錄的逐字稿頁面（給使用者在對話裡點過去看；wake.historyBaseUrl 可改成手機能開的網址）
     const link = historyUrl(cfg.historyBaseUrl, c.name);
     return `【平台例行：叫醒】這是新的上下文（舊對話紀錄保留，sessionId ${hist}，需要細節時依上下文摘要的「怎麼查」查詢，不要整份讀進來；使用者可在 ${link} 看完整逐字稿）。` +
-      (files.length ? `請先讀：${files.join("、")}。` : "請先讀你的工作紀錄（上下文摘要）與它列出的必讀檔。") + partnerNote(`claude:${c.name}`) + statusRule() +
+      (files.length ? `請先讀：${files.join("、")}。` : "請先讀你的工作紀錄（上下文摘要）與它列出的必讀檔。") + partnerNote(`claude:${c.name}`) +
       // 唯讀待決策是從文件「在等誰／待決」段落摘錄的，叫醒時順手清（使用者）
       "順手把工作紀錄／專案文件裡「在等誰／待決」段落中已解決或已過時的條目刪掉（不確定的保留）。" +
       // 「（local-hub #N）」讓手機 App 的時間軸把這則當成使用者那則訊息（timeline.parseHead）
@@ -237,7 +219,7 @@ export function createConversations({ dataDir, logsDir, configPath, enqueuePlatf
     if (c.pid) { saveState(state); return { result: "already-awake", sessionId: c.sessionId }; }
     if (c.lastWakeAt && Date.now() - Date.parse(c.lastWakeAt) < cd * 1000) { saveState(state); return { result: "failed", reason: `冷卻中（${cd} 秒內剛叫醒過）` }; }
     // 記憶體檢查（沿用 keeper 規則）
-    const mv = memoryVerdict({ freeMB: availableMemoryMB(), minFreeMB: config().minFreeMemoryMB ?? defaultMinFreeMB(), daemonLow: recentLowMemory(readDaemonTail(), Date.now(), 15) });
+    const mv = memoryVerdict({ freeMB: availableMemoryMB(), minFreeMB: config().minFreeMemoryMB ?? 2048, daemonLow: recentLowMemory(readDaemonTail(), Date.now(), 15) });
     if (!mv.ok) { saveState(state); log(`「${c.name}」記憶體不足，暫不叫醒：${mv.reason}`); return { result: "deferred-memory", reason: mv.reason }; }
     if (rows.some((r) => r.pid && r.name === c.name)) { saveState(state); return { result: "failed", reason: "有同名對話在跑，可能是副本，不動作" }; }
     const info = summarize(c.sessionId);
@@ -443,12 +425,11 @@ export function createConversations({ dataDir, logsDir, configPath, enqueuePlatf
   }
 
   // 建立全新的背景對話（2026-11-24 使用者「從手機開新對話」）。
-  // 在 newConversation.root（預設 C:\Projects\ClaudeSessions）下建資料夾，用 newConversation.flags 啟動 claude --bg，
+  // 在 newConversation.root（預設 E:\Projects\ClaudeSessions）下建資料夾，用 newConversation.flags 啟動 claude --bg，
   // 第一則訊息是使用者的話＋平台規則（建立工作紀錄），登記到 idle.noFreeze，並通知 newConversation.notify（預設 MyPC 對話管理）登記專案表。
   const NAME_RE = /^[^\x00-\x1f"\\/:*?<>|]{1,40}$/;
   const FOLDER_RE = /^[a-z0-9][a-z0-9-]{1,40}$/;
-  // 桌面只有放了共用入口文件時才開給新對話
-  const DEFAULT_FLAGS = ["--permission-mode", "auto", "--remote-control", ...(startDocPath() ? ["--add-dir", path.join(os.homedir(), "Desktop")] : []), "--add-dir", sharedDir(), "--add-dir", workRoot(), "--model", "sonnet"];
+  const DEFAULT_FLAGS = ["--permission-mode", "auto", "--remote-control", "--add-dir", path.join(os.homedir(), "Desktop"), "--add-dir", sharedDir(), "--add-dir", workRoot(), "--model", "sonnet"];
   // Claude CLI 的穩定別名；既有背景對話不能用 --resume --model 切換（會產生副本），改用 setModel（閒置時打 /model）。
   const CLAUDE_MODELS = [
     { id: "sonnet", name: "Sonnet（預設，一般工作建議）" },
@@ -475,18 +456,18 @@ export function createConversations({ dataDir, logsDir, configPath, enqueuePlatf
       if (!rows) return { result: "failed", code: 503, reason: "claude agents 讀取失敗" };
       if (rows.some((r) => r.name === name)) return { result: "failed", code: 409, reason: "已經有同名的 Claude 對話" };
       try { if (fs.existsSync(dir) && fs.readdirSync(dir).length) return { result: "failed", code: 409, reason: `資料夾 ${dir} 已存在且不是空的` }; } catch {}
-      const mv = memoryVerdict({ freeMB: availableMemoryMB(), minFreeMB: cfgAll.minFreeMemoryMB ?? defaultMinFreeMB(), daemonLow: recentLowMemory(readDaemonTail(), Date.now(), 15) });
+      const mv = memoryVerdict({ freeMB: availableMemoryMB(), minFreeMB: cfgAll.minFreeMemoryMB ?? 2048, daemonLow: recentLowMemory(readDaemonTail(), Date.now(), 15) });
       fs.mkdirSync(dir, { recursive: true });
       const flags = [...(Array.isArray(nc.flags) ? nc.flags : DEFAULT_FLAGS)];
       const mi = flags.indexOf("--model"); if (mi >= 0) flags.splice(mi, 2, "--model", model); else flags.push("--model", model);
       for (let i = flags.length - 2; i >= 0; i--) if (flags[i] === "--add-dir" && !fs.existsSync(flags[i + 1])) flags.splice(i, 2); // 別台電腦沒有的資料夾不帶
       const logDir = nc.workLogDir || path.join(sharedDir(), "claude-handover");
       const startDoc = startDocPath(), rules = path.join(sharedDir(), "README.md");
-      const prompt = rolePrompt ? rolePrompt.replace(/\s*[\r\n]+\s*/g, " ⏎ ") + statusRule() : `【使用者本人經手機 App 建立的新對話】你是以背景模式（claude --bg）啟動的新 Claude 對話「${name}」，工作資料夾是 ${dir}（使用者主要從手機 local-hub App 和你對話，不看終端機）。` +
+      const prompt = rolePrompt ? rolePrompt.replace(/\s*[\r\n]+\s*/g, " ⏎ ") : `【使用者本人經手機 App 建立的新對話】你是以背景模式（claude --bg）啟動的新 Claude 對話「${name}」，工作資料夾是 ${dir}（使用者主要從手機 local-hub App 和你對話，不看終端機）。` +
         `這個對話由本機整合平台管理：被叫醒時可能開新對話、讀你的工作紀錄接手，所以請在 ${path.join(logDir, `${name}-Claude工作紀錄.md`)} 建立並維護工作紀錄（上下文摘要），重要決定都寫進去。` +
-        `${startDoc ? `開始前先讀共用入口 ${startDoc}（依任務決定要不要往下讀）` : "開始工作"}${project?.files?.length ? `，以及專案「${project.name}」的文件：${project.files.join("、")}` : ""}${project?.conversations?.length ? `；這個專案原本的負責對話：${project.conversations.join("、")}（需要協作時經平台傳訊）` : ""}${fs.existsSync(rules) ? `；共用規範在 ${rules}` : ""}；需要使用者決定時用 ask-user-decision skill。${statusRule()}使用者的第一則訊息：「${text.replace(/\s*[\r\n]+\s*/g, " ⏎ ")}」`;
+        `${startDoc ? `開始前先讀共用入口 ${startDoc}（依任務決定要不要往下讀）` : "開始工作"}${project?.files?.length ? `，以及專案「${project.name}」的文件：${project.files.join("、")}` : ""}${project?.conversations?.length ? `；這個專案原本的負責對話：${project.conversations.join("、")}（需要協作時經平台傳訊）` : ""}${fs.existsSync(rules) ? `；共用規範在 ${rules}` : ""}；需要使用者決定時用 ask-user-decision skill。使用者的第一則訊息：「${text.replace(/\s*[\r\n]+\s*/g, " ⏎ ")}」`;
       log(`建立新對話「${name}」（${requestedBy}）：${dir}${mv.ok ? "" : `；注意記憶體偏低：${mv.reason}`}`);
-      const { r } = await startWithoutUntrusted((f) => run(["--bg", "--name", name, ...f, prompt], dir, 90000), flags, { log });
+      const r = await run(["--bg", "--name", name, ...flags, prompt], dir, 90000);
       log(`claude --bg 輸出：code=${r.code} ${r.out.slice(0, 300)}`);
       const jobId = (r.out.match(/backgrounded\s*·\s*([0-9a-f]{8})/) || [])[1] || null;
       if (r.code !== 0 || !jobId) return { result: "failed", code: 502, reason: `啟動失敗：${r.out.slice(0, 200)}` };

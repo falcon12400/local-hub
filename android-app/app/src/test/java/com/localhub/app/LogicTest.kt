@@ -84,11 +84,11 @@ class LogicTest {
     }
 
     @Test fun onlyHttpsBaseUrl() {
-        assertTrue(Logic.validBaseUrl("https://mypc.example.ts.net:8706"))
+        assertTrue(Logic.validBaseUrl("https://local-hub.example.ts.net:8706"))
         assertFalse(Logic.validBaseUrl("http://mypc:8706"))
         assertFalse(Logic.validBaseUrl("https://example.com"))
-        assertFalse(Logic.validBaseUrl("https://evil@mypc.example.ts.net"))
-        assertFalse(Logic.validBaseUrl("https://mypc.example.ts.net/path"))
+        assertFalse(Logic.validBaseUrl("https://evil@local-hub.example.ts.net"))
+        assertFalse(Logic.validBaseUrl("https://local-hub.example.ts.net/path"))
         assertFalse(Logic.validBaseUrl("https://"))
     }
 

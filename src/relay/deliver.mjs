@@ -1,6 +1,6 @@
 // 自 agent-relay 移植（2026-11-19），內容未改。
 // 實際送出訊息的部分：Claude（模擬終端機執行 claude attach）與 Codex（codex queue）。
-// 依據：C:\Dev\other-project\docs\2026-11-12-claude-attach-test.md 的實測。
+// 依據：受管 Claude attach 的本機整合測試。
 // 安全：絕不送出 Esc（\x1b）或 Ctrl+C（\x03）；只用官方指令 claude attach、codex queue；不 resume、不 respawn。
 import { spawn, execFile } from "node:child_process";
 import fs from "node:fs";

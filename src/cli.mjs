@@ -31,7 +31,6 @@ import { fileURLToPath } from "node:url";
 import { ensureRunning, api } from "./launch-lib.mjs";
 import { createKeeper } from "./lifecycle/keeper.mjs";
 import { createProjectProgress } from "./app/project-progress.mjs";
-import { cfgPath } from "./config-path.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const cmd = process.argv[2] || "status";
@@ -42,7 +41,7 @@ else if (cmd === "status") out(await api("GET", "/api/lifecycle"));
 else if (cmd === "check") out(await api("POST", "/api/lifecycle/check"));
 else if (cmd === "reset-halt") out(await api("POST", "/api/lifecycle/reset-halt"));
 else if (cmd === "dry-run") {
-  const k = createKeeper({ dataDir: path.join(root, "data"), logsDir: path.join(root, "logs"), configPath: cfgPath(path.join(root, "data"), "lifecycle-config.json") });
+  const k = createKeeper({ dataDir: path.join(root, "data"), logsDir: path.join(root, "logs"), configPath: path.join(root, "data", "lifecycle-config.json") });
   out(await k.checkOnce({ forceDryRun: true }));
 } else if (["list", "wake", "fresh", "send", "ids", "relink"].includes(cmd)) {
   const fs = await import("node:fs");
@@ -192,11 +191,13 @@ else if (cmd === "dry-run") {
   out(rel);
 } else if (cmd === "pair") out(await api("POST", "/api/app/pairing"));
 else if (cmd === "open") {
-  // 在跑平台的電腦上打開網頁版（本機網址，不經 Tailscale），順便帶一次性配對碼
+  // 在跑平台的電腦上打開網頁版，順便帶一次性配對碼
+  const { readFileSync } = await import("node:fs");
   const { spawn } = await import("node:child_process");
-  const base = `http://127.0.0.1:${process.env.PORT || 8702}`;
+  const base = JSON.parse(readFileSync(new URL("../data/app-config.json", import.meta.url), "utf8").replace(/^\uFEFF/, "")).baseUrl;
+  if (!base) throw new Error("data/app-config.json 沒有 baseUrl（Tailscale 網址），先跑 node scripts/setup.mjs --apply");
   const pc = await api("POST", "/api/app/pairing");
-  const url = `${base}/web/${pc.code ? `#pair=${pc.code}` : ""}`;
+  const url = `${base.replace(/\/$/, "")}/web/${pc.code ? `#pair=${pc.code}` : ""}`;
   const [exe, args] = process.platform === "win32" ? ["rundll32", ["url.dll,FileProtocolHandler", url]] : [process.platform === "darwin" ? "open" : "xdg-open", [url]];
   spawn(exe, args, { stdio: "ignore", detached: true }).unref();
   out({ opened: `${base}/web/` });

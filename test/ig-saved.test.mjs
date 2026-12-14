@@ -297,12 +297,12 @@ test("貼文清單分批載入：尚未捲到底前不會提早判定無新項�
 
 test("貼文頁轉址為 /reels/（複數）時仍視為合法貼文頁", async () => {
   const m = mk({
-    list: () => ({ result: JSON.stringify({ url: COLL, flags: okFlags, items: [{ href: "https://www.instagram.com/reel/AbCdEfGhIjK/", alt: "alt R", src: "https://scontent.cdninstagram.com/t/R.jpg" }] }) }),
-    post: () => ({ result: JSON.stringify({ url: "https://www.instagram.com/reels/AbCdEfGhIjK/", ogDescription: '922 likes - someone_else on d: "範例說明文字".', ogImage: "https://scontent.cdninstagram.com/o/R.jpg", flags: okFlags }) }),
+    list: () => ({ result: JSON.stringify({ url: COLL, flags: okFlags, items: [{ href: "https://www.instagram.com/reel/DcKlrbeAp7T/", alt: "alt R", src: "https://scontent.cdninstagram.com/t/R.jpg" }] }) }),
+    post: () => ({ result: JSON.stringify({ url: "https://www.instagram.com/reels/DcKlrbeAp7T/", ogDescription: '922 likes - heynina_1226 on d: "羽球浪漫系列".', ogImage: "https://scontent.cdninstagram.com/o/R.jpg", flags: okFlags }) }),
   });
   const j = await run(m, { collectionUrl: COLL, limit: 1 });
   assert.equal(j.status, "done", j.reason);
-  assert.equal(j.result.items[0].caption, "範例說明文字");
+  assert.equal(j.result.items[0].caption, "羽球浪漫系列");
 });
 
 test("兩階段模式：list-only 一次掃完貼文網址清單，fetch-posts 直接逐篇抓不重捲收藏夾", async () => {

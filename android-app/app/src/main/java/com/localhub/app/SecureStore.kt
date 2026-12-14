@@ -4,6 +4,8 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -50,29 +52,88 @@ class SecureStore(private val context: Context) {
         String(c.doFinal(all, 12, all.size - 12), Charsets.UTF_8)
     } catch (_: Exception) { null }
 
-    data class Pairing(val baseUrl: String, val deviceId: String, val token: String)
+    /** A device-local registration.  serverId, rather than the display name or URL,
+     * is the boundary between two local-hub installations. */
+    data class Pairing(
+        val baseUrl: String,
+        val deviceId: String,
+        val token: String,
+        val serverId: String = "",
+        val serverName: String = "",
+        val addedAt: Long = System.currentTimeMillis(),
+    )
+
+    /** All known platforms.  Tokens remain individually encrypted with Keystore. */
+    fun servers(): List<Pairing> = runCatching {
+        val raw = prefs.getString("servers", null) ?: return@runCatching emptyList()
+        val a = JSONArray(raw)
+        buildList {
+            for (i in 0 until a.length()) {
+                val o = a.getJSONObject(i)
+                val token = o.optString("token").let(::decrypt)
+                val serverId = o.optString("serverId").trim()
+                if (token != null && serverId.isNotBlank()) add(Pairing(o.getString("baseUrl"), o.getString("deviceId"), token, serverId,
+                    o.optString("serverName"), o.optLong("addedAt", System.currentTimeMillis())))
+            }
+        }
+    }.getOrDefault(emptyList())
+
+    fun activeServerId(): String? = prefs.getString("activeServerId", null)
 
     fun load(): Pairing? {
+        val all = servers()
+        val active = activeServerId()
+        all.firstOrNull { it.serverId == active }?.let { return it }
+        all.firstOrNull()?.let { saveActive(it.serverId); return it }
+
+        // One-time compatibility migration from 0.27 and earlier.  The next
+        // successful /info refresh replaces this stable local placeholder.
         val base = prefs.getString("baseUrl", null) ?: return null
         val id = prefs.getString("deviceId", null) ?: return null
         val token = prefs.getString("token", null)?.let { decrypt(it) } ?: return null
-        return Pairing(base, id, token)
+        val legacy = Pairing(base, id, token, "legacy:$base", "目前平台")
+        save(legacy)
+        return legacy
     }
 
     fun save(p: Pairing) {
-        prefs.edit().putString("baseUrl", p.baseUrl).putString("deviceId", p.deviceId).putString("token", encrypt(p.token)).apply()
+        require(p.serverId.isNotBlank()) { "serverId is required" }
+        val next = (servers().filterNot { it.serverId == p.serverId } + p).sortedBy { it.addedAt }
+        val json = JSONArray().apply { next.forEach { s -> put(JSONObject().apply {
+            put("serverId", s.serverId); put("serverName", s.serverName); put("baseUrl", s.baseUrl)
+            put("deviceId", s.deviceId); put("token", encrypt(s.token)); put("addedAt", s.addedAt)
+        }) } }
+        prefs.edit().putString("servers", json.toString()).putString("activeServerId", p.serverId)
+            // Keep these fields while old builds exist; they also make a failed migration recoverable.
+            .putString("baseUrl", p.baseUrl).putString("deviceId", p.deviceId).putString("token", encrypt(p.token)).apply()
+    }
+
+    fun saveActive(serverId: String) { prefs.edit().putString("activeServerId", serverId).apply() }
+
+    fun remove(serverId: String) {
+        val remaining = servers().filterNot { it.serverId == serverId }
+        val json = JSONArray().apply { remaining.forEach { s -> put(JSONObject().apply {
+            put("serverId", s.serverId); put("serverName", s.serverName); put("baseUrl", s.baseUrl)
+            put("deviceId", s.deviceId); put("token", encrypt(s.token)); put("addedAt", s.addedAt)
+        }) } }
+        val editor = prefs.edit().putString("servers", json.toString()).remove("activeServerId")
+        val fallback = remaining.firstOrNull()
+        if (fallback == null) editor.remove("baseUrl").remove("deviceId").remove("token")
+        else editor.putString("baseUrl", fallback.baseUrl).putString("deviceId", fallback.deviceId).putString("token", encrypt(fallback.token))
+        editor.apply()
+        fallback?.let { saveActive(it.serverId) }
     }
 
     fun clear() {
-        prefs.edit().clear().apply()
-        outboxDir().deleteRecursively()
+        load()?.let { remove(it.serverId) }
     }
 
     /** 尚未完成送出的文字／附件中繼資料，使用配對權杖同一把 Keystore 金鑰保護。 */
-    fun loadOutbox(): String? = prefs.getString("outbox", null)?.let { decrypt(it) }
-    fun saveOutbox(json: String) { prefs.edit().putString("outbox", encrypt(json)).apply() }
-    fun loadReplyTimings(): String? = prefs.getString("replyTimings", null)?.let { decrypt(it) }
-    fun saveReplyTimings(json: String) { prefs.edit().putString("replyTimings", encrypt(json)).apply() }
+    private fun scopedKey(name: String): String = "$name.${load()?.serverId ?: "unpaired"}"
+    fun loadOutbox(): String? = prefs.getString(scopedKey("outbox"), null)?.let { decrypt(it) }
+    fun saveOutbox(json: String) { prefs.edit().putString(scopedKey("outbox"), encrypt(json)).apply() }
+    fun loadReplyTimings(): String? = prefs.getString(scopedKey("replyTimings"), null)?.let { decrypt(it) }
+    fun saveReplyTimings(json: String) { prefs.edit().putString(scopedKey("replyTimings"), encrypt(json)).apply() }
 
     /** 將分享進來的附件加密保存，避免 URI 權限消失後無法重送。 */
     fun stageOutboxAttachment(uploadId: String, source: java.io.InputStream, maxBytes: Long): String {
@@ -132,11 +193,12 @@ class SecureStore(private val context: Context) {
 
     private fun outboxDir() = File(context.filesDir, "outbox")
 
-    fun lastBaseUrl(): String = prefs.getString("baseUrl", null) ?: DEFAULT_BASE_URL
+    fun lastBaseUrl(): String = load()?.baseUrl ?: prefs.getString("baseUrl", null) ?: DEFAULT_BASE_URL
 
     companion object {
         private const val ALIAS = "localhub-pairing-v1"
-        // 預設網址留空：第一次由配對 QR 取得，之後存在手機裡（個人網址不寫進程式碼）
-        const val DEFAULT_BASE_URL = ""
+        // A QR code supplies the real address.  Keep this neutral so source builds
+        // never disclose the maintainer's tailnet or accidentally target it.
+        const val DEFAULT_BASE_URL = "https://local-hub.example.ts.net:8706"
     }
 }

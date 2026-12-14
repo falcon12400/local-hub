@@ -3,7 +3,7 @@
 //   conversations\<id>.pb 是加密的，不讀）。標題取第一則使用者訊息。
 // - 送訊：agy --print <訊息> --conversation <id>（不互動、回覆印在 stdout）。同一個對話一次只送一則（排隊）。
 //   實測：從 Node spawn 中文正常、續接時模型記得之前的往來；從 Git Bash 傳參數會壞掉（不要經過 bash）。
-// - 新對話的工作資料夾：C:\Projects\HubInbox\agy（附件也放這裡）；可用 app-config 的 agyWorkdir 改。
+// - 新對話的工作資料夾：E:\Projects\HubInbox\agy（附件也放這裡）；可用 app-config 的 agyWorkdir 改。
 // - 只讀 Antigravity 的檔案，不改。
 import fs from "node:fs";
 import path from "node:path";

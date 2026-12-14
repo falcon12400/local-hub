@@ -1,6 +1,6 @@
 // 專案記憶與共用記憶（2026-11-24 使用者）。
 // - 檔案：<root>\共用.md（所有 Claude 對話）、<root>\專案\<專案名>.md（每個專案一份）、<root>\變更紀錄.md、<root>\.history\（舊版備份）。
-//   root 預設 C:\Dev\shared-notes\記憶，可用 app-config 的 memory.root 改。
+//   root 由 app-config 的 memory.root 設定。
 // - 載入：平台把內容「產生」成 CLAUDE.md（不用 @import：背景對話遇到外部匯入的確認畫面會卡住）：
 //   共用 → <CLAUDE_CONFIG_DIR>\CLAUDE.md；專案 → 這個專案每個 Claude 對話的工作資料夾\CLAUDE.md。
 //   只覆寫平台自己產生的 CLAUDE.md（開頭有標記）；別人寫的不碰。Claude Code 在開對話（含 /clear、叫醒開新對話）時讀 CLAUDE.md。
@@ -15,7 +15,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawn, execFile } from "node:child_process";
 
-import { checkReply, missingPolicy, reminderText, renderRules, askReminderText, parseCodes } from "./reply-codes.mjs";
+import { checkReply, missingPolicy, reminderText, renderRules } from "./reply-codes.mjs";
 import { findClaude, sharedDir } from "../platform.mjs";
 const MARK = "<!-- local-hub:generated-memory -->";
 const safeName = (s) => String(s).replace(/[\\/:*?"<>|\x00-\x1f]/g, "_").slice(0, 60);
@@ -23,7 +23,7 @@ const readText = (f) => { try { return fs.readFileSync(f, "utf8").replace(/^\uFE
 const writeAtomic = (f, s) => { fs.mkdirSync(path.dirname(f), { recursive: true }); const t = `${f}.${process.pid}.tmp`; fs.writeFileSync(t, s); fs.renameSync(t, f); };
 
 // 2026-11-24 使用者：每則回覆都必須有旗標（沒有要記的也寫「📝 記憶：無」）；平台發現某則回覆沒有旗標，就請它補上並提醒之後每則都要（remind）。
-export function createMemory({ dataDir, projects, timeline, convState, config, log = () => {}, runModel = null, remind = null, hasOpenQuestion = () => true }) {
+export function createMemory({ dataDir, projects, timeline, convState, config, log = () => {}, runModel = null, remind = null }) {
   const cfg = () => {
     const c = config().memory || {};
     return {
@@ -111,7 +111,7 @@ ${renderRules()}
       }
     }
     // 不寫進「家目錄、磁碟根目錄、或包含其他對話資料夾的上層資料夾」：Claude Code 會往上層讀 CLAUDE.md，會漏到別的對話
-    //（2026-11-24：MyPC 對話管理的工作資料夾是 C:\Users\user）。這種對話改由叫醒開工訊息請它讀記憶檔。
+    // 這種對話改由叫醒開工訊息請它讀記憶檔。
     const norm = (p) => path.resolve(p).toLowerCase().replace(/[\\/]+$/, "");
     const allCwds = Object.values(convState()).map((x) => x?.cwd).filter(Boolean).map(norm);
     const unsafe = (cwd) => { const n = norm(cwd); return n === norm(os.homedir()) || /^[a-z]:$/.test(n) || n.split(/[\\/]/).length <= 2 || allCwds.some((o) => o !== n && o.startsWith(n + path.sep)); };
@@ -251,7 +251,7 @@ ${renderRules()}
   // 找新的「📝 記憶」標記（只看 AI 的回覆）；第一次看到某個對話時從最新開始（不回溯舊紀錄）
   async function scanSignals() {
     const c = cfg(); const st = loadState(); st.signalCursors ||= {}; st.pending ||= []; st.reminded ||= {};
-    const missing = new Map(), askNeeded = new Map();
+    const missing = new Map();
     const convs = new Set(Object.keys(convState()).map((n) => `claude:${n}`));
     for (const p of projects.load()) for (const id of p.conversations || []) if (/^(claude|codex):/.test(id)) convs.add(id);
     for (const id of convs) {
@@ -264,7 +264,7 @@ ${renderRules()}
           after = it.seq;
           if (it.role !== "assistant" || it.kind !== "text" || !it.text) continue;
           let flagged = false;
-          for (const m of c.enabled ? it.text.matchAll(SIGNAL_RE) : []) {
+          for (const m of it.text.matchAll(SIGNAL_RE)) {
             flagged = true;
             const txt = m[2].trim();
             if (/^(無|沒有|none)[。.]?$/i.test(txt)) continue; // 「📝 記憶：無」＝這次沒有要記的
@@ -272,10 +272,9 @@ ${renderRules()}
           }
           // 回合結束的回覆（final）漏了必填控制碼（記憶旗標、執行狀態…，見 reply-codes.mjs）→ 記下來，之後提醒
           if (it.final) {
-            const problems = checkReply(it.text, id).filter((x) => c.enabled || x.id !== "memory"); // 記憶關著只管狀態燈
+            const problems = checkReply(it.text, id);
             if (problems.length && missingPolicy(problems).remind) missing.set(id, { it, problems });
             else missing.delete(id); // 之後的回覆都齊全就不算漏
-            if (String(parseCodes(it.text).status.value || "").startsWith("需要使用者處理")) askNeeded.set(id, it); else askNeeded.delete(id);
           }
         }
         if (!pg.hasMore) break;
@@ -292,17 +291,6 @@ ${renderRules()}
           await remind(id, reminderText(problems, (it.at || "").slice(0, 16).replace("T", " ")));
           log(`回覆控制碼：「${id}」漏寫 ${problems.map((p) => p.id).join("、")}，已提醒`);
         } catch (e) { log(`記憶旗標提醒「${id}」失敗：${e.message}`); }
-      }
-    }
-    // 標了「需要使用者處理」卻沒登記問題：提醒一次（只有要使用者選擇／回答時才需要登記）
-    if (c.enforce && remind) {
-      for (const [id, it] of askNeeded) {
-        if (hasOpenQuestion(id)) continue;
-        const key = `ask:${id}`, last = st.reminded[key];
-        if (last && Date.now() - Date.parse(last) < c.remindHours * 3600000) continue;
-        st.reminded[key] = new Date().toISOString();
-        try { await remind(id, askReminderText((it.at || "").slice(0, 16).replace("T", " "))); log(`問使用者：「${id}」標了需要使用者處理但沒登記問題，已提醒`); }
-        catch (e) { log(`問使用者提醒「${id}」失敗：${e.message}`); }
       }
     }
     saveState(st);
@@ -388,10 +376,9 @@ ${renderRules()}
   // 巡檢：重新產生 CLAUDE.md；挑一個到期的專案整理
   let running = false;
   async function tick() {
-    const c = cfg(); if (running) return;
+    const c = cfg(); if (!c.enabled || running) return;
     running = true;
     try {
-      if (!c.enabled) { await scanSignals(); return; } // 只提醒漏寫的狀態，不整理記憶、不呼叫模型
       renderAll();
       if (c.mode !== "scan") { if ((await scanSignals()) > 0) await processSignals(); else await tidyDue(); return; }
       const all = loadState();

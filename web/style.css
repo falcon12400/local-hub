@@ -75,6 +75,8 @@ textarea { resize: vertical; }
 .prov { font-size: 11px; padding: 1px 6px; border-radius: 6px; color: var(--muted); background: var(--chip); flex: none; }
 .prov.claude, .prov.codex, .prov.antigravity { background: var(--chip); }
 .state { font-size: 12px; color: var(--accent); flex: none; }
+.state.working { color: var(--accent); }
+.state.completed { color: var(--muted); }
 .state.sleeping, .state.frozen { color: var(--muted); }
 .badge { font-size: 11px; padding: 1px 6px; border-radius: 6px; flex: none; }
 .badge.red { background: var(--red); color: #fff; }
@@ -130,7 +132,11 @@ textarea { resize: vertical; }
 .md-table code { background: var(--chip); padding: 0 4px; border-radius: 4px; font-size: 13px; }
 .event { font-size: 12px; color: var(--muted); padding: 0 8px; }
 .divider { text-align: center; font-size: 12px; color: var(--muted); margin: 8px 0; }
-.work { text-align: left; border: 0; background: none; color: var(--muted); font-size: 13px; padding: 2px 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.work { display: flex; align-items: flex-start; width: 100%; text-align: left; border: 0; border-radius: 10px; background: var(--chip); color: var(--muted); font-size: 13px; padding: 8px 10px; margin: 4px 0; cursor: pointer; }
+.work-arrow { color: var(--accent); padding-right: 6px; line-height: 1.35; }
+.work-body { display: grid; min-width: 0; gap: 2px; }
+.work-title { font-size: 12px; }
+.work-summary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
 .working { font-size: 13px; color: var(--accent); padding: 4px 6px; }
 .older { align-self: center; }
 .file { margin-top: 6px; }

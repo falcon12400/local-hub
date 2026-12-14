@@ -154,7 +154,7 @@ ${text}`, { model: codexModelOf(threadId), onUpdate: (r) => codexJobs.set(msgId,
     return { code: 409, body: { error: "這種對話目前由桌面 App 擁有，平台還不能安全地中斷；請在桌面 App 停止" } };
   }
 
-  // 檔案放哪：Claude → 對話工作資料夾的 inbox；Codex → C:\Projects\HubInbox\<threadId>。找不到回傳 null。
+  // 檔案放哪：Claude → 對話工作資料夾的 inbox；Codex → E:\Projects\HubInbox\<threadId>。找不到回傳 null。
   async function inboxDir(to) {
     if (to.startsWith("codex:")) return path.join(workRoot(), "HubInbox", to.slice(6));
     if (to.startsWith("agy:")) return path.join(AGY_WORKDIR, "inbox");

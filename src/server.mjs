@@ -1,14 +1,12 @@
 // local-hub 常駐伺服器（第 0 版：只有對話生命週期模組的「接回」，自 claude-session-keeper 移植）。
 // 只綁 127.0.0.1；Host 白名單；寫入要帶 X-Requested-With: local-hub。
 // 用 port 確保只有一份在跑：port 被佔用就結束。
-import { createLocalWeb } from "./local-web.mjs";
 import { createAliases } from "./app/aliases.mjs";
 import { ensurePtyHelper } from "./platform.mjs";
 import { createKeepAwake } from "./keep-awake.mjs";
 import { createSetupPage } from "./setup-page.mjs";
-import { createPlugins } from "./plugins.mjs";
 import http from "node:http";
-import { spawn, execFile } from "node:child_process";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -22,7 +20,6 @@ import { createRestartGuard } from "./restart-guard.mjs";
 import { createJobRunner } from "./jobs/runner.mjs";
 import { agyBusyIds } from "./agy/adapter.mjs";
 import { codexActiveTurns } from "./codex/adapter.mjs";
-import { cfgPath } from "./config-path.mjs";
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const dataDir = process.env.HUB_DATA || path.join(projectRoot, "data");
@@ -34,7 +31,7 @@ const APP_INTERNAL_PORT = Number(process.env.APP_INTERNAL_PORT ?? 8707);
 const APP_GATEWAY_PORT = Number(process.env.APP_GATEWAY_PORT ?? 8706);
 const startedAt = new Date().toISOString();
 
-const configPath = cfgPath(dataDir, "lifecycle-config.json");
+const configPath = path.join(dataDir, "lifecycle-config.json");
 const readJson = (f) => { try { return JSON.parse(fs.readFileSync(f, "utf8").replace(/^﻿/, "")); } catch { return null; } };
 const keeper = createKeeper({ dataDir, logsDir, configPath });
 // 生命週期與送訊互相需要對方：先建 hooks 物件，兩邊建好後再填入
@@ -53,9 +50,7 @@ hooks.resolveDialog = (k, opts) => conversations.resolveDialog(k, opts);
 const apiV1 = createApiV1({ dataDir, logsDir, relay, conversations });
 const history = createHistory({ convState });
 const jobs = createJobRunner({ dataDir, logsDir });
-const localWeb = createLocalWeb({ port: APP_INTERNAL_PORT });
-const plugins = createPlugins({ dataDir });
-const appApi = createAppApi({ dataDir, plugins, apiV1, conversations, convState, jobs, localSecret: localWeb.secret });
+const appApi = createAppApi({ dataDir, apiV1, conversations, convState, jobs });
 // A job completion is sent to its owning agent, not directly to the user. The
 // notification marker is persisted before a later scan can send it again.
 function notifyFinishedJobs() {
@@ -100,13 +95,11 @@ function schedule(ms) {
 }
 
 ensurePtyHelper(projectRoot);
+const page = fs.readFileSync(path.join(projectRoot, "web", "index.html"), "utf8");
 const keepAwake = createKeepAwake({ flag: path.join(dataDir, "keep-awake") });
 keepAwake.sync();
 setInterval(() => keepAwake.sync(), 5000).unref();
-const setupPage = createSetupPage({ root: projectRoot, plugins, admin: { setSteward: (b) => appApi.setSteward(b), listConversations: () => appApi.listConversations() } });
-
-// 裝過的技能跟著平台版本更新（沒裝過就不動）
-if (fs.existsSync(path.join(dataDir, "setup-installed.json"))) execFile(process.execPath, [path.join(projectRoot, "scripts", "setup.mjs"), "--refresh-skills"], { cwd: projectRoot, windowsHide: true, timeout: 60000 }, (e) => e && console.error(`技能更新失敗：${e.message}`));
+const setupPage = createSetupPage({ root: projectRoot, admin: { setSteward: (b) => appApi.setSteward(b), listConversations: () => appApi.listConversations() } });
 
 let appGateway = null;
 function startAppGateway() {
@@ -127,10 +120,9 @@ const server = http.createServer(async (req, res) => {
   try {
   if (!allowedHosts.has(String(req.headers.host || "").toLowerCase())) return send(res, 421, { error: "host not allowed" });
   const url = new URL(req.url, `http://${HOST}:${PORT}`);
-  if (localWeb.handle(req, res, url)) return;
   // 寫入一律要 X-Requested-With（防網頁跨站請求）；agent-relay 是為了相容審片網頁的舊呼叫方式
   if (req.method !== "GET" && req.method !== "HEAD" && !["local-hub", "agent-relay"].includes(req.headers["x-requested-with"])) return send(res, 403, { error: "missing X-Requested-With" });
-  if (req.method === "GET" && url.pathname === "/api/health") return send(res, 200, { ok: true, module: "local-hub", root: projectRoot, pid: process.pid, startedAt, queue: relay.queueCount() });
+  if (req.method === "GET" && url.pathname === "/api/health") return send(res, 200, { ok: true, module: "local-hub", pid: process.pid, startedAt, queue: relay.queueCount() });
   if (req.method === "GET" && url.pathname === "/api/lifecycle") return send(res, 200, { ...keeper.summary(), nextCheckAt, config: readJson(configPath), conversations: convState() });
   if (req.method === "GET" && url.pathname === "/api/restart/preflight") return send(res, 200, guard.preflight());
   if (req.method === "GET" && url.pathname === "/api/restart/handoff") return send(res, 200, guard.handoff());
@@ -171,6 +163,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === "POST" && tail[1] === "complete") { const b = await readBody(req); return send(res, 200, jobs.complete(id, { status: b.status, summary: b.summary, exitCode: b.exitCode })); }
     return send(res, 404, { error: "找不到工作 API" });
   }
+  if (req.method === "GET" && url.pathname === "/") return send(res, 200, page, "text/html; charset=utf-8");
   if (await setupPage.handle(req, res, url, { send, readBody })) return;
   if (await history.handle(req, res, url, { send })) return;
   if (await apiV1.handle(req, res, url, { send, readBody })) return;

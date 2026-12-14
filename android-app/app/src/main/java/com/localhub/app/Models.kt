@@ -2,7 +2,7 @@ package com.localhub.app
 
 import org.json.JSONObject
 
-// /app/v1 的資料模型（介面見平台的 docs/APP-API-V1.md）
+// /app/v1 的資料模型（介面見 docs/APP-API-V1.md）
 
 data class Conversation(
     val id: String,
@@ -21,6 +21,8 @@ data class Conversation(
     val model: String? = null,
     /** 平台判斷的相對花費：貴／中／便宜；認不出來為 null。 */
     val modelTier: String? = null,
+    /** Codex config.toml 讀到的推理強度；其他 provider 或舊平台為 null。 */
+    val reasoningEffort: String? = null,
     val contextTokens: Long? = null,
     /** 平台可確認歸屬的 Claude 程序樹工作集（MB）；其他系列或睡眠中的對話為 null。 */
     val workingSetMB: Int? = null,
@@ -44,6 +46,7 @@ data class Conversation(
             lastUserMessageAt = o.optStringOrNull("lastUserMessageAt"),
             model = o.optStringOrNull("model"),
             modelTier = o.optStringOrNull("modelTier"),
+            reasoningEffort = o.optStringOrNull("reasoningEffort"),
             contextTokens = if (o.has("contextTokens") && !o.isNull("contextTokens")) o.optLong("contextTokens") else null,
             workingSetMB = if (o.has("workingSetMB") && !o.isNull("workingSetMB")) o.optInt("workingSetMB") else null,
             executionState = ExecutionState.from(o.optJSONObject("executionState")),
@@ -131,6 +134,16 @@ data class SendResult(val messageId: Long, val state: String, val duplicate: Boo
 
 data class MessageStatus(val messageId: Long, val state: String, val error: String?, val deliveredAt: String?, val repliedAt: String?, val replySeq: Long?)
 
+/** A platform-screen option.  text must be sent back verbatim for server-side revalidation. */
+data class DialogOption(val n: Int, val text: String, val selected: Boolean = false) {
+    companion object { fun from(o: JSONObject) = DialogOption(o.getInt("n"), o.getString("text"), o.optBoolean("selected")) }
+}
+
+/** Safe, read-only view of Claude's terminal confirmation dialog. */
+data class ConversationDialog(val kind: String?, val label: String?, val canConfirm: Boolean, val screen: String?, val pressed: Boolean, val stillWaiting: Boolean = false, val options: List<DialogOption> = emptyList()) {
+    companion object { fun from(o: JSONObject) = ConversationDialog(o.optStringOrNull("kind"), o.optStringOrNull("label"), o.optBoolean("canConfirm"), o.optStringOrNull("screen"), o.optBoolean("pressed"), o.optBoolean("stillWaiting"), o.optJSONArray("options")?.let { a -> List(a.length()) { DialogOption.from(a.getJSONObject(it)) } }.orEmpty()) }
+}
+
 /** 平台的錯誤：httpStatus 0 代表網路連不上 */
 class HubException(val httpStatus: Int, val code: String, message: String) : Exception(message) {
     val isAuth get() = httpStatus == 401
@@ -197,7 +210,8 @@ data class Quota(val claude: QuotaSide?, val codex: QuotaSide?, val checkedAt: S
     }
 }
 
-data class HubNotification(val id: Long, val conversationId: String, val title: String, val summary: String, val type: String, val createdAt: String, val read: Boolean) {
+data class HubNotification(val id: Long, val conversationId: String, val title: String, val summary: String, val type: String, val createdAt: String, val read: Boolean,
+    /** Device-local source identity; old servers do not send this. */ val serverId: String? = null, val serverName: String? = null) {
     companion object {
         fun from(o: JSONObject) = HubNotification(o.optLong("id"), o.optString("conversationId"), o.optString("title"), o.optString("summary"), o.optString("type"), o.optString("createdAt"), o.optBoolean("read"))
     }
