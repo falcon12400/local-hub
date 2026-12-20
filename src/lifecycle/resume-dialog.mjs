@@ -1,5 +1,5 @@
 // 接回後停在「Resume this conversation? 1. Resume / 2. Start a new conversation」時，替使用者選 Resume。
-// 使用者 2026-11-13 決定：守護程式接回「MyPC 對話管理」遇到這個畫面時，自動選 Resume（接續）。
+// 使用者 2026-11-13 決定：守護程式接回「對話管理」遇到這個畫面時，自動選 Resume（接續）。
 // 做法：用模擬終端機（node-pty）執行 claude attach，確認畫面上同時有「Resume this conversation?」與「1. Resume」，
 // 才送一次 Enter（選預設的 1. Resume），再用 Ctrl+Z 離開。畫面不符就直接 Ctrl+Z 離開、不送任何選擇。
 // 安全：絕不送 Esc（\x1b）或 Ctrl+C（\x03）。

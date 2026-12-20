@@ -1,4 +1,4 @@
-// Codex 的壓縮 rollout（.jsonl.zst）：解壓縮成快取純文字檔後，平台才能讀歷史（2026-12-14 使用者，Mac 上 47 個對話是壓縮檔）
+// Codex 的壓縮 rollout（.jsonl.zst）：解壓縮成快取純文字檔後，平台才能讀歷史（2026-12-14 使用者 #2989，Mac 上 47 個對話是壓縮檔）
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";

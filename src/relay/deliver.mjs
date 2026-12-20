@@ -78,12 +78,12 @@ const claudePtyOptions = (cwd = os.homedir()) => ({ name: "xterm-256color", cols
 // 用模擬終端機 attach、打一行字、Enter、Ctrl+Z 離開。回傳 { ok, steps, error }
 // opts.quietMs／minWaitMs／maxSettleMs：看到提示符號後，等畫面安靜 quietMs（且 attach 後至少 minWaitMs）才打字，最多等 maxSettleMs。
 // 2026-11-22：大對話（74 萬 tokens）剛接回 1 秒就打 /clear，字被吞掉；所以要等畫面穩定。
-// opts.guard（2026-12-08 使用者）：打字前先看輸入框 { candidates: [平台訊息整行…], nudgeOnly }
+// opts.guard（2026-12-08 使用者 #1756）：打字前先看輸入框 { candidates: [平台訊息整行…], nudgeOnly }
 //   框裡是平台自己的殘留訊息 → 只補按 Enter（不重打）；是別的文字 → 不動，回 blocked:"draft"；讀不到框 → 照舊打字。
 //   nudgeOnly：只補按 Enter、絕不打字。回傳 nudged（有沒有補按到要送的那則）與 box（empty／other／unknown）。
-// 唯讀偷看視窗（2026-12-09 使用者，tier 2 檢測用）：attach 後只等畫面出現並穩定、畫成文字，然後 Ctrl+Z 離開。
+// 唯讀偷看視窗（2026-12-09 使用者 #2108，tier 2 檢測用）：attach 後只等畫面出現並穩定、畫成文字，然後 Ctrl+Z 離開。
 // 不打任何字、不按 Enter，只送 Ctrl+Z（和 claudeAttachSend 離開時一樣）。回傳 { ok, lines, box, ms } 或 { ok:false, error, ms }。
-// pressEnterIf(lines)：回傳 true 才送一個 Enter（使用者在手機／網頁按「代按確認」時用，2026-12-14 使用者）；只送 \r，永遠不送 Esc／Ctrl+C。
+// pressEnterIf(lines)：回傳 true 才送一個 Enter（使用者在手機／網頁按「代按確認」時用，2026-12-14 使用者 #3014）；只送 \r，永遠不送 Esc／Ctrl+C。
 export async function peekClaudeScreen(exe, jobId, { timeoutMs = 15000, settleMs = 900, maxDwellMs = 2500, pressEnterIf = null, pressKeyIf = null } = {}) {
   const t0 = Date.now();
   let raw = "", lastDataAt = Date.now(), firstReadyAt = 0, exited = null;

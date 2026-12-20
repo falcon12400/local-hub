@@ -1,4 +1,4 @@
-// 跨對話搜尋近期紀錄（2026-12-17 使用者）：查 App 訊息索引 tl_items，給 AI 回答「是哪個對話做的」。
+// 跨對話搜尋近期紀錄（2026-12-17 使用者 #3560～#3563）：查 App 訊息索引 tl_items，給 AI 回答「是哪個對話做的」。
 const esc = (s) => s.replace(/[\\%_]/g, "\\$&");
 
 export function searchConversations(db, { q, days = 7, now = Date.now(), perConv = 3, maxConvs = 15 }) {

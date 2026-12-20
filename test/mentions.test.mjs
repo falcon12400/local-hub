@@ -11,7 +11,7 @@ const win = (...parts) => parts.join(B);
 test("從文字抓路徑：反斜線、正斜線、file:///（中文檔名、去掉結尾標點、遇到全形標點停）", () => {
   assert.deepEqual(extractPaths(`圖在 ${win("D:", "Document", "範例", "圖1.png")}，請看`), [win("D:", "Document", "範例", "圖1.png")]);
   assert.deepEqual(extractPaths("`e:/a/b c.txt` and (" + win("C:", "x", "y.md") + ")."), [win("e:", "a", "b c.txt"), win("e:", "a", "b"), win("C:", "x", "y.md")]);
-  // 有空白的路徑：Markdown 角括號連結（使用者）
+  // 有空白的路徑：Markdown 角括號連結（使用者 #313）
   assert.deepEqual(extractPaths("[圖](</" + win("D:", "課表 教案", "a.jpg") + ">)"), [win("D:", "課表 教案", "a.jpg")]);
   assert.deepEqual(extractPaths("file:///d:/Doc/%E5%9C%96.jpg"), [win("d:", "Doc", "圖.jpg")]);
   assert.equal(kindOf("a.JPG"), "image"); assert.equal(kindOf("a.md"), "doc"); assert.equal(kindOf("a.mjs"), "code"); assert.equal(kindOf("a.zip"), "other");

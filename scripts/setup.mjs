@@ -12,6 +12,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { WIN, findClaudeSync, findCodexUnix, agyExePath, workRoot } from "../src/platform.mjs";
+import { homePaths } from "../src/paths.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SKILLS = ["local-hub-messaging", "ask-user-decision", "clickable-links"];
@@ -47,14 +48,14 @@ export function check() {
 
 export function applyConfig({ root = ROOT, tailscale = tailscaleInfo() } = {}) {
   const done = [];
-  const put = (name, value) => { const f = path.join(root, "data", name); if (fs.existsSync(f)) return; writeJson(f, value); done.push(`寫入 data/${name}`); };
+  const put = (name, value) => { const f = path.join(homePaths(root).data, name); if (fs.existsSync(f)) return; writeJson(f, value); done.push(`寫入 data/${name}`); };
   put("lifecycle-config.json", { schemaVersion: 3, enabled: false, sessions: [], idle: { enabled: false } });
   put("app-config.json", { memory: { enabled: false }, agyEnabled: false, codexAuto: true,
     allowedLogins: tailscale?.login ? [tailscale.login] : [], ...(tailscale?.host ? { baseUrl: `https://${tailscale.host}:8706` } : {}) });
   return done;
 }
 
-const manifestFile = (root) => path.join(root, "data", "setup-installed.json");
+const manifestFile = (root) => path.join(homePaths(root).data, "setup-installed.json");
 const loadManifest = (root) => ({ skills: [], stopHook: null, autostart: null, ...readJson(manifestFile(root), {}) });
 
 export function installSkills({ root = ROOT, home = os.homedir() } = {}) {
@@ -105,7 +106,7 @@ export function launchAgentPlist({ root = ROOT, home = os.homedir(), node = proc
     HUB_WORK_ROOT: env.HUB_WORK_ROOT || path.join(root, "work"),
     HUB_SHARED_DIR: env.HUB_SHARED_DIR || path.join(root, "work", "shared"),
   };
-  const log = path.join(root, "logs", "server.out");
+  const log = path.join(homePaths(root).logs, "server.out");
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -127,7 +128,7 @@ export function autostart(on, { root = ROOT, home = os.homedir() } = {}) {
   if (process.platform !== "darwin") return ["這個指令只支援 Mac；Windows 用 scripts/Install-HubTask.ps1"];
   const file = path.join(home, "Library", "LaunchAgents", `${LABEL}.plist`);
   if (on) {
-    fs.mkdirSync(path.join(root, "logs"), { recursive: true });
+    fs.mkdirSync(homePaths(root).logs, { recursive: true });
     writeFile(file, launchAgentPlist({ root, home }));
     writeJson(manifestFile(root), { ...loadManifest(root), autostart: file });
     return [`寫入 ${file}，下次登入起自動啟動（現在不重啟平台）`];
@@ -186,7 +187,7 @@ function remoteState(ts = findTailscale()) {
 
 export function status({ root = ROOT } = {}) {
   const claude = findClaudeSync(), codex = codexExe(), ts = tailscaleInfo(), m = loadManifest(root);
-  const cfg = readJson(path.join(root, "data", "app-config.json"), {});
+  const cfg = readJson(path.join(homePaths(root).data, "app-config.json"), {});
   return {
     platform: process.platform,
     claude: { installed: Boolean(claude), loggedIn: Boolean(claude) && /"loggedIn":\s*true/.test(run(claude, ["auth", "status"]) || "") },
@@ -196,15 +197,15 @@ export function status({ root = ROOT } = {}) {
     skills: m.skills.length > 0, stopHook: Boolean(m.stopHook), autostart: Boolean(m.autostart),
     steward: cfg.responseWatch?.stewards?.[0] || null,
     statusLine: Boolean(readJson(path.join(os.homedir(), ".claude", "settings.json"), {}).statusLine),
-    done: fs.existsSync(path.join(root, "data", "setup-done")),
-    keepAwake: fs.existsSync(path.join(root, "data", "keep-awake")),
+    done: fs.existsSync(path.join(homePaths(root).data, "setup-done")),
+    keepAwake: fs.existsSync(path.join(homePaths(root).data, "keep-awake")),
   };
 }
 
 // 手機網址與允許的帳號：只填空的，不蓋掉使用者改過的
 export function fillRemoteConfig({ root = ROOT, tailscale = tailscaleInfo() } = {}) {
   applyConfig({ root, tailscale });
-  const f = path.join(root, "data", "app-config.json");
+  const f = path.join(homePaths(root).data, "app-config.json");
   const cfg = JSON.parse(fs.readFileSync(f, "utf8").replace(/^\uFEFF/, ""));
   if (!cfg.allowedLogins?.length && tailscale?.login) cfg.allowedLogins = [tailscale.login];
   if (!cfg.baseUrl && tailscale?.host) cfg.baseUrl = `https://${tailscale.host}:${PORT}`;
@@ -217,11 +218,11 @@ const shellQuote = (s) => `'${String(s).replaceAll("'", `'\\''`)}'`;
 // 需要使用者自己輸入的指令：開一個看得到的終端機視窗
 function openTerminal(exe, args, { cwd = ROOT, root = ROOT, name } = {}) {
   if (WIN) {
-    const script = path.join(root, "data", `setup-${name}.cmd`);
+    const script = path.join(homePaths(root).data, `setup-${name}.cmd`);
     writeFile(script, `@echo off\r\nchcp 65001 >nul\r\ncd /d "${cwd}"\r\ncall "${exe}" ${args.join(" ")}\r\npause\r\n`);
     return detach("cmd.exe", ["/c", "start", '""', `"${script}"`], { windowsVerbatimArguments: true });
   }
-  const file = path.join(root, "data", `setup-${name}.command`);
+  const file = path.join(homePaths(root).data, `setup-${name}.command`);
   writeFile(file, `#!/bin/zsh\ncd ${shellQuote(cwd)}\n${[exe, ...args].map(shellQuote).join(" ")}\nzsh ${shellQuote(path.join(root, "scripts", "mac", "close-window.sh"))}\n`);
   fs.chmodSync(file, 0o755);
   detach("open", [file]);
@@ -238,7 +239,7 @@ const ACTIONS = {
   },
   "claude-trust-close": () => {
     if (WIN) return { message: "" };
-    for (const pid of capture("pgrep", ["-f", path.join(ROOT, "data", "setup-claude-trust.command")]).text.split(/\s+/).filter(Boolean)) capture("pkill", ["-P", pid]);
+    for (const pid of capture("pgrep", ["-f", path.join(homePaths(ROOT).data, "setup-claude-trust.command")]).text.split(/\s+/).filter(Boolean)) capture("pkill", ["-P", pid]);
     return { message: "" };
   },
   "tailscale-open": () => {
@@ -262,15 +263,15 @@ const ACTIONS = {
     return code ? { code, message: "在手機輸入：", url: remoteState().url } : { ok: false, message: "拿不到配對碼" };
   },
   "open-web": () => { const r = capture(process.execPath, [path.join(ROOT, "src", "cli.mjs"), "open"]); return r.ok ? { message: "已用瀏覽器打開平台" } : { ok: false, message: "打不開，請先完成「遠端連線」。" }; },
-  "keep-awake-on": () => { writeFile(path.join(ROOT, "data", "keep-awake"), "on\n"); return { message: "已開啟。平台執行中且接著電源時，電腦不會自動睡眠。", refresh: true }; },
-  "keep-awake-off": () => { fs.rmSync(path.join(ROOT, "data", "keep-awake"), { force: true }); return { message: "已關閉，睡眠照系統原本的設定。", refresh: true }; },
+  "keep-awake-on": () => { writeFile(path.join(homePaths(ROOT).data, "keep-awake"), "on\n"); return { message: "已開啟。平台執行中且接著電源時，電腦不會自動睡眠。", refresh: true }; },
+  "keep-awake-off": () => { fs.rmSync(path.join(homePaths(ROOT).data, "keep-awake"), { force: true }); return { message: "已關閉，睡眠照系統原本的設定。", refresh: true }; },
   "power-settings": () => { openThing(WIN ? "ms-settings:powersleep" : "x-apple.systempreferences:com.apple.Battery-Settings.extension"); return { message: "已打開電源設定" }; },
   "remote-login-settings": () => { openThing("x-apple.systempreferences:com.apple.Sharing-Settings.extension"); return { message: "已打開「共享」設定，「遠端登入」由你自己開關。" }; },
   "autostart-on": () => ({ message: autostart(true).join("\n"), refresh: true }),
   "autostart-off": () => ({ message: autostart(false).join("\n"), refresh: true }),
   skills: () => ({ message: installSkills().join("\n") || "沒有找到 Claude 或 Codex 的設定資料夾", refresh: true }),
   "stop-hook": () => ({ message: [...installStopHook(), ...installStatusLine()].join("\n"), refresh: true }),
-  done: () => { writeFile(path.join(ROOT, "data", "setup-done"), new Date().toISOString() + "\n"); return { message: "設定完成", refresh: true }; },
+  done: () => { writeFile(path.join(homePaths(ROOT).data, "setup-done"), new Date().toISOString() + "\n"); return { message: "設定完成", refresh: true }; },
 };
 
 export function doAction(name) {

@@ -33,6 +33,7 @@ import { api } from "./launch-lib.mjs";
 import { launch } from "./launcher.mjs";
 import { createKeeper } from "./lifecycle/keeper.mjs";
 import { createProjectProgress } from "./app/project-progress.mjs";
+import { homePaths } from "./paths.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const cmd = process.argv[2] || "status";
@@ -48,11 +49,11 @@ else if (cmd === "status") out(await api("GET", "/api/lifecycle"));
 else if (cmd === "check") out(await api("POST", "/api/lifecycle/check"));
 else if (cmd === "reset-halt") out(await api("POST", "/api/lifecycle/reset-halt"));
 else if (cmd === "dry-run") {
-  const k = createKeeper({ dataDir: path.join(root, "data"), logsDir: path.join(root, "logs"), configPath: path.join(root, "data", "lifecycle-config.json") });
+  const k = createKeeper({ dataDir: homePaths(root).data, logsDir: homePaths(root).logs, configPath: path.join(homePaths(root).data, "lifecycle-config.json") });
   out(await k.checkOnce({ forceDryRun: true }));
 } else if (["list", "wake", "fresh", "send", "ids", "relink"].includes(cmd)) {
   const fs = await import("node:fs");
-  const key = fs.readFileSync(path.join(root, "data", "relay.key"), "utf8").trim();
+  const key = fs.readFileSync(path.join(homePaths(root).data, "relay.key"), "utf8").trim();
   const H = { "content-type": "application/json", "x-requested-with": "local-hub", "x-relay-key": key };
   const base = "http://127.0.0.1:8702/api/v1";
   const name = process.argv[3];
@@ -82,7 +83,7 @@ else if (cmd === "dry-run") {
 } else if (cmd === "restart") {
   // restart request [--notify <對話>]：申請安全重啟，平台接手（獨立協調器），申請者送出後直接結束回合
   const fs = await import("node:fs");
-  const key = fs.readFileSync(path.join(root, "data", "relay.key"), "utf8").trim();
+  const key = fs.readFileSync(path.join(homePaths(root).data, "relay.key"), "utf8").trim();
   const ni = process.argv.indexOf("--notify");
   const r = await fetch("http://127.0.0.1:8702/api/restart/request", { method: "POST", headers: { "content-type": "application/json", "x-requested-with": "local-hub", "x-relay-key": key }, body: JSON.stringify({ notify: ni > 0 ? process.argv[ni + 1] : null }) });
   out(await r.json());
@@ -92,7 +93,7 @@ else if (cmd === "dry-run") {
   const all = (k) => process.argv.flatMap((v, i) => (v === k ? [process.argv[i + 1]] : [])).filter(Boolean);
   const base = "http://127.0.0.1:8702/api/v1/decisions";
   const fsm = await import("node:fs");
-  const H = { "content-type": "application/json", "x-requested-with": "local-hub", "x-relay-key": fsm.readFileSync(path.join(root, "data", "relay.key"), "utf8").trim() };
+  const H = { "content-type": "application/json", "x-requested-with": "local-hub", "x-relay-key": fsm.readFileSync(path.join(homePaths(root).data, "relay.key"), "utf8").trim() };
   try {
     const sub = process.argv[3];
     if (sub === "add" || sub === "task" || (sub === "note" && !/^\d+$/.test(process.argv[4] || ""))) {
@@ -121,7 +122,7 @@ else if (cmd === "dry-run") {
   if (sub !== "publish") { out({ error: "用法：artifact publish <對話> --path 檔案路徑 [--title 標題] [--caption 說明] [--project 專案]" }); process.exitCode = 1; }
   else {
     const fs = await import("node:fs");
-    const key = fs.readFileSync(path.join(root, "data", "relay.key"), "utf8").trim();
+    const key = fs.readFileSync(path.join(homePaths(root).data, "relay.key"), "utf8").trim();
     const body = { conversation: process.argv[4], path: arg("--path"), project: arg("--project"), title: arg("--title"), caption: arg("--caption") };
     try {
       const r = await fetch("http://127.0.0.1:8702/api/app/artifacts", { method: "POST", headers: { "content-type": "application/json", "x-requested-with": "local-hub", "x-relay-key": key }, body: JSON.stringify(body) });
@@ -132,7 +133,7 @@ else if (cmd === "dry-run") {
   // 來源綁定只由本機 CLI 寫入；手機／網頁 API 只回傳消毒後的摘要，不能借此讀任意本機檔案。
   const sub = process.argv[3];
   const arg = (key) => { const i = process.argv.indexOf(key); return i > 0 ? process.argv[i + 1] : undefined; };
-  const progress = createProjectProgress({ dataDir: path.join(root, "data") });
+  const progress = createProjectProgress({ dataDir: homePaths(root).data });
   try {
     if (sub === "attach") out(progress.attach({ project: process.argv[4], sourceFile: arg("--file"), title: arg("--title") }));
     else if (sub === "list") out({ items: progress.list(process.argv[4]?.startsWith("--") ? undefined : process.argv[4]), configured: progress.configured() });
@@ -143,7 +144,7 @@ else if (cmd === "dry-run") {
   const fs = await import("node:fs");
   const sub = process.argv[3];
   const arg = (key) => { const i = process.argv.indexOf(key); return i > 0 ? process.argv[i + 1] : undefined; };
-  const key = fs.readFileSync(path.join(root, "data", "relay.key"), "utf8").trim();
+  const key = fs.readFileSync(path.join(homePaths(root).data, "relay.key"), "utf8").trim();
   const H = { "content-type": "application/json", "x-requested-with": "local-hub", "x-relay-key": key };
   const base = "http://127.0.0.1:8702/api/jobs";
   try {
@@ -173,7 +174,7 @@ else if (cmd === "dry-run") {
   const fs = await import("node:fs");
   const arg = (key) => { const i = process.argv.indexOf(key); return i > 0 ? process.argv[i + 1] : undefined; };
   const all = (key) => process.argv.flatMap((value, i) => value === key && process.argv[i + 1] ? [process.argv[i + 1]] : []);
-  const key = fs.readFileSync(path.join(root, "data", "relay.key"), "utf8").trim();
+  const key = fs.readFileSync(path.join(homePaths(root).data, "relay.key"), "utf8").trim();
   const body = { task: arg("--task") || "general", prompt: arg("--prompt"), model: arg("--model") || "fast", images: all("--image"), caller: arg("--from") || "cli", sync: !process.argv.includes("--async") };
   if (arg("--system")) body.systemPrompt = arg("--system");
   let contextOk = true;

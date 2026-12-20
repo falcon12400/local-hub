@@ -23,7 +23,7 @@ const good = () => ({ "x-requested-with": "agent-relay", "x-relay-key": key });
 
 before(async () => {
   fs.writeFileSync(path.join(tmp, "relay-config.json"), JSON.stringify({ dryRun: true, maxPerHourPerTarget: 3, allowedTargets: [{ target: T, name: "測試" }, { target: T2, name: "測試二" }] }));
-  child = spawn(process.execPath, [path.join(root, "src", "server.mjs")], { env: { ...process.env, PORT: String(port), APP_PORT: String(port + 1), APP_INTERNAL_PORT: String(port + 2), HUB_DATA: tmp, HUB_LOGS: tmp }, stdio: "ignore", windowsHide: true });
+  child = spawn(process.execPath, [path.join(root, "src", "server.mjs")], { env: { ...process.env, PORT: String(port), APP_PORT: String(port + 1), APP_GATEWAY_PORT: String(port + 3), APP_INTERNAL_PORT: String(port + 2), HUB_DATA: tmp, HUB_LOGS: tmp }, stdio: "ignore", windowsHide: true });
   for (let i = 0; i < 40; i++) { try { if ((await fetch(base + "/api/health")).ok) break; } catch {} await sleep(250); }
   key = fs.readFileSync(path.join(tmp, "relay.key"), "utf8").trim();
 });
@@ -106,7 +106,7 @@ test("取消排隊中的訊息：不會再送出；已送達的不能取消", as
   assert.equal((await post(`/api/messages/${a.id}/cancel`, {}, hdr)).status, 409);
 });
 
-test("保留標頭檢查不能用零寬字元、全形括號或全形空白繞過", async () => {
+test("保留標頭檢查不能用零寬字元、全形括號或全形空白繞過（#3269）", async () => {
   const src = (await import("node:fs")).readFileSync(new URL("../src/relay/relay.mjs", import.meta.url), "utf8");
   const block = src.slice(src.indexOf("const FORGED_PATTERN"), src.indexOf("\n", src.indexOf("const FORGED_RE")));
   const re = new Function(`${block}; return FORGED_RE;`)();

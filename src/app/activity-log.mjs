@@ -1,4 +1,4 @@
-// 活動時間軸 Log（2026-12-09 使用者）：事後客觀查證「誰什麼時候忙、忙多久、訊息各階段幾點、重啟在等誰」。
+// 活動時間軸 Log（2026-12-09 使用者 #2095／#2108）：事後客觀查證「誰什麼時候忙、忙多久、訊息各階段幾點、重啟在等誰」。
 // 只追加的 JSONL（data/activity-log.jsonl，超過 8 MB 輪替成 .1），一行一個事件：
 //   { t, type: "state",   conv, from, to, busySec? }                          對話狀態變化（忙碌→空閒時附這一回合忙了幾秒；精度約 20 秒）
 //   { t, type: "message", id, from, to, origin, phase, createdAt, deliveredAt?, latencySec?, targetState?, targetStateSec?, ask? }

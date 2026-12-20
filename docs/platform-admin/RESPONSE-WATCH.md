@@ -1,6 +1,6 @@
 # 訊息沒回應就檢查（隨平台發布）
 
-不分使用者或對話發起（使用者）。程式：`src/app/response-watch.mjs`。
+不分使用者或對話發起（使用者 #2311、#2315）。程式：`src/app/response-watch.mjs`。
 
 ## 查什麼
 - 停在確認視窗：超過 1 分鐘就算，不需要有訊息在等。
@@ -25,7 +25,7 @@
 
 `stewards` 依序挑第一個能用的。
 
-## 安裝時決定總管（使用者）
+## 安裝時決定總管（使用者 #2317）
 安裝引導要讓使用者指定現有對話或建立新的，平台不自己偷建：
 - `POST /api/app/steward {"id":"codex:<threadId>"}` 指定現有對話
 - `POST /api/app/steward {"create":true}` 建立 Claude 對話「對話總管」（目前不能代建 Codex／Antigravity）

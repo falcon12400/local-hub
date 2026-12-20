@@ -142,7 +142,7 @@ export function createConversations({ dataDir, logsDir, configPath, enqueuePlatf
       const r = await thawPids(c.frozen.pids);
       const ms = Date.now() - t0;
       log(`「${c.name}」已解凍（${ms} ms）：${r.ok ? "成功" : JSON.stringify(r.results).slice(0, 200)}`);
-      if (r.ok) { c.frozen = null; c.thawedAt = new Date().toISOString(); } // 解凍也算活動，避免剛解凍就又被凍結（2026-11-22 範例網站案例）
+      if (r.ok) { c.frozen = null; c.thawedAt = new Date().toISOString(); } // 解凍也算活動，避免剛解凍就又被凍結（2026-11-22 案例）
       return { ok: r.ok, ms };
     });
     thawChain = job.catch(() => {});
@@ -156,7 +156,7 @@ export function createConversations({ dataDir, logsDir, configPath, enqueuePlatf
     return Object.values(state.conversations).find((c) => c.sessionId === k || (c.sessionHistory || []).includes(k)) || null;
   }
 
-  // 專案搭檔（2026-11-24 使用者：範例網站叫醒後忘了一起維護的 Codex 對話）：
+  // 專案搭檔（2026-11-24 使用者 #187：某專案對話叫醒後忘了一起維護的 Codex 對話）：
   // 從 data\projects.json（來源：專案與負責對話.md）找出和這個對話同專案的其他對話，叫醒／建立時直接寫進開工訊息，不靠它記得。
   function codexTitle(id) {
     try {
@@ -173,7 +173,7 @@ export function createConversations({ dataDir, logsDir, configPath, enqueuePlatf
     const parts = [];
     for (const p of mine) {
       const others = (p.conversations || []).filter((x) => x !== convId).map((x) => {
-        const shown = aliases.displayNameOf(x); // 平台上改過名：用現在的名稱，並附原名，讓你認得舊文件裡的稱呼（使用者）
+        const shown = aliases.displayNameOf(x); // 平台上改過名：用現在的名稱，並附原名，讓你認得舊文件裡的稱呼（使用者 #2952）
         if (x.startsWith("codex:")) { const t = codexTitle(x.slice(6)); return shown ? `Codex「${shown}」（原名「${t || "?"}」）${x}` : `Codex「${t || "?"}」${x}`; }
         if (x.startsWith("claude:")) return shown ? `Claude「${shown}」（原名「${x.slice(7)}」）` : `Claude「${x.slice(7)}」`;
         return x;
@@ -198,13 +198,13 @@ export function createConversations({ dataDir, logsDir, configPath, enqueuePlatf
     const link = historyUrl(cfg.historyBaseUrl, c.name);
     return `【平台例行：叫醒】這是新的上下文（舊對話紀錄保留，sessionId ${hist}，需要細節時依上下文摘要的「怎麼查」查詢，不要整份讀進來；使用者可在 ${link} 看完整逐字稿）。` +
       (files.length ? `請先讀：${files.join("、")}。` : "請先讀你的工作紀錄（上下文摘要）與它列出的必讀檔。") + partnerNote(`claude:${c.name}`) +
-      // 唯讀待決策是從文件「在等誰／待決」段落摘錄的，叫醒時順手清（使用者）
+      // 唯讀待決策是從文件「在等誰／待決」段落摘錄的，叫醒時順手清（使用者 #253）
       "順手把工作紀錄／專案文件裡「在等誰／待決」段落中已解決或已過時的條目刪掉（不確定的保留）。" +
       // 「（local-hub #N）」讓手機 App 的時間軸把這則當成使用者那則訊息（timeline.parseHead）
       (userText ? `讀完後處理使用者的訊息${userMessageId ? `（local-hub #${userMessageId}）` : ""}：「${userText}」` : `讀完後回覆「已接手」，用一句話說明目前在做什麼，並附上舊紀錄網址 ${link}。`);
   }
 
-  // 備援：接回舊對話失敗（resume 失敗、Resume 畫面處理失敗、90 秒未就緒）時，改開一個全新的對話接續（2026-12-18 使用者：
+  // 備援：接回舊對話失敗（resume 失敗、Resume 畫面處理失敗、90 秒未就緒）時，改開一個全新的對話接續（2026-12-18 使用者 #3753：
   // 「至少不要讓突然死掉的對話無法用新對話接續」）。不需要 attach：新對話的第一則訊息直接放在啟動參數裡，
   // 內容 = 平常的開工訊息（讀工作紀錄）＋最近的原文（由程式從時間軸取，不靠舊對話）。舊的工作先 stop，名稱由新的接手。
   function recentTurnsFor(name) {
@@ -348,7 +348,7 @@ export function createConversations({ dataDir, logsDir, configPath, enqueuePlatf
     return { result: "resumed", sessionId: c.sessionId, contextTokens: info.contextTokens, missingFlags: missing };
   }
 
-  // 對「已經在執行」的對話開新對話（2026-11-22，範例乙 案例）：只送 /clear（不花額度），確認 sessionId 換新後才送開工訊息。
+  // 對「已經在執行」的對話開新對話（2026-11-22 案例）：只送 /clear（不花額度），確認 sessionId 換新後才送開工訊息。
   // 不送任何一般訊息給舊對話（大對話每收一則都要整段重讀）。忙碌、等待中都不動作。
   async function fresh(idOrName, { requestedBy = "unknown", model = null } = {}) {
     if (model && !CLAUDE_MODELS.some((m) => m.id === model)) return { result: "failed", reason: "Claude 模型必須是 opus、sonnet 或 haiku" };
@@ -389,7 +389,7 @@ export function createConversations({ dataDir, logsDir, configPath, enqueuePlatf
     } finally { waking.delete(name); }
   }
 
-  // 既有對話切換模型（2026-11-26 使用者/#379）：不能用 --resume --model（會產生副本），改成閒置時打 /model <別名>。
+  // 既有對話切換模型（2026-11-26 使用者 #378/#379）：不能用 --resume --model（會產生副本），改成閒置時打 /model <別名>。
   // 不送一般訊息、不花額度；下一則訊息才會以新模型重新讀上下文（重新快取）。記在 modelOverride，叫醒後再套用。
   async function sendModel(c, model) {
     const exe = await claudeExe();
@@ -397,7 +397,7 @@ export function createConversations({ dataDir, logsDir, configPath, enqueuePlatf
     log(`「${c.name}」送 /model ${model}：${r.ok ? "完成" : r.error}；${r.steps.join("；")}`);
     return r.ok || r.steps.some((x) => x.includes("已輸入並按 Enter")) ? { ok: true } : { ok: false, reason: r.error };
   }
-  // 切換模型後自動送一則簡短暖機訊息（使用者：提前花額度沒關係，下次用就不用等）；Claude 要到下一次回覆才真的用新模型、並重讀整段歷史
+  // 切換模型後自動送一則簡短暖機訊息（使用者 #433：提前花額度沒關係，下次用就不用等）；Claude 要到下一次回覆才真的用新模型、並重讀整段歷史
   async function warmUp(name, model) {
     if (!enqueuePlatformMessage) return null;
     try { return await enqueuePlatformMessage(name, `【平台：已切換模型為 ${model}】這是暖機訊息，讓新模型先把上下文讀進來。回覆「OK」即可，不需要做其他事。`); } catch (e) { log(`「${name}」暖機訊息送出失敗：${e.message}`); return null; }
@@ -475,9 +475,9 @@ export function createConversations({ dataDir, logsDir, configPath, enqueuePlatf
     return { result: "new-conversation", sessionId: newSid, previousSessionId: sidBefore, openingMessageId: msgId, cost: { info: dialog.infoLine, resumeCost: dialog.costLine } };
   }
 
-  // 建立全新的背景對話（2026-11-24 使用者「從手機開新對話」）。
+  // 建立全新的背景對話（2026-11-24 使用者 #154／#157「從手機開新對話」）。
   // 在 newConversation.root（預設 E:\Projects\ClaudeSessions）下建資料夾，用 newConversation.flags 啟動 claude --bg，
-  // 第一則訊息是使用者的話＋平台規則（建立工作紀錄），登記到 idle.noFreeze，並通知 newConversation.notify（預設 MyPC 對話管理）登記專案表。
+  // 第一則訊息是使用者的話＋平台規則（建立工作紀錄），登記到 idle.noFreeze，並通知 newConversation.notify（例如對話管理）登記專案表。
   const NAME_RE = /^[^\x00-\x1f"\\/:*?<>|]{1,40}$/;
   const FOLDER_RE = /^[a-z0-9][a-z0-9-]{1,40}$/;
   const DEFAULT_FLAGS = ["--permission-mode", "auto", "--remote-control", "--add-dir", path.join(os.homedir(), "Desktop"), "--add-dir", sharedDir(), "--add-dir", workRoot(), "--model", "sonnet"];
@@ -487,13 +487,13 @@ export function createConversations({ dataDir, logsDir, configPath, enqueuePlatf
     { id: "opus", name: "Opus（能力最高、額度消耗較快）" },
     { id: "haiku", name: "Haiku（簡單工作、最省額度）" },
   ];
-  // project：{ name, files }（手機選的專案）→ 第一則訊息請它先讀這些文件（2026-11-24 使用者）
+  // project：{ name, files }（手機選的專案）→ 第一則訊息請它先讀這些文件（2026-11-24 使用者 #166）
   async function create({ name, folder, text, requestedBy = "unknown", notify: notifyOpt = true, project = null, model = null, rolePrompt = null } = {}) {
     name = String(name || "").trim(); text = String(text || "").trim();
     if (!NAME_RE.test(name)) return { result: "failed", code: 400, reason: "名稱 1～40 字，不能有換行或 \\ / : * ? \" < > |" };
     if (!text) return { result: "failed", code: 400, reason: "需要第一則訊息（要這個對話做什麼）" };
     if (text.length > 4000) return { result: "failed", code: 400, reason: "第一則訊息最多 4000 字" };
-    model = model ? String(model).trim() : "sonnet"; // 沒指定就用不貴的（使用者）
+    model = model ? String(model).trim() : "sonnet"; // 沒指定就用不貴的（使用者 #2389）
     if (!CLAUDE_MODELS.some((m) => m.id === model)) return { result: "failed", code: 400, reason: "Claude 模型必須是 opus、sonnet 或 haiku" };
     const cfgAll = config(); const nc = cfgAll.newConversation || {};
     const root = nc.root || path.join(workRoot(), "ClaudeSessions");
@@ -530,7 +530,7 @@ export function createConversations({ dataDir, logsDir, configPath, enqueuePlatf
       const st = loadState(); const c = record(st, name); c.jobId = jobId; c.cwd = dir; c.createdBy = requestedBy; c.createdAt = new Date().toISOString(); c.model = model;
       if (sid) { adoptSession(c, sid, "新建立"); c.jobSessionId = sid; }
       saveState(st);
-      const notify = nc.notify === undefined ? "MyPC 對話管理" : nc.notify;
+      const notify = nc.notify ?? null; // 新對話建立後通知哪個對話（lifecycle-config 的 newConversation.notify）
       let notifyId = null;
       if (notifyOpt !== false && notify && notify !== name && enqueuePlatformMessage) notifyId = await enqueuePlatformMessage(notify, `使用者從手機 App 建立了新的 Claude 對話「${name}」（工作資料夾 ${dir}，jobId ${jobId}），已列入平台管理（idle.noFreeze）。${project ? `屬於專案「${project.name}」。` : ""}第一則訊息：「${text.slice(0, 300)}」。請照你的職責把它登記到 專案與負責對話.md 與對話 ID 表；不用回覆平台。`);
       return { result: "created", id: `claude:${name}`, name, jobId, sessionId: sid, folder: dir, model, notifyMessageId: notifyId, memoryWarning: mv.ok ? null : mv.reason };
@@ -610,7 +610,7 @@ export function createConversations({ dataDir, logsDir, configPath, enqueuePlatf
             } else if (waited < (cfg.summaryTimeoutSeconds ?? 300)) continue;
             else { log(`「${name}」請它更新摘要後 ${Math.round(waited)} 秒沒有動靜，直接凍結`); c.summaryPending = null; c.summaryDoneActivity = info.lastActivityAt; }
           } else if (c.lastWakeAt && (!info.lastActivityAt || Date.parse(info.lastActivityAt) <= Date.parse(c.lastWakeAt))) {
-            // 叫醒後沒有任何新往來（例如叫醒失敗）：沒有新進度，不送凍結前訊息（2026-11-22 範例乙：送了一則就重讀 71 萬 tokens）
+            // 叫醒後沒有任何新往來（例如叫醒失敗）：沒有新進度，不送凍結前訊息（2026-11-22 案例：送了一則就重讀 71 萬 tokens）
             c.summaryDoneActivity = info.lastActivityAt;
           } else if (transcriptIdleMin >= (cfg.summaryMaxIdleMinutes ?? 55)) {
             // 紀錄已經很久沒動（暫存過期）：請它更新摘要會整段重讀，代價大，直接凍結
@@ -633,7 +633,7 @@ export function createConversations({ dataDir, logsDir, configPath, enqueuePlatf
     finally { busy = false; }
   }
 
-  // 自動接回（2026-11-20 取代 keeper，只用於 idle.autoRevive 列出的對話，例如「MyPC 對話管理」）：
+  // 自動接回（2026-11-20 取代 keeper，只用於 idle.autoRevive 列出的對話，例如「對話管理」）：
   // 沒在執行就走 wake()：大對話且暫存過期 → 接回後開新對話並讀文件；Resume 畫面 → 選新對話。
   // 使用者手動停止（state=stopped）不接回；失敗退避 10／20／40 分鐘，連續 3 次失敗就停手等人工處理。
   async function autoRevive(cfg, state) {
@@ -660,7 +660,7 @@ export function createConversations({ dataDir, logsDir, configPath, enqueuePlatf
     const table = await processTable();
     return Object.values(state.conversations).map((c) => {
       const workingSetMB = c.pid && table ? treeOf(c.pid, table).reduce((sum, p) => sum + (p.ws || 0), 0) : c.frozen?.beforeMB || null;
-      // 上下文大小：只有名冊（managed）且在執行的對話會在巡檢時更新；其他對話（使用者 看到有的有條、有的沒有）直接從逐字稿補
+      // 上下文大小：只有名冊（managed）且在執行的對話會在巡檢時更新；其他對話（使用者 #3754 看到有的有條、有的沒有）直接從逐字稿補
       const info = c.contextTokens == null || !c.lastActivityAt ? summarize(c.sessionId) : null;
       return ({ id: `claude:${c.name}`, name: c.name, platform: "claude", sessionId: c.sessionId, sessionHistory: c.sessionHistory, jobId: c.jobId,
       state: c.frozen ? "frozen" : c.pid ? (c.waitingFor ? "waiting" : c.status === "busy" ? "busy" : "idle") : "sleeping", model: c.model || claudeModelFromFlags(c.respawnFlags) || null,

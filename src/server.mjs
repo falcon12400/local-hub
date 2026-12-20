@@ -5,6 +5,8 @@ import { createAliases } from "./app/aliases.mjs";
 import { ensurePtyHelper } from "./platform.mjs";
 import { createKeepAwake } from "./keep-awake.mjs";
 import { createSetupPage } from "./setup-page.mjs";
+import { createPlugins, consumeSafeModeFlag } from "./plugins.mjs";
+import { createPluginHost } from "./plugin-host.mjs";
 import http from "node:http";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -22,13 +24,13 @@ import { createPerfWatch } from "./perf-watch.mjs";
 import { collectHostContext } from "./host-context.mjs";
 import { agyBusyIds } from "./agy/adapter.mjs";
 import { codexActiveTurns } from "./codex/adapter.mjs";
+import { homePaths } from "./paths.mjs";
 
-// 平台可能是被某個 AI 對話啟動的；它的身分不能傳給平台開出去的其他對話（使用者）
+// 平台可能是被某個 AI 對話啟動的；它的身分不能傳給平台開出去的其他對話（使用者 #144）
 for (const k of ["CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "LOCAL_HUB_AGY_ID"]) delete process.env[k];
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const dataDir = process.env.HUB_DATA || path.join(projectRoot, "data");
-const logsDir = process.env.HUB_LOGS || path.join(projectRoot, "logs");
+const { home: homeDir, data: dataDir, logs: logsDir } = homePaths(projectRoot);
 const PORT = Number(process.env.PORT ?? 8702);
 const HOST = "127.0.0.1";
 // Tailscale Serve keeps targeting 8706. The hub handles the private port only.
@@ -42,7 +44,7 @@ const readJson = (f) => { try { return JSON.parse(fs.readFileSync(f, "utf8").rep
 const keeper = createKeeper({ dataDir, logsDir, configPath });
 // 生命週期與送訊互相需要對方：先建 hooks 物件，兩邊建好後再填入
 const hooks = {};
-const relayAliases = createAliases({ dataDir }); // 平台上改過名的對話，送訊標頭用現在的名稱（使用者）
+const relayAliases = createAliases({ dataDir }); // 平台上改過名的對話，送訊標頭用現在的名稱（使用者 #2952）
 const relay = createRelay({ dataDir, hooks, displayName: (c) => relayAliases.displayNameOf(c), onLog: (m) => console.log(`[${new Date().toISOString()}] ${m}`) });
 const conversations = createConversations({ dataDir, logsDir, configPath,
   enqueuePlatformMessage: async (name, text) => relay.enqueue({ target: `claude:${name}`, source: "local-hub", text, origin: "platform", wake: "never", priority: 10 }) });
@@ -56,7 +58,9 @@ hooks.resolveDialog = (k, opts) => conversations.resolveDialog(k, opts);
 const apiV1 = createApiV1({ dataDir, logsDir, relay, conversations });
 const history = createHistory({ convState });
 const jobs = createJobRunner({ dataDir, logsDir });
-const appApi = createAppApi({ dataDir, apiV1, conversations, convState, jobs, hostContext: (w) => collectHostContext({ logsDir, dataDir, perf, ...w }) });
+const plugins = createPlugins({ dataDir, safeMode: consumeSafeModeFlag(dataDir), catalogDir: path.join(projectRoot, "plugins") });
+if (plugins.safeMode()) console.log(`[${new Date().toISOString()}] 安全模式：這次啟動不載入外掛`);
+const appApi = createAppApi({ dataDir, plugins, apiV1, conversations, convState, jobs, hostContext: (w) => collectHostContext({ logsDir, dataDir, perf, ...w }) });
 // A job completion is sent to its owning agent, not directly to the user. The
 // notification marker is persisted before a later scan can send it again.
 function notifyFinishedJobs() {
@@ -68,7 +72,7 @@ function notifyFinishedJobs() {
     if (result.code >= 200 && result.code < 300) jobs.markNotified(job.id, result.body?.messageId);
   }
 }
-// 安全重啟前檢查／排空／交接（使用者）：preflight 唯讀；drain 只等送訊臨界區到短上限，不等整個 AI 工作
+// 安全重啟前檢查／排空／交接（使用者 #797）：preflight 唯讀；drain 只等送訊臨界區到短上限，不等整個 AI 工作
 const guard = createRestartGuard({ dataDir, relay, agyBusyIds, codexActiveTurns, browserRunning: () => apiV1.browserRunning(),
   jobsRunning: () => jobs.active(), recentlyActive: () => appApi.recentlyActiveIds(), executionOf: (id) => appApi.executionStateById(id), log: (m) => console.log(`[${new Date().toISOString()}] ${m}`) });
 guard.applyOnStart();
@@ -105,7 +109,24 @@ const page = fs.readFileSync(path.join(projectRoot, "web", "index.html"), "utf8"
 const keepAwake = createKeepAwake({ flag: path.join(dataDir, "keep-awake") });
 keepAwake.sync();
 setInterval(() => keepAwake.sync(), 5000).unref();
-const setupPage = createSetupPage({ root: projectRoot, admin: { setSteward: (b) => appApi.setSteward(b), listConversations: () => appApi.listConversations() } });
+// 安全重啟（等所有回合結束）：AI 經 /api/restart/request、手機經 App「平台」頁共用
+function startRestart({ notify = null, app = false } = {}) {
+  const current = readJson(path.join(dataDir, "restart-wait-status.json"));
+  const waiting = ["waiting-for-turns", "quiet-period", "draining"].includes(current?.state) && current.checkedAt && Date.now() - Date.parse(current.checkedAt) < 15_000;
+  if (waiting) return { ok: true, alreadyWaiting: true, state: current.state };
+  const args = [path.join(projectRoot, "scripts", "restart-when-idle.mjs"), ...(notify ? ["--notify-conversation", notify] : []), ...(app ? ["--notify-app"] : [])];
+  spawn(process.execPath, args, { detached: true, windowsHide: true, stdio: "ignore", cwd: projectRoot }).unref();
+  return { ok: true, started: true };
+}
+// 外掛的程式在獨立行程跑，透過 /api/plugin/v1 跟核心互動（docs/PLUGINS-DESIGN.md）
+const pluginHost = createPluginHost({ plugins, dataDir, logsDir, port: PORT, core: appApi.pluginCore, log: (m) => console.log(`[${new Date().toISOString()}] ${m}`) });
+appApi.setPlatformOps({
+  info: () => ({ current: readJson(path.join(homeDir, "current.json")), update: readJson(path.join(dataDir, "update-config.json")), lastRestart: readJson(path.join(dataDir, "restart-wait-status.json")), safeMode: plugins.safeMode(), jobs: pluginHost.status() }),
+  restart: () => startRestart({ app: true }),
+  safeModeRestart: () => { fs.writeFileSync(path.join(dataDir, "plugins-safe-mode"), new Date().toISOString()); return startRestart({ app: true }); },
+});
+if (!process.env.LOCAL_HUB_TEST) setInterval(() => { try { pluginHost.tick(); } catch (e) { console.error(`[外掛] ${e.message}`); } }, 10_000).unref();
+const setupPage = createSetupPage({ root: projectRoot, plugins, admin: { setSteward: (b) => appApi.setSteward(b), listConversations: () => appApi.listConversations() } });
 
 let appGateway = null;
 function startAppGateway() {
@@ -140,20 +161,15 @@ const server = http.createServer(async (req, res) => {
   if (req.method === "POST" && url.pathname === "/api/restart/request") {
     if (!relay.keyOk(req)) return send(res, 401, { error: "申請重啟需要正確的 X-Relay-Key" });
     const b = await readBody(req);
-    // 申請者一定要留對話 id，完成或失敗時平台回頭告訴它（使用者：不能讓使用者乾等）；靠平台擋，不靠申請者記得
+    // 申請者一定要留對話 id，完成或失敗時平台回頭告訴它（使用者 #2301：不能讓使用者乾等）；靠平台擋，不靠申請者記得
     const requester = typeof b.notify === "string" && /^(claude|codex|agy):./.test(b.notify) ? b.notify : null;
     if (!requester) return send(res, 400, { error: "需要 notify（申請者的對話 id，例如 claude:對話名稱、codex:<threadId>）。CLI：restart --notify <對話>" });
     const requestersFile = path.join(dataDir, "restart-requesters.json");
     const requesters = readJson(requestersFile);
     fs.writeFileSync(requestersFile, JSON.stringify([...new Set([...(Array.isArray(requesters) ? requesters : []), requester])]));
-    const statusFile = path.join(dataDir, "restart-wait-status.json");
-    const current = readJson(statusFile);
-    const waiting = ["waiting-for-turns", "quiet-period", "draining"].includes(current?.state) && current.checkedAt && Date.now() - Date.parse(current.checkedAt) < 15_000;
-    if (waiting) return send(res, 200, { ok: true, alreadyWaiting: true, state: current.state });
+    const r = startRestart({ notify: requester });
+    if (r.alreadyWaiting) return send(res, 200, r);
     const notify = requester;
-    const args = [path.join(projectRoot, "scripts", "restart-when-idle.mjs"), ...(notify ? ["--notify-conversation", notify] : [])];
-    const child = spawn(process.execPath, args, { detached: true, windowsHide: true, stdio: "ignore", cwd: projectRoot });
-    child.unref();
     return send(res, 202, { ok: true, started: true, notify, message: "平台已接手：等所有回合結束＋10 秒安靜期後自動重啟，完成後會通知。申請者請直接結束本回合。" });
   }
   // 受控工作：只有握有 relay key 的本機 Agent 可以建立／讀取／停止，避免把任意本機執行權暴露給一般網頁。
@@ -175,6 +191,7 @@ const server = http.createServer(async (req, res) => {
   if (await setupPage.handle(req, res, url, { send, readBody })) return;
   if (await history.handle(req, res, url, { send })) return;
   if (await apiV1.handle(req, res, url, { send, readBody })) return;
+  if (await pluginHost.handle(req, res, url, { send, readBody })) return;
   // Claude Stop 掛勾：回合結束的推送，立刻觸發一次掃描（輪詢仍在，當備援；處理有「已處理記錄」去重）
   if (req.method === "POST" && url.pathname === "/api/hook/claude-stop") {
     if (!relay.keyOk(req)) return send(res, 401, { error: "需要正確的 X-Relay-Key" });

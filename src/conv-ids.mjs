@@ -1,4 +1,4 @@
-// 固定的對話編號（2026-12-08 使用者）：hub:<8 碼 16 進位> → 目前的 claude:<名稱>／codex:<id>／agy:<id>。
+// 固定的對話編號（2026-12-08 使用者 #1786～#1788）：hub:<8 碼 16 進位> → 目前的 claude:<名稱>／codex:<id>／agy:<id>。
 // 改名、改顯示名稱不影響；對話換成另一個接手時用 relink 改指向。資料：data/conversation-ids.json
 // { "version":1, "ids": { "3f9a1c07": { "target": "claude:本機整合平台", "names": ["本機整合平台", …舊名], "former": [舊 target] } } }
 import fs from "node:fs";

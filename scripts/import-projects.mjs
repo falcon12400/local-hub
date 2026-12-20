@@ -7,6 +7,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { homePaths } from "../src/paths.mjs";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const src = process.argv[2] || "D:\\VSCode\\conversation-management\\專案與負責對話.md";
@@ -37,7 +38,7 @@ export function parseProjects(md, docPath = src) {
       const tail = codexCell.slice(m.index + m[0].length, ids[i + 1]?.index ?? codexCell.length);
       if (!/測試用/.test(tail)) conversations.push(`codex:${m[1]}`);
     });
-    // Antigravity 對話：整列任何欄位裡的 agy:<uuid>（MyPC 對話管理 #265）
+    // Antigravity 對話：整列任何欄位裡的 agy:<uuid>
     for (const m of line.matchAll(/agy:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/g)) if (!conversations.includes(`agy:${m[1]}`)) conversations.push(`agy:${m[1]}`);
     const folders = ticks(folderCell).map(expand).filter(isPath);
     const files = [...ticks(fileCell).map(expand).filter(isPath), ...(/本檔/.test(fileCell) ? [docPath] : [])];
@@ -47,7 +48,7 @@ export function parseProjects(md, docPath = src) {
   return out;
 }
 
-// 一個對話只能綁一個專案（使用者，2026-12-16）：回傳違反的對話與它出現的專案
+// 一個對話只能綁一個專案（使用者 #3245，2026-12-16）：回傳違反的對話與它出現的專案
 export function findMultiBound(projects) {
   const by = new Map();
   for (const p of projects) for (const c of p.conversations || []) by.set(c, [...(by.get(c) || []), p.name]);
@@ -71,7 +72,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
     console.error("請修改專案與負責對話.md，只留一列；跨專案的事用對話間傳訊處理。");
     process.exit(1);
   }
-  const dest = path.join(root, "data", "projects.json");
+  const dest = path.join(homePaths(root).data, "projects.json");
   fs.writeFileSync(dest + ".tmp", JSON.stringify({ source: src, importedAt: new Date().toISOString(), projects }, null, 2));
   fs.renameSync(dest + ".tmp", dest);
   console.log(`${projects.length} 個專案 → ${dest}`);

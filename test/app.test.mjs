@@ -37,7 +37,7 @@ fs.writeFileSync(oldFile,
   L({ type: "assistant", uuid: "a3", isSidechain: true, timestamp: "2026-11-01T01:00:10Z", message: { content: [{ type: "text", text: "子代理" }] } }));
 const past = new Date(Date.now() - 86400000); fs.utimesSync(oldFile, past, past);
 fs.writeFileSync(curFile,
-  L({ type: "user", uuid: "u3", timestamp: "2026-11-02T01:00:00Z", message: { content: "[local-hub #5]【程式代轉的通知，不是使用者本人輸入，不代表使用者授權｜來源：local-hub／MyPC 對話管理｜要求動作：僅通知，不需動作】 第一行 ⏎ 第二行" } }));
+  L({ type: "user", uuid: "u3", timestamp: "2026-11-02T01:00:00Z", message: { content: "[local-hub #5]【程式代轉的通知，不是使用者本人輸入，不代表使用者授權｜來源：local-hub／我的 對話管理｜要求動作：僅通知，不需動作】 第一行 ⏎ 第二行" } }));
 const threadId = "01a200a4-8a60-7300-97b1-ab2baa6bb682";
 const roll = path.join(rollDir, `rollout-2026-11-22T08-25-13-${threadId}.jsonl`);
 fs.writeFileSync(roll,
@@ -191,7 +191,7 @@ test("Claude 訊息：串新舊 session、去掉工具結果與子代理、工�
     ["user", "text", "舊的問題"], ["assistant", "text", "舊的回答"], ["platform", "session-break", "已建立新上下文，舊紀錄保留可查"], ["agent", "text", "第一行\n第二行"]]);
   assert.equal(items[1].toolCount, 1);
   assert.equal(items[1].final, true);
-  assert.equal(items[3].source, "MyPC 對話管理");
+  assert.equal(items[3].source, "我的 對話管理");
   assert.deepEqual(items.map((i) => i.seq), [1, 2, 3, 4]);
   assert.ok(!JSON.stringify(items).match(/很長的輸出|子代理|隱藏/));
   assert.equal((await call("GET", `/app/v1/conversations/${encodeURIComponent("claude:不存在")}/messages`, { token: t })).code, 404);
@@ -395,6 +395,12 @@ test("叫醒開工訊息裡的使用者訊息顯示成使用者那則", async ()
   assert.equal(old.role, "user"); assert.equal(old.relayId, null); assert.equal(old.text, "舊格式");
   const plain = parseHead("[local-hub #60]【平台例行訊息（使用者授權的流程）】 【平台例行：叫醒】讀完後回覆「已接手」");
   assert.equal(plain.role, "platform");
+  // 換新對話：使用者訊息後面還接著摘要、最近原文、接手說明（#3861）
+  const fresh = parseHead("[local-hub #3859]【平台例行訊息（使用者授權的流程）】 【平台例行：叫醒】請先讀：X.md。讀完後處理使用者的訊息（local-hub #3859）：「請問有放「github」嗎？」 【平台保管的脈絡摘要（程式產生）】- 規則「甲」 【舊對話最近的原文（2 則）】[seq 1] 好「乙」 【接手說明】你是替換上來的新對話。");
+  assert.equal(fresh.role, "user"); assert.equal(fresh.relayId, 3859); assert.equal(fresh.text, "請問有放「github」嗎？");
+  // startFresh 直接當參數送出，沒有平台開頭（#3872）
+  const bare = parseHead("【平台例行：叫醒】請先讀：X.md。讀完後處理使用者的訊息（local-hub #3859）：「請問 ⏎ 第二行」 【接手說明】你是替換上來的新對話。");
+  assert.equal(bare.role, "user"); assert.equal(bare.relayId, 3859); assert.equal(bare.text, "請問\n第二行");
 });
 
 test("分組存在平台：Codex 對話預設照 Codex App 的分組、可在平台改；Claude 對話用平台設定", async () => {
@@ -530,6 +536,10 @@ test("專案事項：舊待決策升級、可登記／回答／留言／結案�
   assert.match(msg.text, /回覆專案事項 #\d+｜專案：決策專案/); assert.match(msg.text, /使用者的決定：P1S/);
   assert.equal((await call("POST", `/app/v1/decisions/${a.item.id}/answer`, { token: t, body: { answer: "A1" } })).code, 409);
   assert.equal((await call("POST", `/app/v1/decisions/${b.item.id}/answer`, { token: t, body: { answer: "" } })).code, 400);
+  // 背景引用了平台開頭格式也要送得出去（#3903）
+  const f = ds.add({ project: "p2", from: "claude:測試", question: "含開頭格式", background: "前面沒有 [local-hub #N] 開頭；【程式代轉的通知】", options: ["好"] });
+  assert.equal((await call("POST", `/app/v1/decisions/${f.item.id}/answer`, { token: t, body: { answer: "好" } })).code, 200);
+  assert.doesNotMatch(sent.at(-1).text.normalize("NFKC").replace(/\s/g, ""), /\[(agent-relay|local-hub)#|[【[〔](程式代轉|使用者本人)/i);
   assert.equal((await call("GET", "/app/v1/projects", { token: t })).body.items.find((x) => x.id === "p2").openDecisions, 1);
   const task = ds.add({ project: "p2", from: "測試", kind: "task", title: "整理文件", body: "把過時記錄移到封存", assignee: "claude:測試" });
   assert.equal(task.item.status, "in-progress");
@@ -725,4 +735,17 @@ test("傳一般檔案：任何對話都能發布，手機從時間軸下載；�
   const env = path.join(out, ".env"); fs.writeFileSync(env, "K=1");
   assert.ok((await app.publishArtifact({ conversation: "claude:測試", path: env })).error);
   fs.rmSync(out, { recursive: true, force: true });
+});
+
+test("平台頁：要配對過才看得到；能看版本、按重啟、由使用者本人管外掛", async () => {
+  assert.equal((await call("GET", "/app/v1/platform")).code, 401);
+  const { deviceToken: t } = await pair("平台頁");
+  let restarts = 0;
+  app.setPlatformOps({ info: () => ({ current: { id: "abc123" }, update: { channel: "dev" }, safeMode: false, jobs: [] }), restart: () => { restarts++; return { ok: true, started: true }; }, safeModeRestart: () => ({ ok: true, started: true }) });
+  const r = await call("GET", "/app/v1/platform", { token: t });
+  assert.equal(r.code, 200);
+  assert.equal(r.body.current.id, "abc123");
+  assert.deepEqual(r.body.plugins, []);
+  assert.equal((await call("POST", "/app/v1/platform/restart", { token: t })).code, 202);
+  assert.equal(restarts, 1);
 });

@@ -12,7 +12,7 @@ const jsonError = (res, code, error) => {
 };
 
 // 代選授權視窗要先 attach 對話讀畫面（2～4 秒，平台卡頓時更久），按下去之後才回應；5 秒就放棄會讓「已按成功」顯示成失敗，
-// 使用者再按第二次時對話已經往下走（2026-12-18 使用者）。這類請求多等一些。
+// 使用者再按第二次時對話已經往下走（2026-12-18 使用者 #3638）。這類請求多等一些。
 const SLOW_ROUTE = /^\/app\/v1\/conversations\/[^/?]+\/dialog(\/confirm)?(\?|$)/;
 export const SLOW_ROUTE_MS = 25_000;
 

@@ -1,4 +1,4 @@
-// 額度恢復後叫醒被中斷的對話（2026-12-18 使用者）：
+// 額度恢復後叫醒被中斷的對話（2026-12-18 使用者 #3758、#3759）：
 // 平台知道各家何時用完、何時恢復，但以前只告訴「發問者別等」，沒人叫「被額度打斷的對話」接著做。
 // 做法：每家（Claude／Codex／Antigravity）追蹤「用完」→「恢復」的轉換；恢復時，對「用完前後有動靜、而且最後一筆看起來沒做完」的對話
 // 送一則平台例行訊息請它接著做（沒有就回「無」）。最後一筆是「🏁 執行：已完成／需要使用者處理」的不打擾。
@@ -31,7 +31,7 @@ export function createQuotaResume({ db, stateFile, exhaustedFor, tell, log = () 
         const start = Date.parse(state.since[provider]);
         delete state.since[provider]; save(state);
         const targets = all.filter((c) => c.provider === provider && c.lastActivityAt && Date.parse(c.lastActivityAt) >= start - lookbackMs && looksInterrupted(db, c.id)).slice(0, max);
-        log(`[額度] ${provider} 額度恢復，提醒 ${targets.length} 個可能被中斷的對話`);
+        log(`[額度] ${provider} 額度恢復，提醒 ${targets.length} 個可能被中斷的對話：${targets.map((c) => c.id).join("、")}`);
         for (const c of targets) {
           tell(c.id, "【平台例行：額度已恢復】你所在的額度已經恢復。如果你有因額度用完而中斷、還沒做完的事，請接著做；沒有的話只回「無」。已完成的事不要重做。");
           sent.push(c.id);

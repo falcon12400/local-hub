@@ -1,4 +1,4 @@
-// 送訊當下告知「對方額度用完」（2026-12-10 使用者）：寄件方在送出的回應裡就知道，不用事後等檢測發現沒回覆。
+// 送訊當下告知「對方額度用完」（2026-12-10 使用者 #2223）：寄件方在送出的回應裡就知道，不用事後等檢測發現沒回覆。
 // 只附加提示，訊息照常排入；查額度失敗或逾時一律當作沒事，不影響送訊。
 const when = (value) => {
   const ms = typeof value === "number" ? value * 1000 : Date.parse(value || "");
@@ -47,7 +47,7 @@ export function createQuotaNotice({ codexLimits, claudeQuota, agyQuota, agyModel
   };
 }
 
-// 狀態列沒有帶 5 小時視窗（新視窗還沒開始）或視窗已過期時，額度其實是「沒用」，不該顯示成沒資料（使用者 額度中心「短：—」）。
+// 狀態列沒有帶 5 小時視窗（新視窗還沒開始）或視窗已過期時，額度其實是「沒用」，不該顯示成沒資料（使用者 #3758 額度中心「短：—」）。
 export function normalizeClaudeQuota(q, now = Date.now()) {
   if (!q) return q;
   const fresh = (w) => w && w.usedPercent != null && !(w.resetsAt && Date.parse(w.resetsAt) <= now);

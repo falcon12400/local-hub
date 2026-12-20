@@ -30,7 +30,7 @@ import { createNotifications } from "./notifications.mjs";
 import { createResponseWatch } from "./response-watch.mjs";
 import { createRootCauseCheck, gitSubjects } from "./root-cause-check.mjs";
 import { createQuotaNotice, codexExhausted, claudeExhausted, agyExhausted, normalizeClaudeQuota } from "./quota-notice.mjs";
-import { createQuotaResume } from "./quota-resume.mjs";
+import { createQuotaResume, looksInterrupted } from "./quota-resume.mjs";
 import { createCtxSummary } from "./ctx-summary.mjs";
 import { createCtxSummarizer } from "./ctx-summarizer.mjs";
 import { createFollowups, createFollowupScanner } from "./followups.mjs";
@@ -61,7 +61,7 @@ export function staleCodexTurnState(turn, lastActivityAt, currentMs = Date.now()
     lastActivityAt: new Date(lastMs).toISOString(), staleAfterSeconds: Math.round(graceMs / 1000),
   };
 }
-// 清單顯示只分兩種（使用者 選 A）：還在跑 → working（忙碌中），停了 → completed（已完成）。
+// 清單顯示只分兩種（使用者 #1642／#1683 選 A）：還在跑 → working（忙碌中），停了 → completed（已完成）。
 // 等使用者、中斷、沒寫控制碼都算停了；原判讀留在 detail。通知與重啟檢查仍用原判讀，不經過這裡。
 export function twoState(s) {
   return s.state === "working" || s.state === "completed" ? s : { ...s, state: "completed", detail: s.state };
@@ -78,7 +78,7 @@ function imageType(file) {
   return null;
 }
 
-// 對話跳轉連結裡寫成 sessionId／jobId 的 Claude 對話，換成 App 認得的 claude:<名稱>（2026-12-08 使用者）
+// 對話跳轉連結裡寫成 sessionId／jobId 的 Claude 對話，換成 App 認得的 claude:<名稱>（2026-12-08 使用者 #1779）
 export function fixClaudeLinks(text, convs, resolveHub = () => null) {
   const hubbed = String(text).replace(/local-hub:\/\/conversation\/hub(?:%3A|:)([0-9a-f]{8})(?![\w%-])/gi, (all, id) => { const to = resolveHub(`hub:${id}`); return to ? `local-hub://conversation/${encodeURIComponent(to)}` : all; });
   return hubbed.replace(/local-hub:\/\/conversation\/claude(?:%3A|:)([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[0-9a-f]{8})(?![\w%-])/gi, (all, id) => {
@@ -96,7 +96,8 @@ export function isExecRollout(file, cache = new Map()) {
   return exec;
 }
 
-export function createAppApi({ dataDir, apiV1, conversations, convState, jobs = null, now = () => Date.now(), codexRateLimits = rateLimits, memFreeMB = availableMemoryMB, hostContext = null }) {
+export function createAppApi({ dataDir, apiV1, conversations, convState, jobs = null, now = () => Date.now(), codexRateLimits = rateLimits, memFreeMB = availableMemoryMB, hostContext = null, plugins = null }) {
+  let platformOps = null; // 由 server 設定：平台資訊、重啟（App 平台頁用）
   const configFile = path.join(dataDir, "app-config.json");
   function config() {
     let c = {};
@@ -232,7 +233,7 @@ CREATE INDEX IF NOT EXISTS media_artifacts_conv ON media_artifacts (conv_id, cre
   // Codex 對話：預設跟 Codex App 側邊欄的自訂分組（.codex-global-state.json 的 sidebar-custom-sections-v3，只讀，依檔案時間快取）。
   // 在平台改過的（data\groups.json 的 assign，空字串＝不分組）優先。Claude 對話只看 assign。
   const groupsFile = path.join(dataDir, "groups.json");
-  const DEFAULT_CLAUDE_GROUPS = {}; // 分組在 App 長按設定
+  const DEFAULT_CLAUDE_GROUPS = config().claudeGroups || {}; // 第一次建立時的建議分組（app-config 的 claudeGroups），之後在 App 長按可改
   function loadGroups() {
     try { return JSON.parse(fs.readFileSync(groupsFile, "utf8")); } catch {}
     const g = { assign: { ...DEFAULT_CLAUDE_GROUPS } };
@@ -275,8 +276,8 @@ CREATE INDEX IF NOT EXISTS media_artifacts_conv ON media_artifacts (conv_id, cre
     return sessionFiles(convState()[convId.replace(/^claude:/, "")]);
   }
   const timeline = createTimeline({ db, convSessions });
-  // Antigravity 送訊失敗：紀錄裡不會有，插一則狀態讓手機看得到（使用者）
-  // Antigravity 對話自動換新（使用者）：換完或換不成都通知使用者；交接時帶上所屬專案的記憶檔
+  // Antigravity 送訊失敗：紀錄裡不會有，插一則狀態讓手機看得到（使用者 #275）
+  // Antigravity 對話自動換新（使用者 #3368、#3375）：換完或換不成都通知使用者；交接時帶上所屬專案的記憶檔
   setAgyRecoveryHooks({
     notify: ({ entryId, ok, preventive, detail }) => {
       const conversationId = `agy:${entryId}`;
@@ -304,7 +305,7 @@ CREATE INDEX IF NOT EXISTS media_artifacts_conv ON media_artifacts (conv_id, cre
     add: db.prepare("INSERT INTO media_artifacts (id, conv_id, project_id, file, title, caption, mime, size, source, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)"),
   };
   const sameOrChild = (child, root) => child === root || child.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
-  // anyType：傳一般檔案給使用者用；圖片顯示仍只收圖片
+  // anyType：傳一般檔案給使用者用（#2447）；圖片顯示仍只收圖片
   function realFile(raw, { anyType = false } = {}) {
     if (!raw || !path.isAbsolute(raw)) return { error: "path 必須是本機絕對路徑" };
     let file; try { file = fs.realpathSync.native(path.resolve(raw)); } catch { return { error: "找不到檔案" }; }
@@ -368,9 +369,9 @@ CREATE INDEX IF NOT EXISTS media_artifacts_conv ON media_artifacts (conv_id, cre
     const t = listRefreshAt.get(id) || 0; if (now() - t < 60000) return;
     listRefreshAt.set(id, now()); timeline.refresh(id).catch(() => {});
   }
-  // Antigravity 對話的自訂名稱（data/agy-titles.json { "<uuid>": "名稱" }）；沒有就用第一則訊息開頭（使用者）
+  // Antigravity 對話的自訂名稱（data/agy-titles.json { "<uuid>": "名稱" }）；沒有就用第一則訊息開頭（使用者 #267）
   const agyTitles = () => { try { return JSON.parse(fs.readFileSync(path.join(dataDir, "agy-titles.json"), "utf8")); } catch { return {}; } };
-  // 執行狀態（使用者／Codex #799）：working／completed／needs-user／unknown，附證據與時間。
+  // 執行狀態（使用者 #797／Codex #799）：working／completed／needs-user／unknown，附證據與時間。
   // 以 🏁 執行控制碼與可驗證事件為準：忙碌中、平台自己正在跑的回合 → working；否則看最後一則回合結束回覆的控制碼；
   // 沒有控制碼或寫錯 → unknown（普通回覆不會被當成完成）。
   function executionState(c) {
@@ -395,7 +396,7 @@ CREATE INDEX IF NOT EXISTS media_artifacts_conv ON media_artifacts (conv_id, cre
   const recentlyActiveIds = () => [...codexCatalog().map((t) => ({ id: `codex:${t.id}`, at: t.lastActivityAt })), ...(config().agyEnabled === false ? [] : agyCatalog().map((t) => ({ id: `agy:${t.id}`, at: t.lastActivityAt })))]
     .filter((x) => x.at && Date.now() - Date.parse(x.at) < 120000).map((x) => x.id);
   const withUser = (x) => { touch(x.id); return { ...x, lastUserMessageAt: timeline.lastUserAt(x.id), executionState: twoState(executionState(x)) }; };
-  // 清單組一次要 1 秒以上，而 App 與網頁每幾秒輪詢一次：同時進來的請求共用同一次計算，結果沿用 1.5 秒，避免越疊越慢（使用者）
+  // 清單組一次要 1 秒以上，而 App 與網頁每幾秒輪詢一次：同時進來的請求共用同一次計算，結果沿用 1.5 秒，避免越疊越慢（使用者 #3296）
   let listCache = { at: 0, p: null };
   function listConversations() {
     // 還在算的那一次超過 60 秒就當它不會回來了，重算（2026-12-17 #3428：一次卡死讓之後每個請求都 503）
@@ -412,7 +413,7 @@ CREATE INDEX IF NOT EXISTS media_artifacts_conv ON media_artifacts (conv_id, cre
     const codex = codexCatalog().map((t) => { const id = `codex:${t.id}`; return { id, provider: "codex", title: t.title, model: apiV1.codexModelOf?.(t.id) || null, state: "idle", lastActivityAt: t.lastActivityAt, lastSeq: timeline.lastSeq(id), contextTokens: null }; });
     // Antigravity（2026-11-23）：agy CLI 的對話；app-config 的 agyEnabled: false 可關
     const agy = config().agyEnabled === false ? [] : agyCatalog().map((t) => { const id = `agy:${t.id}`; return { id, provider: "antigravity", title: agyTitles()[t.id] || t.title, model: apiV1.agyModelOf?.(t.id) || null, state: agyBusy(t.id) ? "busy" : "idle", lastActivityAt: t.lastActivityAt, lastSeq: timeline.lastSeq(id), contextTokens: null, ...(t.sendable ? {} : { readOnly: true }) }; });
-    // 模型與貴／中／便宜標示（使用者）：Codex 沒指定時讀 config.toml 的預設模型與推理強度；不可把模型清單第一項誤當成目前設定。
+    // 模型與貴／中／便宜標示（使用者 #501）：Codex 沒指定時讀 config.toml 的預設模型與推理強度；不可把模型清單第一項誤當成目前設定。
     const codexDefaults = (() => { try {
       const text = fs.readFileSync(path.join(codexHomeDir(), "config.toml"), "utf8");
       return { model: /^model\s*=\s*"([^"]+)"/m.exec(text)?.[1] || null, reasoningEffort: /^model_reasoning_effort\s*=\s*"([^"]+)"/m.exec(text)?.[1] || null };
@@ -424,7 +425,7 @@ CREATE INDEX IF NOT EXISTS media_artifacts_conv ON media_artifacts (conv_id, cre
   // Codex：app-server 的 account/rateLimits/read（即時；要開一個程序，快取 60 秒）。
   // Claude：Claude Code 沒有指令可查；dataclaude-quota.json 若存在（之後由狀態列腳本寫入）就顯示，否則 null。
   if (config().agyEnabled !== false && !process.env.LOCAL_HUB_TEST) startAgyQuotaLoop(5);
-  // 專案記憶／共用記憶（2026-11-24 使用者）：AI 每則回覆自己判斷要不要標「📝 記憶」，平台每 30 秒找新標記，有才合併
+  // 專案記憶／共用記憶（2026-11-24 使用者 #189／#194／#200／#201）：AI 每則回覆自己判斷要不要標「📝 記憶」，平台每 30 秒找新標記，有才合併
   // 平台提醒訊息（不叫醒睡著的 Claude；回覆控制碼漏寫、記憶旗標漏寫都走這裡）
   const remindConv = async (convId, text, from = "local-hub 回覆控制碼") => { const r = apiV1.sendMessage(convId, { from, text, origin: "platform", wake: "never" }); if (r.code >= 400) throw new Error(r.body?.error || String(r.code)); };
   const memory = createMemory({ dataDir, projects, timeline, convState, config, log: (m) => console.log(`[${iso()}] [記憶] ${m}`),
@@ -531,7 +532,7 @@ CREATE INDEX IF NOT EXISTS media_artifacts_conv ON media_artifacts (conv_id, cre
     } finally { resuming = false; }
   }
   if (!process.env.LOCAL_HUB_TEST) { setTimeout(() => quotaResumeTick().catch(() => {}), 30000); setInterval(() => quotaResumeTick().catch(() => {}), 30000); }
-  // 通知／未讀（使用者；Codex #732）：忙→閒偵測每 20 秒一次；摘要取最後一則 AI 回覆開頭
+  // 通知／未讀（使用者 #684；Codex #732）：忙→閒偵測每 20 秒一次；摘要取最後一則 AI 回覆開頭
   // 根因檢核（試行，app-config 的 rootCauseCheck：{ conversations, until }）
   const rootCause = createRootCauseCheck({
     db, now, config: () => config().rootCauseCheck, subjects: gitSubjects(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..")),
@@ -544,7 +545,7 @@ CREATE INDEX IF NOT EXISTS media_artifacts_conv ON media_artifacts (conv_id, cre
     isWorkActive: (id) => (id.startsWith("agy:") && agyBusy(id.slice(4))) || (id.startsWith("codex:") && codexActiveTurns().some((t) => `codex:${t.threadId}` === id)) || Boolean(jobs?.active?.().some((job) => agyCanonical(job.owner) === id)),
     lastReply: (id) => { try { const it = timeline.page(id, { limit: 20 }).items.reverse().find((x) => x.role === "assistant" && x.kind === "text" && x.text); return it ? { full: it.text, summary: it.text.replace(/^.*[🏁📝].*$/gmu, "").replace(/\s+/g, " ").trim().slice(0, 80) } : null; } catch { return null; } },
   });
-  // 增量同步（使用者，契約 docs/APP-SYNC-V1.md）：/sync 只查 sqlite，讀紀錄檔由背景 tick 做
+  // 增量同步（使用者 #3451，契約 docs/APP-SYNC-V1.md）：/sync 只查 sqlite，讀紀錄檔由背景 tick 做
   function relayStatusRows(openIds) {
     const file = path.join(dataDir, "relay.sqlite");
     if (!fs.existsSync(file)) return [];
@@ -602,7 +603,7 @@ CREATE INDEX IF NOT EXISTS media_artifacts_conv ON media_artifacts (conv_id, cre
   let scanTimer = null, hookHits = 0, lastHookAt = null;
   const triggerScan = () => { hookHits += 1; lastHookAt = new Date().toISOString(); if (scanTimer) return; scanTimer = setTimeout(() => { scanTimer = null; notifyTick().catch(() => {}); }, 1000); };
 
-  // ---- ❓ 詢問的回覆代轉（2026-12-04 使用者）----
+  // ---- ❓ 詢問的回覆代轉（2026-12-04 使用者 #1471／#1472）----
   // 對方收到 ❓ 後若沒用 local-hub send 回覆（只回在自己的對話），平台在它的回合結束後把最終回覆代轉給發問者。
   db.exec("CREATE TABLE IF NOT EXISTS ask_reminders (conv_id TEXT PRIMARY KEY, at TEXT NOT NULL)");
   db.exec("CREATE TABLE IF NOT EXISTS reply_forwards (msg_id INTEGER PRIMARY KEY, at TEXT NOT NULL, result TEXT)");
@@ -644,11 +645,11 @@ ${body}`, "local-hub 代轉回覆"); }
       console.log(`[${iso()}] [代轉回覆] #${m.id} ${targetConv} → ${askerConv}：${result}`);
     }
   }
-  // ---- ❓ 詢問的異常檢測（2026-12-09 使用者）----
+  // ---- ❓ 詢問的異常檢測（2026-12-09 使用者 #2097／#2098／#2099）----
   // 發問者不必自己重問：平台對每則已送達、還沒回覆的 ❓，依各檢測模組自己的週期檢查對方，有發現就用 📢 通知發問者（不用回覆）。
   // 檢測模組可註冊、可調整週期與門檻，見 ask-detectors.mjs；查看與調整：GET／POST /api/app/ask-detectors。
   const activity = createActivityLog({ dataDir }); activity.initCursor(apiV1.maxMessageId?.() ?? 0);
-  // 讀視窗檢測（tier 2）的使用紀錄：每次嘗試（含被略過）都記，供檢討效益與干擾（使用者）
+  // 讀視窗檢測（tier 2）的使用紀錄：每次嘗試（含被略過）都記，供檢討效益與干擾（使用者 #2108）
   db.exec("CREATE TABLE IF NOT EXISTS screen_peek_log (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, conv TEXT, msg_id INTEGER, waited_min INTEGER, target_state TEXT, reason TEXT, skipped TEXT, ok INTEGER, ms INTEGER, kind TEXT, actionable INTEGER, excerpt TEXT, error TEXT)");
   const peekCooldown = new Map(); let peeking = false;
   async function peekScreenFor(targetConv, meta, { cooldownMinutes = 10, reason = null } = {}) {
@@ -671,9 +672,9 @@ ${body}`, "local-hub 代轉回覆"); }
     } catch (e) { row.error = String(e.message).slice(0, 200); try { save(); } catch {} return { ok: false }; }
     finally { peeking = false; }
   }
-  // 平台代按確認（2026-12-14 使用者）：使用者在手機／網頁按按鈕 → 平台 attach 看畫面，
+  // 平台代按確認（2026-12-14 使用者 #3014）：使用者在手機／網頁按按鈕 → 平台 attach 看畫面，
   // 只有「授權視窗且游標停在第 1 個選項 Yes」才送一個 Enter；LLM 全程不介入；不送 Esc／Ctrl+C；其餘畫面只回報不按。
-  // 對話框短期快照（Codex #3709、使用者）：讀到授權視窗／選單就記下 2 分鐘；之後對話已處理完，
+  // 對話框短期快照（Codex #3709、使用者 #3704／#3705）：讀到授權視窗／選單就記下 2 分鐘；之後對話已處理完，
   // GET /dialog 仍可回 recentSnapshot（只供閱讀，不能再按），讓使用者來不及按時看得到剛剛的選項。
   const SNAP_MS = 120_000, dialogSnaps = new Map();
   const rememberDialog = (conv, kind, screen, options) => { if (kind === "permission" || kind === "menu") dialogSnaps.set(conv, { at: iso(), ms: Date.now(), kind, screen, options }); };
@@ -736,7 +737,7 @@ ${body}`, "local-hub 代轉回覆"); }
     // 啟發式：卡住期間使用者傳給「卡住的對話、發問者、管理員」且內容像在問卡住的訊息
     userActivityBetween: (from, to) => { const admin = config().incidentReview?.adminConversation || "claude:本機整合平台"; const inc = db.prepare("SELECT asker, target FROM stuck_incidents WHERE at = ?").get(from); return (apiV1.userMessagesBetween?.(from, to, [...new Set([admin, inc?.asker, inc?.target].filter(Boolean))]) || []).some((t) => /卡|等|沒回|沒有回|停|無法|操作|授權|視窗|為什麼|怎麼/.test(t)); } });
   const isBusyNow = (c) => c.state === "busy" || (c.id.startsWith("codex:") && codexActiveTurns().some((t) => `codex:${t.threadId}` === c.id));
-  // ---- 訊息沒回應就檢查（使用者，docs/platform-admin/RESPONSE-WATCH.md）----
+  // ---- 訊息沒回應就檢查（使用者 #2311／#2315，docs/platform-admin/RESPONSE-WATCH.md）----
   const quotaFor = createQuotaNotice({ codexLimits: rateLimits, claudeQuota: () => { try { return JSON.parse(fs.readFileSync(path.join(dataDir, "claude-quota.json"), "utf8")); } catch { return null; } }, agyQuota });
   const responseWatch = createResponseWatch({
     db, config: () => config().responseWatch || {},
@@ -769,18 +770,19 @@ ${body}`, "local-hub 代轉回覆"); }
     const since = Date.now() - 7 * 86400e3;
     for (const c of all) { if (!c.lastActivityAt || Date.parse(c.lastActivityAt) < since) continue; try { ctxSummary.checkpoint(c.id); } catch {} }
   };
-  // 額度恢復後叫醒被中斷的對話（使用者）
-  const quotaResume = createQuotaResume({
-    db, stateFile: path.join(dataDir, "quota-resume.json"),
-    exhaustedFor: async (provider) => {
+  // 額度恢復後叫醒被中斷的對話（使用者 #3758）
+  const exhaustedFor = async (provider) => {
       if (provider === "claude") { let q = null; try { q = JSON.parse(fs.readFileSync(path.join(dataDir, "claude-quota.json"), "utf8")); } catch {} return Boolean(claudeExhausted(q)); }
       if (provider === "codex") { const l = await Promise.race([rateLimits(), new Promise((r) => setTimeout(r, 8000, null))]); if (!l) throw new Error("codex 額度查詢逾時"); return Boolean(codexExhausted(l)); }
       const q = agyQuota(); return Boolean(agyExhausted(q, "gemini") || agyExhausted(q, "claude"));
-    },
+  };
+  const quotaResume = createQuotaResume({
+    db, stateFile: path.join(dataDir, "quota-resume.json"),
+    exhaustedFor,
     tell: (id, text) => { try { apiV1.sendMessage(id, { from: "local-hub", origin: "platform", wake: "auto", text }); } catch {} },
     log: (m) => console.log(`[${iso()}] ${m}`),
   });
-  // 指定或建立對話總管：安裝引導呼叫（使用者：安裝過程中由使用者決定，平台不自己偷建）
+  // 指定或建立對話總管：安裝引導呼叫（使用者 #2317：安裝過程中由使用者決定，平台不自己偷建）
   async function setSteward({ id = null, create = false } = {}) {
     // 已經建過就直接指定那一個，不重複建
     if (create && convState()["管理員"]) { create = false; id = "claude:管理員"; }
@@ -820,7 +822,7 @@ ${body}`, "local-hub 代轉回覆"); }
       await askDetectors.runFor({ ask: m, askerConv, targetConv, waitedMin, quota, target, busy: target ? isBusyNow(target) : false, transcriptIdleMin, peek: (o) => peekScreenFor(targetConv, { msgId: m.id, waitedMin, targetState: target?.state }, o) }, async (fd) => {
         activity.append({ type: "ask-finding", msg: m.id, asker: askerConv, target: targetConv, detector: fd.detector, code: fd.code, severity: fd.severity, waitedMin: fd.waitedMin, note: fd.note });
         const incId = review.record({ ask: m, askerConv, targetConv, finding: fd });
-        // 需要人處理的卡法（授權、選單、額度提示、草稿）：平台直接發 App 通知給使用者，不只通知 AI 對話（改善提案 no-human-notified／user-had-to-ask，使用者）
+        // 需要人處理的卡法（授權、選單、額度提示、草稿）：平台直接發 App 通知給使用者，不只通知 AI 對話（改善提案 no-human-notified／user-had-to-ask，使用者 #2942）
         if (incId && NEEDS_HUMAN.has(fd.code)) {
           try { notifications.add({ conversationId: targetConv, summary: `「${who}」卡住需要你處理：${String(fd.note).replace(/^【[^】]*】/, "").slice(0, 120)}（已等 ${fd.waitedMin} 分鐘）`, title: "本機整合平台", type: "attention", source: "stuck-incident", status: "需要使用者處理" }); review.noteNotified(incId, "user", "user"); } catch {}
         }
@@ -901,7 +903,7 @@ ${body}`, "local-hub 代轉回覆"); }
       const login = String(req.headers["tailscale-user-login"] || "").toLowerCase();
       const allowed = config().allowedLogins.map((x) => String(x).toLowerCase());
       if (!login || !allowed.includes(login)) return err(res, 403, "identity", "Tailscale 身分不符");
-      // 網頁版（2026-11-24 使用者：在 Mac 上用）：靜態檔案在 repo 的 web\，只要 Tailscale 身分；資料仍走 /app/v1（要裝置權杖）
+      // 網頁版（2026-11-24 使用者 #204：在 Mac 上用）：靜態檔案在 repo 的 web\，只要 Tailscale 身分；資料仍走 /app/v1（要裝置權杖）
       if (req.method === "GET" && (p === "/" || p === "/web")) { res.writeHead(302, { Location: "/web/" }); return res.end(); }
       if (req.method === "GET" && p.startsWith("/web/")) return serveWeb(res, p.slice(5) || "index.html");
       if (!p.startsWith("/app/v1/")) return err(res, 404, "not-found", "沒有這個路徑");
@@ -951,13 +953,27 @@ ${body}`, "local-hub 代轉回覆"); }
       { const mm = decodeURIComponent(p).match(/^\/app\/v1\/conversations\/(codex:[0-9a-f-]{36})\/reasoning-effort$/); if (mm && (req.method === "POST" || req.method === "PUT")) { const b = await readBody(req); const r = await apiV1.switchCodexEffort(mm[1], b.effort); return r.code === 200 ? send(res, 200, r.body) : err(res, r.code, "reasoning-effort", r.body.error); } }
       if (req.method === "GET" && p === "/app/v1/codex/models") return send(res, 200, { items: apiV1.codexModels ? await apiV1.codexModels() : [] });
       if (req.method === "GET" && p === "/app/v1/claude/models") return send(res, 200, { items: conversations.claudeModels?.() || [] });
-      // 新 Antigravity 對話可選的模型（使用者）：[{ id, name }]；不帶 model 就用 agy 預設
-      // 切換 Antigravity 對話的模型（使用者）：{model}（id；空字串＝預設）→ {id, model}
+      // 新 Antigravity 對話可選的模型（使用者 #260）：[{ id, name }]；不帶 model 就用 agy 預設
+      // 切換 Antigravity 對話的模型（使用者 #276）：{model}（id；空字串＝預設）→ {id, model}
       { const mm = decodeURIComponent(p).match(/^\/app\/v1\/conversations\/(agy:[0-9a-f-]{36})\/model$/); if (mm && (req.method === "POST" || req.method === "PUT")) { const b = await readBody(req); const r = await apiV1.switchAgyModel(mm[1], b.model); return r.code === 200 ? send(res, 200, r.body) : err(res, r.code, "model", r.body.error); } }
       if (req.method === "GET" && p === "/app/v1/antigravity/models") return send(res, 200, { items: config().agyEnabled === false ? [] : await apiV1.agyModels() });
       // 常用網頁（app-config 的 links：title、url（手機用，tailnet 網址）、note）
-      if (req.method === "GET" && p === "/app/v1/links") return send(res, 200, { items: (config().links || []).map(({ title, url, note }) => ({ title, url, note: note || null })).filter((l) => l.title && /^https?:\/\//.test(l.url || "")) });
+      if (req.method === "GET" && p === "/app/v1/links") return send(res, 200, { items: [...(config().links || []), ...(plugins ? plugins.links() : [])].map(({ title, url, note, source, sourceName }) => ({ title, url, note: note || null, ...(source ? { source, sourceName } : {}) })).filter((l) => l.title && /^https?:\/\//.test(l.url || "")) });
 
+      // 平台頁（架構第 5 步，使用者 #3916）：版本、更新管道、上次重啟、外掛；按鈕都是使用者本人在手機上按的
+      if (p === "/app/v1/platform" && req.method === "GET") {
+        const info = platformOps?.info() || {};
+        return send(res, 200, { ...info, plugins: plugins ? plugins.list().map(({ dir, files, ...x }) => x) : [], catalog: plugins ? plugins.catalog() : [] });
+      }
+      if (p === "/app/v1/platform/restart" && req.method === "POST") { if (!platformOps) return err(res, 503, "unavailable", "平台還沒準備好"); return send(res, 202, platformOps.restart()); }
+      if (p === "/app/v1/platform/safe-mode" && req.method === "POST") { if (!platformOps) return err(res, 503, "unavailable", "平台還沒準備好"); return send(res, 202, platformOps.safeModeRestart()); }
+      { const pm = p.match(/^\/app\/v1\/platform\/plugins\/(install|enable|disable|remove|disable-all)$/);
+        if (pm && req.method === "POST") {
+          if (!plugins) return err(res, 503, "unavailable", "這個平台沒有外掛功能");
+          const b = await readBody(req).catch(() => ({})), id = String(b?.id || "");
+          const r = pm[1] === "install" ? plugins.installOfficial(String(b?.official || "")) : pm[1] === "enable" ? plugins.enable(id, b?.hash) : pm[1] === "disable" ? plugins.disable(id) : pm[1] === "remove" ? plugins.remove(id) : plugins.disableAll();
+          return send(res, r.ok ? 200 : 400, r);
+        } }
       if (req.method === "GET" && p === "/app/v1/app-update") {
         const r = release();
         if (!r) return err(res, 404, "no-update", "平台上沒有發布的 App");
@@ -1027,7 +1043,7 @@ ${body}`, "local-hub 代轉回覆"); }
         const g = loadGroups(), cg = codexGroups();
         const items = (await listConversations()).map((c) => ({ ...c, group: groupOf(c.id, g, cg) }));
         const body = { items, groups: groupOrder(items) };
-        // 記憶體不足警告（2026-11-23 使用者：不凍結，記憶體不夠時提醒）：只在低於門檻時附上，數字取到 100 MB 避免 ETag 一直變
+        // 記憶體不足警告（2026-11-23 使用者 #75：不凍結，記憶體不夠時提醒）：只在低於門檻時附上，數字取到 100 MB 避免 ETag 一直變
         const minFree = readJsonSafe(path.join(dataDir, "lifecycle-config.json"))?.minFreeMemoryMB ?? 2048;
         const freeMB = Math.round(memFreeMB() / 100) * 100;
         if (freeMB < minFree) body.memoryWarning = { freeMB, minFreeMB: minFree, running: items.filter((c) => c.provider === "claude" && !["sleeping", "frozen"].includes(c.state)).length };
@@ -1036,7 +1052,7 @@ ${body}`, "local-hub 代轉回覆"); }
         return send(res, 200, body, { ETag: etag });
       }
 
-      // 建立新的 Claude 背景對話（2026-11-24 使用者）：{ name, text, folder? }
+      // 建立新的 Claude 背景對話（2026-11-24 使用者 #154／#157）：{ name, text, folder? }
       if (req.method === "POST" && p === "/app/v1/conversations") {
         const b = await readBody(req);
         // 選了專案：新對話先讀這個專案的文件
@@ -1078,7 +1094,7 @@ ${body}`, "local-hub 代轉回覆"); }
         const shown = [...decs.filter((x) => x.status === "waiting-user"), ...decs.filter((x) => ["in-progress", "waiting-agent"].includes(x.status)), ...decs.filter((x) => x.status === "done"), ...decs.filter((x) => x.status === "cancelled")];
         return send(res, 200, { ...d, decisions: shown, progress: projectProgress.list(pr.id), extracts: decisions.extracts(pr), conversations: d.conversations.map((id) => conv.get(id) || { id, provider: id.startsWith("codex:") ? "codex" : id.startsWith("agy:") ? "antigravity" : "claude", title: id.replace(/^claude:/, ""), state: "unknown", missing: true }) });
       }
-      // 對話上方的待決問題條（使用者）
+      // 對話上方的待決問題條（使用者 #2266）
       m = p.match(/^\/app\/v1\/conversations\/([^/]+)\/questions$/);
       if (req.method === "GET" && m) {
         const convId = decodeURIComponent(m[1]);
@@ -1095,7 +1111,7 @@ ${body}`, "local-hub 代轉回覆"); }
         if (!cur) return err(res, 404, "decision", "沒有這個待決策");
         if (cur.status !== "waiting-user") return err(res, 409, "decided", "不是等待你決定的事項");
         const proj = projects.find(cur.projectId);
-        // 使用者在哪個對話回答，就由哪個對話接手（使用者）；沒帶 conversationId＝照舊送回發問對話
+        // 使用者在哪個對話回答，就由哪個對話接手（使用者 #2267）；沒帶 conversationId＝照舊送回發問對話
         const target = String(b.conversationId || "").trim() || cur.from;
         if (target !== cur.from && !decisions.eligible(cur, target)) return err(res, 403, "conversation", "這個對話不能接手這個問題");
         const takeover = target !== cur.from;
@@ -1103,7 +1119,9 @@ ${body}`, "local-hub 代轉回覆"); }
         const lead = takeover ? `\n這題原本由 ${cur.from} 提出；使用者選擇在你這裡回答，請你接手完成。${cur.from} 已被告知不要重做。` : "";
         // 其他對話的加註一起送回發起的對話（例如「已由某對話處理」），避免重做
         const notes = (cur.comments || cur.notes || []).map((n) => `\n留言（${n.by}，${String(n.at).slice(0, 16).replace("T", " ")}）：${n.text}`).join("");
-        const msg = `【回覆專案事項 #${cur.id}${proj ? `｜專案：${proj.name}` : ""}】\n${cur.title}\n內容：${cur.body || cur.question}\n使用者的決定：${text}${lead}${context}${notes}`;
+        // 題目、背景、留言是 AI 寫的，可能引用平台開頭格式；不中和會被防偽檢查擋掉，使用者按了選項卻送不出去（#3903）
+        const defang = (x) => String(x ?? "").replace(/\[(\s*)(agent-relay|local-hub)/gi, "($1$2").replace(/[【\[〔](\s*)(程式代轉|使用者本人)/g, "「$1$2");
+        const msg = `【回覆專案事項 #${cur.id}${proj ? `｜專案：${proj.name}` : ""}】\n${defang(cur.title)}\n內容：${defang(cur.body || cur.question)}\n使用者的決定：${text}${lead}${defang(context)}${defang(notes)}`;
         const sent = apiV1.sendMessage(target, { from: `手機（${dev.name}）`, text: msg.slice(0, 4000), origin: "user", wake: "auto" });
         if (sent.code >= 400) return err(res, 502, "send", `答案沒送出：${sent.body?.error || sent.code}`);
         const r = decisions.answer(cur.id, text, dev.name, target);
@@ -1356,7 +1374,7 @@ ${body}`, "local-hub 代轉回覆"); }
         return send(res, 200, { messageId: mine.message_id, ...status(mine.conv_id, mine.message_id) });
       }
 
-      // 手動重送（使用者）：同 clientMessageId 重 POST 只會拿到原本的 failed，所以另開端點
+      // 手動重送（使用者 #1713）：同 clientMessageId 重 POST 只會拿到原本的 failed，所以另開端點
       // 只限 Claude：Codex／Antigravity 由轉接器直接送，relay 那筆只是紀錄，不能丟回佇列
       m = p.match(/^\/app\/v1\/messages\/(\d+)\/retry$/);
       if (req.method === "POST" && m) {
@@ -1462,7 +1480,7 @@ ${body}`, "local-hub 代轉回覆"); }
     if (req.method === "GET" && url.pathname === "/api/app/activity") { const q = url.searchParams; sendLocal(res, 200, { items: activity.query({ conv: q.get("conv") || undefined, since: q.get("since") || "1h", type: q.get("type") || undefined, limit: q.get("limit") || 200 }) }); return true; }
     if (req.method === "GET" && url.pathname === "/api/app/activity/summary") { sendLocal(res, 200, activity.summary({ since: url.searchParams.get("since") || "24h" })); return true; }
     if (req.method === "GET" && url.pathname === "/api/app/screen-peek/summary") { sendLocal(res, 200, peekSummary(Number(url.searchParams.get("days")) || 7)); return true; }
-    if (req.method === "GET" && url.pathname === "/api/app/links") { sendLocal(res, 200, { items: (config().links || []).map((l) => ({ title: l.title, url: l.localUrl || l.url, note: l.note || null })) }); return true; }
+    if (req.method === "GET" && url.pathname === "/api/app/links") { sendLocal(res, 200, { items: [...(config().links || []), ...(plugins ? plugins.links() : [])].map((l) => ({ title: l.title, url: l.localUrl || l.url, note: l.note || null, ...(l.source ? { source: l.source, sourceName: l.sourceName } : {}) })) }); return true; }
     // 記憶：POST /api/app/memory/consolidate/<專案 id>（不看閒置條件立即整理）、POST /api/app/memory/render（重新產生 CLAUDE.md）
     const mm = url.pathname.match(/^\/api\/app\/memory\/consolidate\/([^/]+)$/);
     if (req.method === "POST" && mm) { const pr = projects.find(decodeURIComponent(mm[1])); if (!pr) { sendLocal(res, 404, { error: "沒有這個專案" }); return true; } sendLocal(res, 200, await memory.consolidate(pr, { force: true })); return true; }
@@ -1505,5 +1523,11 @@ ${body}`, "local-hub 代轉回覆"); }
     return server;
   }
 
-  return { triggerScan, hookStats: () => ({ hookHits, lastHookAt }), executionStateById, recentlyActiveIds, handle, handleLocal, listen, createPairing, listDevices, revoke, timeline, status, quotaResumeTick, publishArtifact, setSteward, listConversations };
+  // 給外掛 API 用的核心能力（src/plugin-host.mjs）：只給摘要，不給對話內容
+  const pluginCore = {
+    conversations: () => lastAll.map((c) => ({ id: c.id, provider: c.provider, state: c.state || null, lastActivityAt: c.lastActivityAt || null, interrupted: looksInterrupted(db, c.id) })),
+    quota: async () => { const out = {}; for (const p of ["claude", "codex", "antigravity"]) { try { out[p] = { exhausted: await exhaustedFor(p) }; } catch (e) { out[p] = { exhausted: null, error: String(e.message || e).slice(0, 100) }; } } return out; },
+    send: (to, text, from) => apiV1.sendMessage(to, { from, origin: "agent", text }),
+  };
+  return { setPlatformOps: (o) => { platformOps = o; }, pluginCore, triggerScan, hookStats: () => ({ hookHits, lastHookAt }), executionStateById, recentlyActiveIds, handle, handleLocal, listen, createPairing, listDevices, revoke, timeline, status, quotaResumeTick, publishArtifact, setSteward, listConversations };
 }

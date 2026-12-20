@@ -24,3 +24,7 @@ android-app/captures/
 
 # Claude Code 的 worktree（設定檔 .claude/settings.json 要進版控）
 .claude/worktrees/
+
+# 版本並排安裝（src/versions.mjs）
+/versions/
+/current.json

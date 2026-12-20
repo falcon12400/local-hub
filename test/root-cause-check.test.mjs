@@ -55,3 +55,15 @@ test("同一則只問一次；上線前的舊回覆不問", async () => {
   s.add("user", "又壞了"); s.add("assistant", "修好了"); await s.check(); await s.check();
   assert.equal(s.sent.length, 1);
 });
+
+test("同一則使用者訊息之後已經答過（✅／🩹／不適用），後面的回覆不再問", async () => {
+  for (const answer of ["✅ 已根治（證據：重現沒再發生）\n🏁 執行：已完成", "不適用\n🏁 執行：已完成", "🩹 這次處理了，下次還會（還缺：y）\n⏰ 追蹤：2026-12-20 08:00｜確認 y\n🏁 執行：已完成"]) {
+    const s = setup(["fix: x"]); await s.check();
+    s.add("user", "請持續進行");
+    s.add("assistant", "做好了\n🏁 執行：已完成"); await s.check();
+    assert.equal(s.sent.length, 1);
+    s.add("user", "【根因檢核】這次是有人反映問題…"); s.add("assistant", answer); await s.check();
+    for (let i = 0; i < 3; i++) { s.add("user", "[local-hub #9]【平台例行訊息（使用者授權的流程）】📢【平台檢測，不用回覆】…"); s.add("assistant", "知道了\n🏁 執行：需要使用者處理"); await s.check(); }
+    assert.equal(s.sent.length, 1, answer);
+  }
+});

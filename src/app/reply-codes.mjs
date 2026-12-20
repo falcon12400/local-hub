@@ -1,6 +1,6 @@
 import { fileURLToPath } from "node:url";
 const CLI = fileURLToPath(new URL("../cli.mjs", import.meta.url));
-// 回覆控制碼註冊表（2026-11-28，使用者／Codex #784）
+// 回覆控制碼註冊表（2026-11-28，使用者 #783／Codex #784）
 // 對話在每則回覆最後另起一行寫的「控制碼」都登記在這裡：名稱、比對規則、允許值、是否必填、漏寫處置、產生給對話看的規則文字。
 // 要新增一種控制碼：在 REPLY_CODES 加一筆即可，記憶檔規則（CLAUDE.md）、漏寫提醒、通知判斷都會跟著走。
 //
@@ -37,11 +37,11 @@ export const REPLY_CODES = [
     re: /^[ \t*-]*🏁[ \t]*執行[:：][ \t]*(.+?)[ \t\r]*$/gmu,
     values: ["進行中", "已完成", "需要使用者處理"],
     required: true,
-    providers: ["claude", "codex", "agy"], // 三個系列共通的通知契約（使用者）；記憶旗標只給 Claude
+    providers: ["claude", "codex", "agy"], // 三個系列共通的通知契約（使用者 #787）；記憶旗標只給 Claude
     explainInReminder: true, // Codex／Antigravity 不讀共用記憶 CLAUDE.md，漏寫提醒要附上完整規則
     onMissing: { remind: true, suppressDone: true },
     fix: "「🏁 執行：進行中」、「🏁 執行：已完成」或「🏁 執行：需要使用者處理」",
-    rule: `## 執行狀態控制碼（使用者）
+    rule: `## 執行狀態控制碼（使用者 #778）
 **每則回覆**的最後另起一行標示目前狀態（平台會檢查，漏了會請你補，且沒寫就不會通知使用者）：
 - \`🏁 執行：進行中\`：工作還沒做完，這則只是進度。**不得**送系統通知，進度留在對話裡就好。
 - \`🏁 執行：已完成\`：這個工作做完、停下來了。平台會通知使用者。
@@ -108,7 +108,7 @@ export function reminderText(problems, at = "") {
 // 對外（診斷用）：不含正規表示式
 export const describeCodes = () => REPLY_CODES.map(({ id, label, values, required, providers, onMissing, fix }) => ({ id, label, values, required, providers, onMissing, fix }));
 
-// 執行狀態（使用者）：從「最後一則回合結束回覆」的 🏁 控制碼判讀；沒寫或寫錯＝unknown（普通回覆不當完成）
+// 執行狀態（使用者 #797）：從「最後一則回合結束回覆」的 🏁 控制碼判讀；沒寫或寫錯＝unknown（普通回覆不當完成）
 export function executionFromReply(last, { inProgressVerified = true } = {}) {
   if (!last) return { state: "unknown", evidence: "no-final-reply", at: null };
   const p = parseCodes(last.text).status;

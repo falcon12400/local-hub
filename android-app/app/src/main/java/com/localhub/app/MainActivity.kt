@@ -85,6 +85,7 @@ class MainActivity : ComponentActivity() {
                         serverName = s.pairing?.serverName?.takeIf { it.isNotBlank() } ?: s.pairing?.baseUrl,
                         onOpenServers = { vm.openServerPicker(true) },
                         onOpenMaintenance = { vm.openMaintenanceConsole(true) },
+                        onOpenPlatform = { vm.openPlatform(true) },
                     )
                 }
                 if (s.serverPickerOpen) com.localhub.app.ui.ServerPickerDialog(
@@ -111,6 +112,23 @@ class MainActivity : ComponentActivity() {
                             onCompletionNotificationsChange = ::setCompletionNotifications,
                             onOpenAndroidNotificationSettings = ::openAndroidNotificationSettings,
                             onTestCompletionNotification = ::testCompletionNotification,
+                        )
+                    }
+                    s.platformOpen -> {
+                        BackHandler { vm.openPlatform(false) }
+                        com.localhub.app.ui.PlatformScreen(
+                            platform = s.platform,
+                            busy = s.platformBusy,
+                            message = s.platformText,
+                            onRefresh = vm::refreshPlatform,
+                            onRestart = vm::restartPlatform,
+                            onSafeModeRestart = vm::restartPlatformSafeMode,
+                            onInstall = vm::installOfficialPlugin,
+                            onEnable = vm::enablePlugin,
+                            onDisable = vm::disablePlugin,
+                            onRemove = vm::removePlugin,
+                            onDisableAll = vm::disableAllPlugins,
+                            onBack = { vm.openPlatform(false) },
                         )
                     }
                     s.diagnosticsOpen -> {
@@ -154,7 +172,8 @@ class MainActivity : ComponentActivity() {
                             onDiscard = vm::discard,
                             onDismissBanner = vm::dismissBanner,
                             attachments = s.drafts[s.openConv].orEmpty(),
-                            onAttach = { vm.addAttachments(s.openConv!!, it) },
+                            onPrepareAttachmentPick = { vm.prepareAttachmentPicker(s.openConv!!) },
+                            onAttach = vm::receivePickedAttachments,
                             onRemoveAttachment = { vm.removeAttachment(s.openConv!!, it) },
                             draft = s.textDrafts[s.openConv].orEmpty(),
                             onDraftChange = { vm.setTextDraft(s.openConv!!, it) },
@@ -168,6 +187,7 @@ class MainActivity : ComponentActivity() {
                             projects = s.projects,
                             onOpenProject = vm::openProjectFromConversation,
                             questions = s.questions[s.openConv].orEmpty(),
+                            answeringQuestionIds = s.answeringQuestions,
                             onAnswerQuestion = { id, answer -> vm.answerConversationQuestion(s.openConv!!, id, answer) },
                             dialog = s.dialogs[s.openConv], onLoadDialog = { vm.loadDialog(s.openConv!!) }, onConfirmDialog = { option -> vm.confirmDialog(s.openConv!!, option) },
                             agyModels = s.agyModels,
@@ -182,6 +202,7 @@ class MainActivity : ComponentActivity() {
                             onNeedClaudeModels = vm::refreshClaudeModels,
                             onStop = vm::stopConversation,
                             onOpenConversation = vm::openLinkedConversation,
+                            onReportProblem = { note -> vm.uploadDiagnosticsReport(s.openConv, note) },
                         )
                     }
                     s.openProject != null -> {

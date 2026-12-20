@@ -7,9 +7,10 @@ import os from "node:os";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { findClaudeSync, WIN } from "./platform.mjs";
+import { homePaths } from "./paths.mjs";
 
 // 判維修要「有力證據」：連線被拒絕（程序不在）15 秒；或程序還在但長時間完全沒回應 120 秒。
-// 只是慢／逾時（例如記憶體不足、磁碟換頁）一律算「忙碌」，不判維修（使用者）。
+// 只是慢／逾時（例如記憶體不足、磁碟換頁）一律算「忙碌」，不判維修（使用者 #3181）。
 const MAINTENANCE_AFTER_SECONDS = 15;
 const UNRESPONSIVE_AFTER_SECONDS = 120;
 const MANIFEST_MAX_AGE_MS = 7 * 24 * 3600 * 1000;
@@ -149,8 +150,7 @@ export function createWatchdog({
 const direct = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (direct) {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-  const dataDir = process.env.HUB_DATA || path.join(root, "data");
-  const logsDir = process.env.HUB_LOGS || path.join(root, "logs");
+  const { data: dataDir, logs: logsDir } = homePaths(root);
   const port = Number(process.env.WATCHDOG_PORT || 18709);
   const spawnRescue = ({ resumeId, cwd, prompt }) => new Promise((resolve) => {
     const exe = findClaudeSync();

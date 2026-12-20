@@ -1,10 +1,10 @@
-// 摘要影子模式（2026-12-18 使用者，彙整：conversation-management\討論\2026-12-18-對話上下文摘要與換新對話\彙整.md）
+// 摘要影子模式（2026-12-18 使用者 #3753／#3772，彙整：conversation-management\討論\2026-12-18-對話上下文摘要與換新對話\彙整.md）
 // 用便宜模型（claude -p Haiku，不吃 agy 額度）替指定對話寫「差異操作」，交給 ctx-summary.apply 驗證後套用。
 // 影子＝只產生摘要資料，不被叫醒／換新對話使用；先看品質與成本。安全：每日呼叫上限、每對話冷卻、連續失敗上限（失敗不重試迴圈）。
 import fs from "node:fs";
 
 const PROMPT_MAX = 7800; // 臨時推論的 prompt 上限 8000 字
-const DEFAULTS = { enabled: true, convs: ["claude:本機整合平台", "claude:範例網站"], model: "claude-fast", cooldownMin: 30, idleMin: 10, minNew: 8, safetyNew: 30, dailyMax: 20, maxFailures: 3, inputChars: 5000, maxBackfill: 60, timeoutSeconds: 120 };
+const DEFAULTS = { enabled: true, convs: [], model: "claude-fast", cooldownMin: 30, idleMin: 10, minNew: 8, safetyNew: 30, dailyMax: 20, maxFailures: 3, inputChars: 5000, maxBackfill: 60, timeoutSeconds: 120 };
 const isPlatform = (t) => t.startsWith("【平台") || t.startsWith("<");
 
 export function buildPrompt(existing, msgs) {

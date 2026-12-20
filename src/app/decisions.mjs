@@ -61,7 +61,7 @@ export function createDecisions({ dataDir }) {
     if (assigneeId && !(p.conversations || []).includes(assigneeId)) return { code: 400, error: "assignee 必須是這個專案的負責對話" };
     const now = new Date().toISOString();
     const item = { id: d.nextId++, projectId: p?.id || null, kind, title: String(title || question.split(/\r?\n/, 1)[0]).trim().slice(0, 120) || "未命名事項", body: question, from: conv, assignee: assigneeId, question, options: (Array.isArray(options) ? options : [options]).map(String).filter(Boolean).slice(0, 8), status: kind === "decision" ? "waiting-user" : "in-progress", createdAt: now, answer: null, answeredAt: null, comments: [], notes: [], history: [],
-      // 讓別的對話能接手（使用者）：背景、回答後要做什麼、相關檔案
+      // 讓別的對話能接手（使用者 #2267）：背景、回答後要做什麼、相關檔案
       background: String(background || "").trim().slice(0, 1500) || null, next: String(next || "").trim().slice(0, 1000) || null, files: (Array.isArray(files) ? files : [files]).map((f) => String(f || "").trim()).filter(Boolean).slice(0, 10) };
     d.items.push(item); save(d);
     return { code: 201, item };
@@ -85,10 +85,10 @@ export function createDecisions({ dataDir }) {
   // 對話身分：claude:名稱／codex:threadId；只給名稱時當成 Claude 對話
   const convId = (by) => { const b = String(by || "").trim(); return !b ? "" : /^(claude|codex|agy):/.test(b) ? b : `claude:${b}`; };
 
-  // 待決問題給誰看（使用者）：發問對話、負責對話，以及同一專案的其他對話；任何一個都能讓使用者回答並接手
+  // 待決問題給誰看（使用者 #2267／#2268）：發問對話、負責對話，以及同一專案的其他對話；任何一個都能讓使用者回答並接手
   const eligible = (item, conv) => item.from === conv || item.assignee === conv || Boolean(item.projectId && projectsList().find((x) => x.id === item.projectId)?.conversations?.includes(conv));
   const pendingFor = (conv) => normalized(load()).filter((x) => x.kind === "decision" && x.status === "waiting-user" && eligible(x, conv));
-  // 只有發起的對話能取消（使用者：別人只能加註，不能刪）
+  // 只有發起的對話能取消（使用者 #256：別人只能加註，不能刪）
   function cancel(id, by) {
     const d = load(); const it = d.items.find((x) => x.id === Number(id));
     if (!it) return { code: 404, error: "沒有這個待決策" };

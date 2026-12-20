@@ -28,7 +28,7 @@ export function createApiV1({ dataDir, relay, conversations, logsDir = path.join
   const userKey = fs.readFileSync(userKeyFile, "utf8").trim();
   const filesIndex = path.join(dataDir, "files.json");
   const readJson = (f, d) => { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch { return d; } };
-  // 「這個對話用什麼模型／強度」在組對話清單時每個對話各問一次：檔案沒變就不重讀重解析（使用者）。回傳值唯讀。
+  // 「這個對話用什麼模型／強度」在組對話清單時每個對話各問一次：檔案沒變就不重讀重解析（使用者 #3585）。回傳值唯讀。
   const jsonCache = new Map();
   const readMap = (f) => {
     let st; try { st = fs.statSync(f); } catch { jsonCache.delete(f); return {}; }
@@ -57,7 +57,7 @@ export function createApiV1({ dataDir, relay, conversations, logsDir = path.join
     if (relay.FORGED_RE.test(text) || relay.FORGED_RE.test(source)) return { code: 400, body: { error: "內文或來源不可包含平台開頭的格式" } };
     if (/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(source)) return { code: 400, body: { error: "來源（from）不可含換行或控制字元" } };
     const idx = readJson(filesIndex, {});
-    // 固定編號 hub:xxxxxxxx 與新舊名稱都換成目前的對話（2026-12-08 使用者）
+    // 固定編號 hub:xxxxxxxx 與新舊名稱都換成目前的對話（2026-12-08 使用者 #1788）
     if (origin === "agent" || id.startsWith("hub:")) {
       const to = convIds.resolve(id);
       if (to) id = to;
@@ -88,7 +88,7 @@ ${text}`, { model: codexModelOf(threadId), effort: codexEffortOf(threadId), onUp
       return { code: 202, body: { messageId: msgId, via: "agy-print" } };
     }
     const target = id.startsWith("claude:") ? id : `claude:${id}`;
-    // 名稱打錯當場擋下（2026-12-08 使用者：少一個空格，排入後才失敗，寄件對話沒發現）
+    // 名稱打錯當場擋下（2026-12-08 使用者 #1785：少一個空格，排入後才失敗，寄件對話沒發現）
     if (origin === "agent") {
       const names = Object.keys(readJson(path.join(dataDir, "conversations.json"), {}).conversations || {});
       if (names.length && !names.includes(target.slice(7)) && !relay.deliverable?.(target)) return { code: 404, body: { error: `沒有這個 Claude 對話：「${target.slice(7)}」，訊息沒有送出。名稱要完全一致或用 hub: 編號（cli ids 查），可用的有：${names.join("、")}` } };
@@ -97,8 +97,8 @@ ${text}`, { model: codexModelOf(threadId), effort: codexEffortOf(threadId), onUp
     const msgId = relay.enqueue({ target, source, sourceConversation, text, origin, wake: wake === "never" ? "never" : "auto", priority: urgent ? 20 : null });
     return { code: 202, body: { messageId: msgId } };
   }
-  // 建立新的 Antigravity 對話（2026-11-24 使用者）：第一則訊息就是建立；回傳 { code, body:{ id, messageId } }
-  // 新 Antigravity 對話的平台說明：先讀共用入口與專案文件（2026-11-24 使用者；實測 agy 不加 --add-dir 也能讀桌面檔案）
+  // 建立新的 Antigravity 對話（2026-11-24 使用者 #162）：第一則訊息就是建立；回傳 { code, body:{ id, messageId } }
+  // 新 Antigravity 對話的平台說明：先讀共用入口與專案文件（2026-11-24 使用者 #166；實測 agy 不加 --add-dir 也能讀桌面檔案）
   const agyOnboarding = (project) => `（平台說明：這是使用者從手機 local-hub App 建立的 Antigravity 對話，之後的訊息都會接續這個對話。${startDocPath() ? `回答前請先讀共用入口 ${startDocPath()}（依任務決定要不要往下讀）` : "回答前先看清楚需求"}${project?.files?.length ? `，以及專案「${project.name}」的文件：${project.files.join("、")}` : ""}；不要自己看圖（圖片載入超過約 24 MiB 會讓對話報廢），需要看圖用 node D:\\VSCode\\local-hub\\src\\cli.mjs ephemeral --image <路徑> 取得文字描述（技能 agy-no-image-viewing）；不用摘要給使用者，直接處理上面的訊息。）`;
   // 每個 Antigravity 對話用的模型（建立時選的；之後送訊沿用）：data/agy-models.json { "<conversationId>": "<modelId>" }
   const agyModelFile = path.join(dataDir, "agy-models.json");
@@ -269,7 +269,7 @@ ${text}`, { model: codexModelOf(threadId), effort: codexEffortOf(threadId), onUp
     // 專案事項（舊 /decisions 保留相容）：對話登記需要追蹤的決策、待辦或備忘。
     if ((p === "/api/v1/decisions" || p === "/api/v1/issues") && req.method === "POST") {
       const b = await readBody(req);
-      // 問使用者的問題必須讓別的對話也接得了手（使用者：靠平台擋，不靠 AI 記得）
+      // 問使用者的問題必須讓別的對話也接得了手（使用者 #2267／#2269：靠平台擋，不靠 AI 記得）
       if ((b.kind || "decision") === "decision" && !(String(b.background || "").trim() && String(b.next || "").trim())) { send(res, 400, { error: "決策問題需要 background（背景，讓沒看過前文的對話看得懂）與 next（使用者回答後要做什麼）。CLI：--background \"…\" --next \"…\" [--file 路徑]" }); return true; }
       const r = decisions.add({ project: b.project, from: b.from, question: b.question, body: b.body, title: b.title, kind: b.kind, options: b.options, assignee: b.assignee, background: b.background, next: b.next, files: b.files });
       send(res, r.code, r.error ? { error: r.error } : r.item); return true;
@@ -296,7 +296,7 @@ ${text}`, { model: codexModelOf(threadId), effort: codexEffortOf(threadId), onUp
       if (origin === "user" && !userOk(req)) { send(res, 401, { error: "origin=user 需要正確的 X-Hub-User-Key" }); return true; }
       const to = decodeURIComponent(m[1]);
       const r = sendMessage(to, { from: b.from, sourceConversation: b.sourceConversation, text: b.text, origin, wake: b.wake, files: b.files, urgent: b.urgent === true });
-      // 寄件的是對話時，送出當下就告知對方額度是否用完（使用者）
+      // 寄件的是對話時，送出當下就告知對方額度是否用完（使用者 #2223）
       if (r.code === 202 && origin === "agent") { const notice = await quotaNotice(convIds.resolve(to) || to); if (notice) r.body = { ...r.body, notice }; }
       send(res, r.code, r.body); return true;
     }
@@ -339,7 +339,7 @@ ${text}`, { model: codexModelOf(threadId), effort: codexEffortOf(threadId), onUp
 
     send(res, 404, { error: "沒有這個 API" }); return true;
   }
-  // 切換既有 Antigravity 對話的模型（使用者）：之後的訊息帶 --model；model 空＝回到預設
+  // 切換既有 Antigravity 對話的模型（使用者 #276）：之後的訊息帶 --model；model 空＝回到預設
   async function switchAgyModel(id, model) {
     id = String(id || "").replace(/^agy:/, ""); model = model ? String(model).trim() : "";
     if (!agySendable(id)) return { code: 404, body: { error: "沒有這個 Antigravity 對話（或只能看）" } };

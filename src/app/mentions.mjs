@@ -1,4 +1,4 @@
-// 對話裡提到的檔案（2026-11-23 使用者：資料夾檔案太多找不到對話做的圖）。
+// 對話裡提到的檔案（2026-11-23 使用者 #97：資料夾檔案太多找不到對話做的圖）。
 // 從專案負責對話的時間軸文字抓出 Windows 絕對路徑（D:\…、d:/…、file:///d:/…），只留現在存在的檔案，
 // 依「最後一次被提到」排序，附檔案類型。App 可以唯讀打開這些檔案，但擋掉看起來像機密的路徑。
 import fs from "node:fs";
@@ -63,7 +63,7 @@ export function extractPaths(text) {
     p = normalize(p);
     if (isLocal(p)) out.push(p);
   };
-  // 路徑有空白時（例如資料夾「2026-10-28 活動 相簿」）：Markdown 角括號連結 (</D:\a b\c.jpg>)、<D:\…>、反引號包住的整段（使用者）
+  // 路徑有空白時（例如資料夾「2026-10-28 活動 相簿」）：Markdown 角括號連結 (</D:\a b\c.jpg>)、<D:\…>、反引號包住的整段（使用者 #313）
   for (const m of t.matchAll(/<\/?([A-Za-z]:[\\\/][^<>|*?"\r\n]+)>/g)) push(m[1]);
   for (const m of t.matchAll(/`([A-Za-z]:[\\\/][^`<>|*?"\r\n]+)`/g)) push(m[1]);
   for (const m of t.matchAll(/file:\/\/\/[A-Za-z]:\/[^\s`'"<>|*?()\[\]，。、；：「」『』（）]+/g)) push(m[0]);

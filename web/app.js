@@ -1,4 +1,4 @@
-// 本機整合平台 網頁版（2026-11-24 使用者：在 Mac 上使用）。只呼叫同一個網址的 /app/v1（和手機 App 同一套 API）。
+// 本機整合平台 網頁版（2026-11-24 使用者 #204：在 Mac 上使用）。只呼叫同一個網址的 /app/v1（和手機 App 同一套 API）。
 // 權杖存在這個瀏覽器的 localStorage；只有 Tailscale 網路內、allowedLogins 的帳號連得到。
 "use strict";
 const $ = (s) => document.querySelector(s);
@@ -571,7 +571,7 @@ function renderChatHead() {
   renderChatQuestions();
   renderChatDialog(c);
 }
-// 平台代按確認（2026-12-14 使用者）：對話卡在授權視窗時，這裡看畫面、按「代按確認」；按下後由平台操作，LLM 不介入
+// 平台代按確認（2026-12-14 使用者 #3014）：對話卡在授權視窗時，這裡看畫面、按「代按確認」；按下後由平台操作，LLM 不介入
 let dialogView = null; // { id, data }
 function hasActionableDialog(d) {
   return ["permission", "menu"].includes(d?.afterKind || d?.kind) && Array.isArray(d.options) && d.options.length > 0;
@@ -1372,7 +1372,7 @@ $("#download-android-update")?.addEventListener("click", async () => {
 });
 $("#maintenance-open")?.addEventListener("click", showMaintenanceConsole);
 
-// 點視窗外面就關掉（使用者）。建立新對話那個除外，免得打到一半的字不見。
+// 點視窗外面就關掉（使用者 #2393）。建立新對話那個除外，免得打到一半的字不見。
 let pressedOutside = false;
 const outside = (e) => {
   const d = e.target;

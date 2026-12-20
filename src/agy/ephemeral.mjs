@@ -87,7 +87,7 @@ function cliRun({ prompt, model, timeoutSeconds, imageDirs = [], spawnProc = nod
   });
 }
 
-// ── 不吃 agy 額度的後端：claude -p（2026-12-04 使用者）──────────────────────────────
+// ── 不吃 agy 額度的後端：claude -p（2026-12-04 使用者 #1447）──────────────────────────────
 // 模型 id：claude-fast（Haiku）、claude-smart（Sonnet）；環境變數 EPHEMERAL_BACKEND=claude 讓 fast／smart 別名改走 Claude；
 // agy 額度用完（錯誤含 quota／exhausted／rate limit／429）時自動改用 Claude 重跑一次。
 // 不留對話：--no-session-persistence；只開 Read 工具＋圖片目錄白名單；在中性工作目錄執行。

@@ -20,7 +20,15 @@ internal fun parseServerTimingCoreMs(header: String?): Double? {
 class HubApi(baseUrl: String, private val token: String?, private val requestObserver: ((RequestMetric) -> Unit)? = null) {
     private val base = baseUrl.trimEnd('/')
 
-    data class RequestMetric(val totalMs: Long, val coreMs: Double?, val httpStatus: Int?, val errorCode: String?, val diagnosticsUpload: Boolean)
+    data class RequestMetric(
+        val totalMs: Long,
+        val coreMs: Double?,
+        val httpStatus: Int?,
+        val errorCode: String?,
+        val diagnosticsUpload: Boolean,
+        /** Broad operation only; never a conversation id, file name, or user content. */
+        val operation: String,
+    )
 
     private fun request(method: String, path: String, body: JSONObject? = null, etag: String? = null): Triple<Int, JSONObject?, String?> {
         val startedAt = System.nanoTime()
@@ -67,7 +75,7 @@ class HubApi(baseUrl: String, private val token: String?, private val requestObs
             throw HubException(0, "network", "連不到平台（手機的 Tailscale 有開嗎？）：${e.message}")
         } finally {
             val totalMs = (System.nanoTime() - startedAt) / 1_000_000L
-            runCatching { requestObserver?.invoke(RequestMetric(totalMs, coreMs, httpStatus, errorCode, path == "/app/v1/diagnostics/reports")) }
+            runCatching { requestObserver?.invoke(RequestMetric(totalMs, coreMs, httpStatus, errorCode, path == "/app/v1/diagnostics/reports", "api")) }
             conn.disconnect()
         }
     }
@@ -214,7 +222,18 @@ class HubApi(baseUrl: String, private val token: String?, private val requestObs
     fun retryMessage(messageId: Long): MessageStatus = messageStatus(messageId, request("POST", "/app/v1/messages/$messageId/retry", JSONObject()).second ?: JSONObject())
 
     /** 上傳附件，回傳 fileId。size 未知時傳 -1 */
-    fun upload(convId: String, name: String, size: Long, uploadId: String, open: () -> java.io.InputStream): String {
+    fun upload(
+        convId: String,
+        name: String,
+        size: Long,
+        uploadId: String,
+        open: () -> java.io.InputStream,
+        onProgress: (written: Long, total: Long) -> Unit = { _, _ -> },
+    ): String {
+        val startedAt = System.nanoTime()
+        var httpStatus: Int? = null
+        var coreMs: Double? = null
+        var errorCode: String? = null
         val conn = URL("$base/app/v1/conversations/${enc(convId)}/files").openConnection() as HttpURLConnection
         try {
             conn.requestMethod = "POST"
@@ -226,15 +245,37 @@ class HubApi(baseUrl: String, private val token: String?, private val requestObs
             conn.setRequestProperty("X-File-Name", enc(name))
             conn.setRequestProperty("X-Upload-Id", uploadId)
             token?.let { conn.setRequestProperty("Authorization", "Bearer $it") }
-            open().use { input -> conn.outputStream.use { input.copyTo(it, 64 * 1024) } }
+            var written = 0L
+            onProgress(written, size)
+            open().use { input -> conn.outputStream.use { output ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    output.write(buffer, 0, count)
+                    written += count
+                    onProgress(written, size)
+                }
+            } }
             val code = conn.responseCode
+            httpStatus = code
+            coreMs = parseServerTimingCoreMs(conn.getHeaderField("Server-Timing"))
             val text = (if (code >= 400) conn.errorStream else conn.inputStream)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
             val json = try { JSONObject(text) } catch (_: Exception) { null }
-            if (code >= 400) throw HubException(code, json?.optString("code") ?: "http", json?.optString("error")?.takeIf { it.isNotBlank() } ?: "上傳失敗：${httpMeaning(code)}")
+            if (code >= 400) {
+                errorCode = json?.optString("code") ?: "http"
+                throw HubException(code, errorCode!!, json?.optString("error")?.takeIf { it.isNotBlank() } ?: "上傳失敗：${httpMeaning(code)}")
+            }
             return json?.getString("fileId") ?: throw HubException(500, "empty", "平台沒有回應內容")
+        } catch (e: java.net.SocketTimeoutException) {
+            errorCode = "timeout"
+            throw HubException(0, "timeout", "上傳逾時：${e.message}")
         } catch (e: IOException) {
+            errorCode = "network"
             throw HubException(0, "network", "上傳中斷：${e.message}")
         } finally {
+            val totalMs = (System.nanoTime() - startedAt) / 1_000_000L
+            runCatching { requestObserver?.invoke(RequestMetric(totalMs, coreMs, httpStatus, errorCode, false, "upload")) }
             conn.disconnect()
         }
     }
@@ -303,6 +344,28 @@ class HubApi(baseUrl: String, private val token: String?, private val requestObs
         val a = (request("GET", "/app/v1/links").second ?: JSONObject()).optJSONArray("items") ?: return emptyList()
         return List(a.length()) { a.getJSONObject(it).let { o -> HubLink(o.getString("title"), o.getString("url"), o.optStringOrNull("note")) } }
     }
+
+    /** Platform administration data and deliberately user-initiated operations. */
+    fun platform(): PlatformInfo = PlatformInfo.from(request("GET", "/app/v1/platform").second ?: JSONObject())
+
+    fun restartPlatform(): PlatformAction = PlatformAction.from(
+        request("POST", "/app/v1/platform/restart", JSONObject()).second ?: JSONObject()
+    )
+
+    fun restartPlatformSafeMode(): PlatformAction = PlatformAction.from(
+        request("POST", "/app/v1/platform/safe-mode", JSONObject()).second ?: JSONObject()
+    )
+
+    private fun pluginAction(action: String, body: JSONObject = JSONObject()): PlatformAction = PlatformAction.from(
+        request("POST", "/app/v1/platform/plugins/$action", body).second ?: JSONObject()
+    )
+
+    /** Official installs remain disabled until the user reviews and enables them. */
+    fun installOfficialPlugin(id: String): PlatformAction = pluginAction("install", JSONObject().put("official", id))
+    fun enablePlugin(id: String, hash: String): PlatformAction = pluginAction("enable", JSONObject().put("id", id).put("hash", hash))
+    fun disablePlugin(id: String): PlatformAction = pluginAction("disable", JSONObject().put("id", id))
+    fun removePlugin(id: String): PlatformAction = pluginAction("remove", JSONObject().put("id", id))
+    fun disableAllPlugins(): PlatformAction = pluginAction("disable-all")
 
     /** 下載專案檔案（任何類型），邊收邊寫到 out；onProgress(已收, 總數) */
     fun downloadProjectFile(id: String, path: String, out: java.io.OutputStream, onProgress: (Long, Long) -> Unit = { _, _ -> }) {

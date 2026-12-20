@@ -12,18 +12,27 @@ import { cleanUser } from "../history.mjs";
 const CHUNK = 4 * 1024 * 1024;
 const HEAD_RE = /^\[(local-hub|agent-relay) #(\d+)\]【([^】]*)】\s*/;
 
+function wakeUser(body) {
+  const w = body.match(/^【平台例行：叫醒】[\s\S]*?讀完後處理使用者的訊息(?:（local-hub #(\d+)）)?：「([\s\S]*?)」(?=\s*(?:$|【(?:平台保管的脈絡摘要|舊對話最近的原文|接手說明)))/);
+  return w ? { role: "user", source: w[1] ? "手機" : null, relayId: w[1] ? Number(w[1]) : null, text: w[2].trim() } : null;
+}
+
 // 平台加的開頭 → { role, source, relayId, text }
 export function parseHead(text) {
   const m = text.match(HEAD_RE);
-  if (!m) return { role: "user", source: null, relayId: null, text };
+  if (!m) {
+    // 換新對話（startFresh）的開工訊息直接當 claude --bg 的參數送出，沒有平台開頭（#3872）
+    const w = wakeUser(text.replace(/ ⏎ /g, "\n").trim());
+    return w || { role: "user", source: null, relayId: null, text };
+  }
   const inner = m[3];
   const body = text.slice(m[0].length).replace(/ ⏎ /g, "\n").trim();
   const relayId = m[1] === "local-hub" ? Number(m[2]) : null;
   if (/^使用者本人經手機/.test(inner)) return { role: "user", source: "手機", relayId, text: body };
   if (/平台例行/.test(inner)) {
-    // 叫醒時使用者的訊息併在開工訊息裡送出：時間軸把它顯示成使用者那則（排在 AI 回覆前面、App 的待送訊息能對上）
-    const w = body.match(/^【平台例行：叫醒】[\s\S]*?讀完後處理使用者的訊息(?:（local-hub #(\d+)）)?：「([\s\S]*)」\s*$/);
-    if (w) return { role: "user", source: w[1] ? "手機" : null, relayId: w[1] ? Number(w[1]) : null, text: w[2].trim() };
+    // 叫醒時使用者的訊息併在開工訊息裡送出（換新對話時後面還接著摘要、最近原文、接手說明，#3861）：時間軸把它顯示成使用者那則（排在 AI 回覆前面、App 的待送訊息能對上）
+    const w = wakeUser(body);
+    if (w) return w;
     return { role: "platform", source: "local-hub", relayId, text: body };
   }
   const src = (inner.match(/來源：(?:local-hub／)?([^｜】]+)/) || [])[1] || "程式";
@@ -74,7 +83,7 @@ function claudeEntry(e) {
   }
   const tools = Array.isArray(c) ? c.filter((x) => x.type === "tool_use").length : 0;
   let text = Array.isArray(c) ? c.filter((x) => x.type === "text").map((x) => x.text).join("\n").trim() : typeof c === "string" ? c.trim() : "";
-  // 用 SendUserFile 傳給使用者的檔案（2026-11-23 使用者：對話說傳了圖，App 卻看不到）
+  // 用 SendUserFile 傳給使用者的檔案（2026-11-23 使用者 #113：對話說傳了圖，App 卻看不到）
   const sent = Array.isArray(c) ? c.filter((x) => x.type === "tool_use" && x.name === "SendUserFile" && x.input) : [];
   if (sent.length) text = [text, ...sent.flatMap((x) => [x.input.caption ? String(x.input.caption) : null, ...[].concat(x.input.files || []).map((f) => `傳送檔案：${f}`)])].filter(Boolean).join("\n");
   if (!text) return { tools };
@@ -119,7 +128,7 @@ function codexEntry(o) {
 
 // 錯誤訊息縮短成一句（額度用完的 Codex 訊息很長、還帶網址）
 function shortError(m) {
-  // Antigravity：RESOURCE_EXHAUSTED … Individual quota reached … Resets in 4h34m33s（使用者）
+  // Antigravity：RESOURCE_EXHAUSTED … Individual quota reached … Resets in 4h34m33s（使用者 #275）
   if (/quota reached|RESOURCE_EXHAUSTED/i.test(m)) { const t = m.match(/Resets in\s*(?:(\d+)h)?\s*(?:(\d+)m)?/i); return `額度用完${t ? `（約 ${t[1] ? `${t[1]} 小時 ` : ""}${t[2] || 0} 分後恢復）` : ""}`; }
   if (/usage limit/i.test(m)) { const t = m.match(/try again at ([^.]+(?:\.\s*\d+\s*(?:AM|PM))?)/i); return `額度用完${t ? `（${t[1].trim()} 後可再試）` : ""}`; }
   return m.replace(/https?:\/\/\S+/g, "").replace(/\s+/g, " ").trim().slice(0, 120);
@@ -134,9 +143,9 @@ CREATE TABLE IF NOT EXISTS tl_items (conv_id TEXT NOT NULL, seq INTEGER NOT NULL
   at TEXT, text TEXT NOT NULL, source TEXT, tool_count INTEGER NOT NULL DEFAULT 0, relay_id INTEGER, session TEXT, final INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (conv_id, seq), UNIQUE (conv_id, id));
 CREATE INDEX IF NOT EXISTS tl_relay ON tl_items (relay_id);
--- 沒有這個，「這則代轉訊息在對話的第幾則」會走主鍵把整個對話的內文讀一遍（firstFinalAfterRelay 停頓 1.7–2.4 秒，使用者）
+-- 沒有這個，「這則代轉訊息在對話的第幾則」會走主鍵把整個對話的內文讀一遍（firstFinalAfterRelay 停頓 1.7–2.4 秒，使用者 #3322）
 CREATE INDEX IF NOT EXISTS tl_conv_relay ON tl_items (conv_id, relay_id, seq) WHERE relay_id IS NOT NULL;
--- 對話清單每次都問「最後一則使用者訊息／最後一則結束回覆」；沒有這兩個索引要讀整個對話的內文，冷讀時卡住事件迴圈數秒（使用者）
+-- 對話清單每次都問「最後一則使用者訊息／最後一則結束回覆」；沒有這兩個索引要讀整個對話的內文，冷讀時卡住事件迴圈數秒（使用者 #3309）
 CREATE INDEX IF NOT EXISTS tl_last_user ON tl_items (conv_id, at) WHERE role = 'user' AND kind = 'text' AND at IS NOT NULL AND substr(ltrim(text), 1, 1) <> '<';
 CREATE INDEX IF NOT EXISTS tl_last_final ON tl_items (conv_id, seq) WHERE role = 'assistant' AND kind = 'text' AND final = 1;
 CREATE TABLE IF NOT EXISTS tl_turns (conv_id TEXT NOT NULL, session TEXT NOT NULL, turn_id TEXT NOT NULL,
@@ -252,7 +261,7 @@ CREATE TABLE IF NOT EXISTS tl_meta (k TEXT PRIMARY KEY, v TEXT);`);
   }
 
   // Claude Code 以使用者身分寫進紀錄的系統通知（背景工作 <task-notification> 等）：顯示成一行系統事件，不算「我」說的話
-  // （在讀取時轉換，舊的索引不用重建；2026-11-23 使用者）
+  // （在讀取時轉換，舊的索引不用重建；2026-11-23 使用者 #100）
   const SYS_RE = /^\s*<(task-notification|system-reminder|local-command-stdout|local-command-caveat|command-name|bash-input|bash-stdout)>/;
   function asEvent(r) {
     if (r.role !== "user" || !SYS_RE.test(r.text)) return r;

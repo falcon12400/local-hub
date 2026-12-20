@@ -1,5 +1,6 @@
 package com.localhub.app
 
+import org.json.JSONArray
 import org.json.JSONObject
 
 // /app/v1 的資料模型（介面見 docs/APP-API-V1.md）
@@ -420,6 +421,79 @@ fun howLabel(how: String) = when (how) { "sent" -> "傳給你"; "written" -> "�
 
 /** 常用網頁（GET /app/v1/links），例如審片網頁 */
 data class HubLink(val title: String, val url: String, val note: String?)
+
+/** Platform administration data.  Keep plugin declarations as server-provided text so
+ * the enable confirmation shows exactly what the plugin asked for. */
+private fun JSONObject.rawDeclaration(name: String): String? {
+    if (!has(name) || isNull(name)) return null
+    return when (val value = opt(name)) {
+        is JSONArray -> value.toString(2)
+        is JSONObject -> value.toString(2)
+        null -> null
+        else -> value?.toString()
+    }?.takeIf { it.isNotBlank() && it != "[]" && it != "{}" }
+}
+
+data class PlatformCurrent(val id: String?, val previous: String?, val at: String?, val source: String?, val rolledBackFrom: String?) {
+    companion object {
+        fun from(o: JSONObject?) = o?.let { PlatformCurrent(it.optStringOrNull("id"), it.optStringOrNull("prev"), it.optStringOrNull("at"), it.optStringOrNull("source"), it.optStringOrNull("rolledBackFrom")) }
+    }
+}
+
+data class PlatformUpdate(val channel: String?, val ref: String?) {
+    companion object { fun from(o: JSONObject?) = o?.let { PlatformUpdate(it.optStringOrNull("channel"), it.optStringOrNull("ref")) } }
+}
+
+data class PlatformRestart(val state: String?, val restartedAt: String?, val error: String?, val updateOk: Boolean?, val updateDetail: String?) {
+    companion object {
+        fun from(o: JSONObject?): PlatformRestart? = o?.let {
+            val update = it.optJSONObject("update")
+            PlatformRestart(it.optStringOrNull("state"), it.optStringOrNull("restartedAt"), it.optStringOrNull("error"),
+                if (update?.has("ok") == true) update.optBoolean("ok") else null,
+                update?.optStringOrNull("error") ?: update?.optStringOrNull("message"))
+        }
+    }
+}
+
+data class PlatformJob(val job: String, val running: Boolean, val fails: Int, val paused: Boolean, val lastExit: String?, val lastAt: String?) {
+    companion object { fun from(o: JSONObject) = PlatformJob(o.optString("job"), o.optBoolean("running"), o.optInt("fails"), o.optBoolean("paused"), o.optStringOrNull("lastExit"), o.optStringOrNull("lastAt")) }
+}
+
+data class PlatformPlugin(
+    val id: String, val name: String, val version: String?, val description: String?, val state: String, val error: String?,
+    val permissions: String?, val capabilities: String?, val jobs: String?, val links: String?, val notYetWorking: String?, val hash: String?,
+) {
+    companion object {
+        fun from(o: JSONObject) = PlatformPlugin(
+            o.optString("id"), o.optString("name", o.optString("id")), o.optStringOrNull("version"), o.optStringOrNull("description"), o.optString("state", "disabled"), o.optStringOrNull("error"),
+            o.rawDeclaration("permissions"), o.rawDeclaration("capabilities"), o.rawDeclaration("jobs"), o.rawDeclaration("links"), o.rawDeclaration("notYetWorking"), o.optStringOrNull("hash"),
+        )
+    }
+}
+
+data class PlatformCatalogEntry(val id: String, val name: String, val version: String?, val description: String?, val installed: Boolean) {
+    companion object { fun from(o: JSONObject) = PlatformCatalogEntry(o.optString("id"), o.optString("name", o.optString("id")), o.optStringOrNull("version"), o.optStringOrNull("description"), o.optBoolean("installed")) }
+}
+
+data class PlatformInfo(
+    val current: PlatformCurrent?, val update: PlatformUpdate?, val lastRestart: PlatformRestart?, val safeMode: Boolean,
+    val jobs: List<PlatformJob>, val plugins: List<PlatformPlugin>, val catalog: List<PlatformCatalogEntry>,
+) {
+    companion object {
+        fun from(o: JSONObject): PlatformInfo = PlatformInfo(
+            PlatformCurrent.from(o.optJSONObject("current")), PlatformUpdate.from(o.optJSONObject("update")), PlatformRestart.from(o.optJSONObject("lastRestart")), o.optBoolean("safeMode"),
+            o.optJSONArray("jobs")?.let { a -> List(a.length()) { PlatformJob.from(a.getJSONObject(it)) } }.orEmpty(),
+            o.optJSONArray("plugins")?.let { a -> List(a.length()) { PlatformPlugin.from(a.getJSONObject(it)) } }.orEmpty(),
+            o.optJSONArray("catalog")?.let { a -> List(a.length()) { PlatformCatalogEntry.from(a.getJSONObject(it)) } }.orEmpty(),
+        )
+    }
+}
+
+data class PlatformAction(val ok: Boolean, val message: String?, val started: Boolean, val alreadyWaiting: Boolean, val state: String?) {
+    companion object {
+        fun from(o: JSONObject) = PlatformAction(o.optBoolean("ok"), o.optStringOrNull("message"), o.optBoolean("started"), o.optBoolean("alreadyWaiting"), o.optStringOrNull("state"))
+    }
+}
 
 /** Antigravity 生圖（Nano Banana）：近 5 小時／24 小時／7 天的張數；用完時的恢復時間 */
 data class ImageUsage(val last5h: Int, val last24h: Int, val last7d: Int, val exhaustedUntil: String?, val remaining: Int? = null, val capacity: Int? = null, val samples: Int = 0)

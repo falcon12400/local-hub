@@ -1,4 +1,4 @@
-// 讀視窗檢測（tier 2）的畫面分類（2026-12-09 使用者）：把 claude attach 畫面的文字歸成幾種狀態。
+// 讀視窗檢測（tier 2）的畫面分類（2026-12-09 使用者 #2108）：把 claude attach 畫面的文字歸成幾種狀態。
 // 只做字串比對，不用 AI。actionable＝這種畫面代表對方需要有人處理或沒送出（會通知發問者）。
 const LABELS = {
   permission: "卡在授權／確認視窗，需要有人按確認",
@@ -11,13 +11,13 @@ const LABELS = {
 };
 export const screenLabel = (kind) => LABELS[kind] || kind;
 
-// 平台代按確認的安全條件：是授權視窗，而且游標停在「1. Yes」（不是 No、也不是「不再詢問」之類的後面選項）。（2026-12-14 使用者）
+// 平台代按確認的安全條件：是授權視窗，而且游標停在「1. Yes」（不是 No、也不是「不再詢問」之類的後面選項）。（2026-12-14 使用者 #3014）
 export function canConfirmScreen(lines = []) {
   if (classifyScreen({ lines }).kind !== "permission") return false;
   const cur = lines.filter((l) => /^\s*[❯›>]\s*\d\./.test(l));
   return cur.length === 1 && /^\s*[❯›>]\s*1\.\s*Yes\b(?!.*(don't ask again|and don.t ask|always))/i.test(cur[0]);
 }
-// 授權視窗的選項清單：[{ n, text, selected }]；不是授權視窗回 []（使用者：選項完整複製到手機，由平台代選）
+// 授權視窗的選項清單：[{ n, text, selected }]；不是授權視窗回 []（使用者 #3017：選項完整複製到手機，由平台代選）
 export function dialogOptions(lines = []) {
   if (classifyScreen({ lines }).kind !== "permission") return [];
   const out = [];

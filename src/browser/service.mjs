@@ -1,4 +1,4 @@
-// 通用瀏覽器服務（2026-11-27，使用者 系列／待決策 #32）：讓平台上的對話經「工作」操作使用者授權的 Chrome。
+// 通用瀏覽器服務（2026-11-27，使用者 #608 系列／待決策 #32）：讓平台上的對話經「工作」操作使用者授權的 Chrome。
 // 規則：一次只跑一個工作（前景分頁限制）；每個工作專屬分頁並登記佔用者；對話不拿分頁編號；
 // 不碰未登記的分頁；只允許 https 且在允許清單的網域（預設 * ＝各網頁）；動作全記錄（logs/browser.log）；不讀 cookie；不開 evaluate_script；
 // 逾時或不明＝uncertain，不自動重送；chrome-devtools-mcp 只在有工作時由 CLI 隨用隨起，不常駐。
@@ -10,7 +10,7 @@ import { runIgSaved, IG_COLLECTION_RE, POST_URL_RE } from "./ig-saved.mjs";
 
 const execFileP = promisify(execFile);
 const DEFAULTS = {
-  allowedDomains: ["*"], // 2026-11-27 使用者：允許各網頁（仍只限 https；可改成網域清單收緊）
+  allowedDomains: ["*"], // 2026-11-27 使用者 #620：允許各網頁（仍只限 https；可改成網域清單收緊）
   denyDomains: [],
   cli: "E:/Projects/gemini-browser-workflows/node_modules/chrome-devtools-mcp/out/Default/gen/src/bin/chrome-devtools.js",
   geminiPage: "D:/VSCode/gemini-web-automation/src/gemini_page.mjs",
@@ -19,7 +19,7 @@ const DEFAULTS = {
   // 平台重啟後暫存資料夾若和啟動 daemon 時不同，status 會誤報 daemon 未執行（2026-12-04 實例）。
   // 所以平台呼叫 CLI 時固定用這個暫存資料夾；現行 daemon（12/1 啟動）在 E:/Temp/claude。
   cliTempDir: "E:/Temp/claude",
-  // Gemini 工作失敗／結果不明時，把登記的分頁留著（前景、可看到視窗內容）這麼多分鐘，並存下當下快照（2026-12-04 範例網站請求）
+  // Gemini 工作失敗／結果不明時，把登記的分頁留著（前景、可看到視窗內容）這麼多分鐘，並存下當下快照（2026-12-04 某專案對話請求）
   keepOpenMinutes: 10,
   maxSteps: 30,
   defaultTimeoutSeconds: 300,
@@ -76,7 +76,7 @@ export function createBrowserService({ dataDir, logsDir, runCli, runScript, runS
     try { fs.appendFileSync(path.join(logsDir, "browser.log"), JSON.stringify({ at: new Date().toISOString(), jobId: job?.id, owner: job?.owner, event, ...extra }) + "\n"); } catch {}
   };
 
-  // 連線守門（使用者；Antigravity #1048）：CLI 在 daemon 不存在時，任何指令都會自動起一個預設 daemon＋headless 獨立 Chrome
+  // 連線守門（使用者 #1050；Antigravity #1048）：CLI 在 daemon 不存在時，任何指令都會自動起一個預設 daemon＋headless 獨立 Chrome
   // （使用者看不到、沒登入）。所以工作開始前先用 status（不會起 daemon）確認 daemon 在跑且是 --auto-connect（連到使用者的 Chrome）；
   // 否則立刻失敗，標成「需要使用者處理」，絕不讓 CLI 靜默開出孤立瀏覽器。
   runStatus ??= async () => {
@@ -122,10 +122,10 @@ export function createBrowserService({ dataDir, logsDir, runCli, runScript, runS
 
   function validate(b) {
     const owner = String(b.owner || "").trim().slice(0, 80);
-    if (!owner) return { error: "需要 owner（發起對話，例如 claude:範例網站）" };
+    if (!owner) return { error: "需要 owner（發起對話，例如 claude:我的專案）" };
     const timeout = Math.min(Number(b.timeoutSeconds) || cfg().defaultTimeoutSeconds, cfg().maxTimeoutSeconds);
     const clientRequestId = b.clientRequestId ? String(b.clientRequestId).trim().slice(0, 120) : null;
-    // 插隊優先權（使用者）：背景批次不傳＝0，使用者臨時要的傳 10；不中斷正在跑的
+    // 插隊優先權（使用者 #2284／#2286）：背景批次不傳＝0，使用者臨時要的傳 10；不中斷正在跑的
     const priority = Math.max(0, Math.min(100, Math.trunc(Number(b.priority) || 0)));
     const base = { owner, clientRequestId, priority, timeout, conversationUrl: b.conversationUrl ? String(b.conversationUrl).slice(0, 300) : null, notify: b.notify !== false };
     if (b.type && PRESETS.has(b.type)) {
@@ -215,7 +215,7 @@ export function createBrowserService({ dataDir, logsDir, runCli, runScript, runS
   setInterval(() => { pump().catch(() => {}); }, 5000).unref(); // 排空取消或結束後，排隊中的工作要能繼續（不只靠送出與結束時觸發）
   async function pump() {
     if (running) return;
-    // 平台排空（等待安全重啟）時不開始新的瀏覽器工作，否則持續進來的工作會讓重啟永遠等不到安靜（2026-12-10：範例網站連續生圖讓重啟等了 10 分鐘以上）。已排隊的保留，重啟後繼續。
+    // 平台排空（等待安全重啟）時不開始新的瀏覽器工作，否則持續進來的工作會讓重啟永遠等不到安靜（2026-12-10：某專案連續生圖讓重啟等了 10 分鐘以上）。已排隊的保留，重啟後繼續。
     if (isDraining()) return;
     const job = waiting()[0];
     if (!job) return;

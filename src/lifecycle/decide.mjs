@@ -102,7 +102,7 @@ export function memoryVerdict({ freeMB, minFreeMB = 2048, daemonLow }) {
 }
 
 // ---- 2026-11-18：對話「還在跑」但停在 Resume 選擇畫面 ----
-// 11/17 06:17 Claude 自動更新後重啟背景服務，「MyPC 對話管理」有 pid 但停在 Resume 畫面約 3 小時沒人選。
+// 11/17 06:17 Claude 自動更新後重啟背景服務，「對話管理」有 pid 但停在 Resume 畫面約 3 小時沒人選。
 // 規則：原對話有 pid、所有在跑的列 waitingFor 都是 dialog open，連續 2 次檢查都如此 → 照嚴格規則選 Resume。
 // 回傳 { streak, action }，action："none"｜"wait"｜"press"；失敗後 retryMinutes 內不再按。
 export function aliveDialogAction(alive, prevStreak = 0, { lastPressAt = null, lastPressOk = true, nowMs = Date.now(), retryMinutes = 30 } = {}) {

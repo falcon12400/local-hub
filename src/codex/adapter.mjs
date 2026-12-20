@@ -228,7 +228,7 @@ export function codexSend(threadId, text, { waitMs = 180000, maxMs = 30 * 60000,
         // override too on some app-server versions and can reset it to the default.
         const resumeArgs = { threadId };
         if (model) resumeArgs.model = model;
-        // 紀錄上百 MB 的對話載入要超過 30 秒（2026-12-18 使用者：99 MB 的對話送訊失敗）
+        // 紀錄上百 MB 的對話載入要超過 30 秒（2026-12-18 使用者 #3586：99 MB 的對話送訊失敗）
         const rs = await s.call("thread/resume", resumeArgs, 180000);
         if (rs.error) {
           if (/active writer/i.test(rs.error.message || "")) {

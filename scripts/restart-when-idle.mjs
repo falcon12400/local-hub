@@ -7,13 +7,17 @@ import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { appendActivity } from "../src/app/activity-log.mjs";
+import { homePaths } from "../src/paths.mjs";
+import { installFromGit, backupDatabases, switchTo, readCurrent, latestStableTag, fetchReleaseApk, githubRepoOf } from "../src/versions.mjs";
 
 const root = path.resolve(import.meta.dirname, "..");
-const statusFile = path.join(root, "data", "restart-wait-status.json");
-const baseUrl = "http://127.0.0.1:8702";
+const statusFile = path.join(homePaths(root).data, "restart-wait-status.json");
+const baseUrl = `http://127.0.0.1:${Number(process.env.PORT) || 8702}`; // 測試實例（演練）用別的 port
+// 從手機 App 的「平台」頁按重啟：完成／失敗都發通知給使用者（App 通知），不傳訊給對話
+const notifyApp = process.argv.includes("--notify-app");
 const notifyConversation = process.argv.indexOf("--notify-conversation") >= 0 ? process.argv[process.argv.indexOf("--notify-conversation") + 1] : null;
 const quietMs = 10_000;
-const activityFile = path.join(root, "data", "activity-log.jsonl");
+const activityFile = path.join(homePaths(root).data, "activity-log.jsonl");
 const logRestart = (phase, extra = {}) => appendActivity(activityFile, { type: "restart", phase, ...extra });
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 let restartInitiated = false;
@@ -44,12 +48,12 @@ async function api(route, init) {
   return response.json();
 }
 
-const requestersFile = path.join(root, "data", "restart-requesters.json");
+const requestersFile = path.join(homePaths(root).data, "restart-requesters.json");
 // 把結果當成訊息送回每個申請重啟的對話（它收到才能接著驗證、告訴使用者）
 async function tellRequesters(text) {
   let list = [];
   try { list = JSON.parse(fs.readFileSync(requestersFile, "utf8")); } catch { return; }
-  const key = fs.readFileSync(path.join(root, "data", "relay.key"), "utf8").trim();
+  const key = fs.readFileSync(path.join(homePaths(root).data, "relay.key"), "utf8").trim();
   const left = [];
   for (const id of list) {
     try {
@@ -64,6 +68,24 @@ const clock = () => new Date().toLocaleTimeString("zh-TW", { timeZone: "Asia/Tai
 async function main() {
   const startedAt = new Date().toISOString();
   logRestart("requested", { notify: notifyConversation });
+  // 開發版管道（data/update-config.json {"channel":"dev"}）：重啟時先把開發版 main 裝成新版本再切換，失敗自動退回（#3935 第 1c 步）。
+  // 沒設定就和以前一樣只重啟。裝不起來就不重啟，直接回報原因。
+  const home = homePaths(root).home, dataDir = homePaths(root).data;
+  let updateCfg = null; try { updateCfg = JSON.parse(fs.readFileSync(path.join(dataDir, "update-config.json"), "utf8")); } catch {}
+  // 沒設定時：從 GitHub clone 下來的公開版預設走穩定版；開發者自己的倉庫（沒有 GitHub origin）照舊只重啟
+  updateCfg ||= githubRepoOf(home) ? { channel: "stable" } : {};
+  let target = null, stableTag = null;
+  if (updateCfg.channel === "dev") {
+    target = installFromGit({ home, repo: updateCfg.repo || home, ref: updateCfg.ref || "main" });
+    if (readCurrent(home)?.id === target.id) target = null; // 已經是這一版，只重啟
+    logRestart("update-prepared", { id: target?.id ?? null });
+  } else if (updateCfg.channel === "stable") {
+    // 穩定版管道：家目錄是公開倉庫的 clone，裝 GitHub 上最新的 vX.Y.Z（失敗一樣自動退回）
+    stableTag = latestStableTag(home);
+    target = installFromGit({ home, repo: home, ref: stableTag });
+    if (readCurrent(home)?.id === target.id) target = null;
+    logRestart("update-prepared", { id: target?.id ?? null, tag: stableTag });
+  }
   let lastWaitKey = "";
   // Keep the relay running while we wait for turns to finish.  Draining here used
   // to hold every reply (including answers an agent was waiting for) for the
@@ -99,23 +121,43 @@ async function main() {
   logRestart("draining", { totalWaitSec: Math.round((Date.now() - Date.parse(startedAt)) / 1000) });
   save({ state: "draining", startedAt: new Date().toISOString() });
   await api("/api/restart/drain", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ maxWaitSeconds: 10 }) });
-  const health = await api("/api/health");
   restartInitiated = true;
-  process.kill(Number(health.pid));
-  await new Promise((resolve) => setTimeout(resolve, 2_000));
-  const child = spawn(process.execPath, [path.join(root, "src", "cli.mjs"), "start", "--from", "安全重啟"], {
-    detached: true, windowsHide: true, stdio: "ignore", cwd: root,
-  });
-  child.unref();
-  // 剛啟動可能要幾分鐘才回應（也可能是排程先開了）：等到健康為止，不是 2 秒沒回就報失敗
   let restarted = null;
-  for (const end = Date.now() + 300_000; !restarted; ) {
-    await new Promise((resolve) => setTimeout(resolve, 2_000));
-    restarted = await api("/api/health").catch((e) => { if (Date.now() > end) throw e; return null; });
+  const doRestart = async () => {
+    const h = await api("/api/health").catch(() => null);
+    if (h?.pid) { try { process.kill(Number(h.pid)); } catch {} await sleep(2_000); }
+    const child = spawn(process.execPath, [path.join(root, "src", "cli.mjs"), "start", "--from", "安全重啟"], {
+      detached: true, windowsHide: true, stdio: "ignore", cwd: root,
+    });
+    child.unref();
+    // 剛啟動可能要幾分鐘才回應（也可能是排程先開了）：等到健康為止，不是 2 秒沒回就報失敗
+    restarted = null;
+    for (const end = Date.now() + (Number(process.env.RESTART_HEALTH_WAIT_MS) || 300_000); restarted === null; ) {
+      await sleep(2_000);
+      restarted = await api("/api/health").catch((e) => { if (Date.now() > end) { if (target) return false; throw e; } return null; });
+    }
+  };
+  // 新版要連續 30 秒都健康、同一個 pid（一開就當掉或反覆重啟都算失敗）
+  const stayedHealthy = async () => {
+    if (!restarted) return false;
+    const pid = restarted.pid;
+    for (let i = 0; i < 15; i++) { await sleep(2_000); const h = await api("/api/health").catch(() => null); if (!h || h.pid !== pid) return false; }
+    return true;
+  };
+  let update = null;
+  if (target) {
+    const backup = backupDatabases(dataDir);
+    logRestart("update-backup", { dir: backup.dir });
+    update = await switchTo({ home, id: target.id, source: updateCfg.channel, restart: doRestart, healthy: stayedHealthy, log: (x) => logRestart("update", x) });
+    if (!restarted) throw new Error(`新版 ${target.id} 起不來，退回後也沒有回應；資料庫備份在 ${backup.dir}`);
+  } else {
+    await doRestart();
   }
+  // 正式版附的 App：平台換好後順便帶回相配的安裝檔，手機按「更新 App」就拿得到（失敗不影響平台）
+  if (stableTag && update?.ok) { try { update.app = await fetchReleaseApk({ home, tag: stableTag }); } catch (e) { update.app = { error: e.message }; } logRestart("update-app", update.app); }
   let notification = null;
   if (notifyConversation) {
-    const key = fs.readFileSync(path.join(root, "data", "relay.key"), "utf8").trim();
+    const key = fs.readFileSync(path.join(homePaths(root).data, "relay.key"), "utf8").trim();
     const response = await fetch(`${baseUrl}/api/app/notifications`, {
       method: "POST",
       headers: { "content-type": "application/json", "x-requested-with": "local-hub", "x-relay-key": key },
@@ -123,16 +165,26 @@ async function main() {
     });
     notification = response.ok ? await response.json() : { error: `HTTP ${response.status}` };
   }
-  await tellRequesters(`📢【平台重啟完成】你申請的安全重啟已在 ${clock()}（台灣時間）完成。請驗證要生效的功能，並告訴使用者結果。`).catch(() => {});
+  const updateNote = !update ? "" : update.ok ? `已換成新版 ${update.id}（上一版 ${update.prev ?? "家目錄程式"}）。` : `⚠️ 新版 ${update.failed} 健康檢查沒過，已自動退回 ${update.id ?? "家目錄程式"}，請查 logs/server.log。`;
+  if (notifyApp) await appNotify(`平台已重啟完成（${clock()}）。${updateNote}`, "已完成");
+  await tellRequesters(`📢【平台重啟完成】你申請的安全重啟已在 ${clock()}（台灣時間）完成。${updateNote}請驗證要生效的功能，並告訴使用者結果。`).catch(() => {});
   logRestart("restarted", { totalSec: Math.round((Date.now() - Date.parse(startedAt)) / 1000), pid: restarted.pid });
-  save({ state: "restarted", restartedAt: new Date().toISOString(), pid: restarted.pid, notification });
+  save({ state: "restarted", restartedAt: new Date().toISOString(), pid: restarted.pid, notification, update });
+}
+
+async function appNotify(summary, status) {
+  try {
+    const key = fs.readFileSync(path.join(homePaths(root).data, "relay.key"), "utf8").trim();
+    await fetch(`${baseUrl}/api/app/notifications`, { method: "POST", headers: { "content-type": "application/json", "x-requested-with": "local-hub", "x-relay-key": key },
+      body: JSON.stringify({ conversationId: "local-hub:platform", title: "平台", summary, source: "restart-waiter", status }) });
+  } catch {}
 }
 
 main().catch((error) => {
   const recover = !restartInitiated
     ? api("/api/restart/drain", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ cancel: true }) }).catch(() => null)
     : Promise.resolve();
-  recover.then(() => tellRequesters(`📢【平台重啟失敗】${clock()}（台灣時間）：${error.message}。請查看原因後決定是否重新申請，並告訴使用者。`)).catch(() => {}).finally(() => {
+  recover.then(() => notifyApp && appNotify(`平台重啟失敗（${clock()}）：${error.message}`, "需要使用者處理")).then(() => tellRequesters(`📢【平台重啟失敗】${clock()}（台灣時間）：${error.message}。請查看原因後決定是否重新申請，並告訴使用者。`)).catch(() => {}).finally(() => {
     logRestart("failed", { error: error.message });
     save({ state: "failed", at: new Date().toISOString(), error: error.message, relayResumed: !restartInitiated });
     process.exitCode = 1;

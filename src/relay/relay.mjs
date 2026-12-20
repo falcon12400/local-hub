@@ -71,7 +71,7 @@ CREATE TABLE IF NOT EXISTS messages (
   // 名稱只是顯示用；Codex／Antigravity 回覆需要可路由的來源 id，否則平台
   // 會把名稱誤當 Claude 對話。
   if (!cols.includes("source_conv")) db.exec("ALTER TABLE messages ADD COLUMN source_conv TEXT");
-  // 優先順序（2026-11-24 使用者「訊息插隊」）：數字大的先送。使用者 10、平台 5、Agent 0；「立即送」20。
+  // 優先順序（2026-11-24 使用者 #154／#157「訊息插隊」）：數字大的先送。使用者 10、平台 5、Agent 0；「立即送」20。
   if (!cols.includes("priority")) db.exec("ALTER TABLE messages ADD COLUMN priority INTEGER NOT NULL DEFAULT 0");
   const now = () => new Date().toISOString();
   const iso = (ms) => new Date(ms).toISOString();
@@ -87,7 +87,7 @@ CREATE TABLE IF NOT EXISTS messages (
   db.prepare("UPDATE messages SET status = 'waiting' WHERE status = 'waking'").run();
   db.prepare("UPDATE messages SET status = 'failed', detail = '伺服器重啟時正在送出，無法確認是否送達；請到對話確認後再決定要不要重試' WHERE status = 'sending'").run();
 
-  // 來源名稱：平台上改過名（別名）的對話，用現在的名稱，並註明寄件者自己寫的舊稱，避免收件方還拿舊名稱稱呼（使用者）
+  // 來源名稱：平台上改過名（別名）的對話，用現在的名稱，並註明寄件者自己寫的舊稱，避免收件方還拿舊名稱稱呼（使用者 #2952）
   const shownSource = (source, sourceConv) => frameSource(source, sourceConv, displayName);
   function framed(id, source0, text, forClaude, origin = "agent", sourceConv = null) {
     const source = shownSource(source0, sourceConv);
@@ -106,7 +106,7 @@ CREATE TABLE IF NOT EXISTS messages (
   };
   let draining = false; // 重啟前排空（restart-guard）：停止挑新訊息；處理中的照常跑；新訊息仍可進佇列
   let drainSince = null; const explained = new Map(); const forced = new Set(); // 排空期間：每則排隊訊息的說明（每分鐘更新一次）、使用者按「插隊」的訊息
-  // 排空時排隊中的訊息要讓人看得出原因（2026-12-10 使用者：只顯示排隊中，看不出為什麼）
+  // 排空時排隊中的訊息要讓人看得出原因（2026-12-10 使用者 #2132：只顯示排隊中，看不出為什麼）
   function explainDrain() {
     const min = Math.floor((Date.now() - (drainSince || Date.now())) / 60000);
     for (const m of db.prepare("SELECT id FROM messages WHERE status IN ('queued','waiting')").all()) {
@@ -167,7 +167,7 @@ CREATE TABLE IF NOT EXISTS messages (
       appendLog(m.id, `叫醒：${JSON.stringify(w).slice(0, 400)}`);
       if (w.result === "new-conversation" && m.origin === "user") return update(m.id, { status: "delivered", delivered_at: now(), detail: `已叫醒（開新對話），訊息併入開工訊息 #${w.openingMessageId}` });
       if (w.result === "deferred-memory") return later(m, 300, "waiting", `記憶體不足，暫不叫醒：${w.reason}`);
-      // 目標不存在時叫醒會一直回「不在管理名單」，走不到下面的 24 小時檢查（使用者 追問時發現）
+      // 目標不存在時叫醒會一直回「不在管理名單」，走不到下面的 24 小時檢查（使用者 #3284 追問時發現）
       if (!mine.length && waitedMs(m) > 24 * 3600 * 1000 && /不在管理名單/.test(String(w.reason || ""))) return update(m.id, { status: "failed", detail: "清單中找不到這個對話（不在管理名單），已等超過 24 小時，不再重試" });
       if (!["resumed", "new-conversation", "already-awake", "thawed"].includes(w.result)) return later(m, 300, "waiting", `叫醒失敗：${w.reason || w.result}`);
       if (hooks.resolve) id = hooks.resolve(id) || id;
@@ -327,7 +327,7 @@ CREATE TABLE IF NOT EXISTS messages (
   const snapshot = () => db.prepare("SELECT id, target, origin, status, attempts, created_at, next_try_at FROM messages WHERE status IN ('queued','waiting','waking','sending') ORDER BY id").all()
     .map((m) => ({ id: m.id, target: m.target, origin: m.origin, status: m.status, ageSeconds: Math.round((Date.now() - Date.parse(m.created_at)) / 1000) }));
   const noteDetail = (id, text) => update(id, { detail: text });
-  // 回覆代轉用（2026-12-04 使用者）：最近已送達、以 ❓ 開頭的 agent 詢問；以及某些來源名稱在某時間後有沒有送過訊息給某目標
+  // 回覆代轉用（2026-12-04 使用者 #1471／#1472）：最近已送達、以 ❓ 開頭的 agent 詢問；以及某些來源名稱在某時間後有沒有送過訊息給某目標
   const pendingAsks = (sinceIso) => db.prepare("SELECT id, source, source_conv, target, text, delivered_at FROM messages WHERE origin = 'agent' AND status = 'delivered' AND delivered_at > ? AND text LIKE '❓%' ORDER BY id").all(sinceIso);
   // 活動時間軸用：id 大於 cursor 的新訊息，加上指定還沒結案的訊息（不含訊息內文以外的敏感欄位）
   const activityRows = (cursor, pendingIds = []) => {

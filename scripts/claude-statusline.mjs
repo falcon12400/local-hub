@@ -6,8 +6,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { homePaths } from "../src/paths.mjs";
 
-const OUT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "data", "claude-quota.json");
+const OUT = path.join(homePaths().data, "claude-quota.json");
 
 let raw = "";
 process.stdin.setEncoding("utf8");

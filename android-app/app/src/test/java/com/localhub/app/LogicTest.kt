@@ -13,6 +13,13 @@ class LogicTest {
 
     private fun conv(id: String, provider: String, at: String?) = Conversation(id, provider, id, "idle", at, 0)
 
+    @Test fun stalledUploadOffersRecoveryButActiveOneDoesNot() {
+        val p = Pending("p", "claude:test", "", null, "uploading", null, uploadUpdatedAtMs = 1_000L)
+        assertFalse(Logic.isStaleUpload(p, 1_000L + Logic.UPLOAD_STALE_AFTER_MS - 1L))
+        assertTrue(Logic.isStaleUpload(p, 1_000L + Logic.UPLOAD_STALE_AFTER_MS))
+        assertFalse(Logic.isStaleUpload(p.copy(state = "local"), Long.MAX_VALUE))
+    }
+
     @Test fun dialogStripKeepsOnlyActionablePermissionOrMenu() {
         val option = DialogOption(1, "Yes")
         assertTrue(ConversationDialog("permission", null, true, null, false, options = listOf(option)).isActionableConfirmation())
@@ -167,6 +174,18 @@ class LogicTest {
         assertTrue(Logic.isTerminal("replied"))
         assertTrue(Logic.isTerminal("failed"))
         assertFalse(Logic.isTerminal("delivered"))
+    }
+
+    @Test fun interruptedUploadWithoutFileIdResumesThroughItsUploadId() {
+        val attachment = Attachment("content://video", "video.mp4", 10_000L, "upload-1")
+        val stale = Pending("client-1", "claude:test", "watch", null, "uploading", null,
+            attachments = listOf(attachment), uploadedBytes = 10_000L, uploadTotalBytes = 10_000L, awaitingUploadConfirmation = true)
+        val resumed = Logic.resumeUnconfirmedUpload(stale)
+        assertEquals("local", resumed.state)
+        assertEquals(0L, resumed.uploadedBytes)
+        assertFalse(resumed.awaitingUploadConfirmation)
+        assertEquals("upload-1", resumed.attachments.single().uploadId)
+        assertEquals("replied", Logic.resumeUnconfirmedUpload(stale.copy(state = "replied")).state)
     }
 
     @Test fun parsePageFromPlatformJson() {

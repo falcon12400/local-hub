@@ -1,4 +1,4 @@
-// 送訊與輸入框（2026-12-08 使用者）：認輸入框、卡住時只補 Enter、黏在一起的訊息拆開。不碰真的對話。
+// 送訊與輸入框（2026-12-08 使用者 #1756）：認輸入框、卡住時只補 Enter、黏在一起的訊息拆開。不碰真的對話。
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";

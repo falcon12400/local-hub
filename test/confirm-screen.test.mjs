@@ -1,4 +1,4 @@
-// 平台代按確認的安全條件（2026-12-14 使用者）：只有授權視窗且游標在「1. Yes」才可按
+// 平台代按確認的安全條件（2026-12-14 使用者 #3014）：只有授權視窗且游標在「1. Yes」才可按
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { canConfirmScreen } from "../src/app/screen-classify.mjs";

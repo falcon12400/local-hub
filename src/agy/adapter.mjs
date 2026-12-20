@@ -47,7 +47,7 @@ export function configureAgyHiddenStore(file) {
   successorCache = { mtime: -1, at: 0, map: {} }; // 換檔案就不沿用舊快取
 }
 
-// 接續對話（使用者，「像換模型一樣」）：舊對話的圖片載入超過上限等無法再用時，App 裡的同一個項目背後改接新的 agy 對話。
+// 接續對話（使用者 #3238，「像換模型一樣」）：舊對話的圖片載入超過上限等無法再用時，App 裡的同一個項目背後改接新的 agy 對話。
 // data/agy-successors.json：{ "<舊對話 id>": "<新對話 id>" }。App 清單只留舊項目（不顯示新對話）；送訊與中斷一律走鏈尾的新對話；
 // 時間軸把舊紀錄與新紀錄接在一起（中間自動出現「紀錄來源改變」）。
 let successorFile = null;
@@ -75,7 +75,7 @@ export function agyEntryId(id) {
   return cur;
 }
 // agy 子程序的環境：帶它自己的永久編號（desktop-gateway 用來認身分），並拿掉繼承來的其他 AI 身分。
-// 2026-12-17 使用者：以前 agy 繼承啟動平台的那個 Claude 對話的 CLAUDE_CODE_SESSION_ID，等於借 Claude 的身分操作電腦。
+// 2026-12-17 使用者 #3524／#144：以前 agy 繼承啟動平台的那個 Claude 對話的 CLAUDE_CODE_SESSION_ID，等於借 Claude 的身分操作電腦。
 export function agyEnv(id, base = process.env) {
   const env = { ...base };
   delete env.CLAUDE_CODE_SESSION_ID; delete env.CODEX_THREAD_ID; delete env.LOCAL_HUB_AGY_ID;
@@ -96,7 +96,7 @@ export function setAgySuccessor(oldId, newId) {
   fs.writeFileSync(successorFile + ".tmp", JSON.stringify(m, null, 2)); fs.renameSync(successorFile + ".tmp", successorFile);
   successorCache.at = 0; cache.at = 0;
 }
-// 臨時推論對話（ephemeral.mjs 開的）永久隱藏：以前只隱藏 7 天，到期就又出現在清單（2026-12-10 使用者）。
+// 臨時推論對話（ephemeral.mjs 開的）永久隱藏：以前只隱藏 7 天，到期就又出現在清單（2026-12-10 使用者 #2131）。
 // 另以標題前綴辨識（EPHEMERAL_TITLE），即使隱藏表遺失、或對話不是這次平台開的也不會列出。
 export const EPHEMERAL_TITLE = /^你是 local-hub 的一次性無狀態推論/;
 export function hideAgyConversation(id, { ttlMs = 10 * 365 * 24 * 60 * 60 * 1000 } = {}) {
@@ -215,7 +215,7 @@ function sendOnce(id, text, { workdir = AGY_WORKDIR, timeoutMinutes = 30, model 
     });
   }).finally(() => { active.delete(id); });
 }
-// 對話本身壞死（重送多少次都一樣）時自動換新並接手（使用者：以前要有人發現、手動開新對話再手動接上）。
+// 對話本身壞死（重送多少次都一樣）時自動換新並接手（使用者 #3366：以前要有人發現、手動開新對話再手動接上）。
 // 只認確定不會自己好的錯誤；額度用完、斷線、逾時不換。
 export const AGY_DEAD_RE = /mediaresolve|inline media budget|request media exceeds/i;
 const recovering = new Map(); // 壞掉的對話 id → 換新中的 Promise（同時進來的訊息等同一次）
@@ -234,7 +234,7 @@ function readTail(file, maxBytes) {
   } catch { return []; }
 }
 
-// 上次整理（CHECKPOINT）之後累積的內嵌媒體位元組。實測：範例壞死時是 19.7 MiB（base64 後超過 24 MiB 上限）。
+// 上次整理（CHECKPOINT）之後累積的內嵌媒體位元組。實測：某個對話壞死時是 19.7 MiB（base64 後超過 24 MiB 上限）。
 export function agyMediaLoad(id, { home = AGY_HOME } = {}) {
   let bytes = 0;
   for (const o of readTail(path.join(home, "brain", id, ".system_generated", "logs", "transcript_full.jsonl"), 6 * 1024 * 1024)) {
@@ -340,7 +340,7 @@ export function agyInterrupt(entryId) {
   catch (e) { return { ok: false, reason: `停止失敗：${e.message}` }; }
 }
 
-// 建立新的 Antigravity 對話（2026-11-24 使用者）：agy --print <訊息> --output-format json（不帶 --conversation 就是新對話）。
+// 建立新的 Antigravity 對話（2026-11-24 使用者 #162）：agy --print <訊息> --output-format json（不帶 --conversation 就是新對話）。
 // 實測：回傳 {"conversation_id", "status", "response", …}。回合可能跑很久，所以一看到新的 brain 資料夾就先回傳 id，
 // 回合在背景繼續（期間 agyBusy(id) 為 true，之後的訊息排在它後面）。
 export function agyCreate(text, { onUpdate = () => {}, workdir = AGY_WORKDIR, timeoutMinutes = 30, idWaitMs = 60000, model = null, match = null } = {}) {
@@ -380,7 +380,7 @@ export function agyCreate(text, { onUpdate = () => {}, workdir = AGY_WORKDIR, ti
   });
 }
 
-// 可選模型（2026-11-25 使用者：新 Antigravity 對話可選模型）：agy models 輸出「id<TAB>名稱」，快取 1 小時
+// 可選模型（2026-11-25 使用者 #260：新 Antigravity 對話可選模型）：agy models 輸出「id<TAB>名稱」，快取 1 小時
 let modelsCache = { at: 0, list: null };
 export function agyModels() {
   if (modelsCache.list && Date.now() - modelsCache.at < 3600000) return Promise.resolve(modelsCache.list);

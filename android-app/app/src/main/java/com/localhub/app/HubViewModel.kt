@@ -6,6 +6,7 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Build
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -21,7 +22,15 @@ import org.json.JSONObject
 import java.util.UUID
 
 /** 手機送出、還沒在對話紀錄裡出現的訊息 */
-data class Pending(val clientMessageId: String, val convId: String, val text: String, val messageId: Long?, val state: String, val error: String?, val deliveredAt: String? = null, val attachments: List<Attachment> = emptyList(), val expedited: Boolean = false, val sentAtMs: Long = System.currentTimeMillis(), val autoRetry: Boolean = true)
+data class Pending(
+    val clientMessageId: String, val convId: String, val text: String, val messageId: Long?, val state: String, val error: String?,
+    val deliveredAt: String? = null, val attachments: List<Attachment> = emptyList(), val expedited: Boolean = false,
+    val sentAtMs: Long = System.currentTimeMillis(), val autoRetry: Boolean = true,
+    /** Local-only transfer state. It deliberately contains no file name or content. */
+    val uploadedBytes: Long = 0L, val uploadTotalBytes: Long = -1L, val awaitingUploadConfirmation: Boolean = false,
+    /** Monotonic enough for local UI only: used to expose recovery controls after stalled uploads. */
+    val uploadUpdatedAtMs: Long = sentAtMs,
+)
 
 /** A device-local delivery timeline. Times are deliberately kept on this phone: the last value is when this App first observed the reply. */
 data class ReplyTiming(val sentAtMs: Long, val platformAcceptedAtMs: Long? = null, val replyReceivedAtMs: Long? = null)
@@ -161,6 +170,8 @@ data class UiState(
     val messages: Map<String, ConvMessages> = emptyMap(),
     /** 對話頂端的待回答問題；只在開啟該對話時讀取。 */
     val questions: Map<String, List<ConversationQuestion>> = emptyMap(),
+    /** A question remains visible and disabled until its answer request has a definite result. */
+    val answeringQuestions: Set<Long> = emptySet(),
     val dialogs: Map<String, ConversationDialog> = emptyMap(),
     val pending: List<Pending> = emptyList(),
     val banner: String? = null,
@@ -192,6 +203,11 @@ data class UiState(
     val links: List<HubLink> = emptyList(),
     /** 設定頁（不常用的功能） */
     val settingsOpen: Boolean = false,
+    /** Platform version, restart, and plugin administration page. */
+    val platformOpen: Boolean = false,
+    val platform: PlatformInfo? = null,
+    val platformBusy: Boolean = false,
+    val platformText: String? = null,
     /** 額度中心：從全域目錄開啟的獨立頁，避免把完整額度塞在每個畫面的右上角。 */
     val quotaOpen: Boolean = false,
     /** 安全的連線／同步自我檢查頁；不會送測試訊息給任何對話。 */
@@ -204,7 +220,7 @@ data class UiState(
     val textDrafts: Map<String, String> = emptyMap(),
 )
 
-class HubViewModel(app: Application) : AndroidViewModel(app) {
+class HubViewModel(app: Application, private val savedState: SavedStateHandle) : AndroidViewModel(app) {
     private val store = SecureStore(app)
     private val draftPrefs = app.getSharedPreferences("drafts", android.content.Context.MODE_PRIVATE)
     private val _state = MutableStateFlow(UiState(
@@ -228,10 +244,15 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
     private val syncMismatchCounts = mutableMapOf<String, Int>()
     private var syncLastReconcileAtMs = 0L
     private var syncFailureAtMs: Long? = null
+    private companion object {
+        const val ATTACHMENT_PICKER_CONVERSATION = "attachmentPickerConversation"
+    }
     private var syncFailureCount = 0
     private var syncResetCount = 0
     private var syncObservationQueuedAtMs = 0L
     private var syncForegroundAtMs: Long? = null
+    private var lastForegroundHeartbeatAtMs = 0L
+    private var lastHttpCompletedAtMs = 0L
     private var conversationsRefreshJob: Job? = null
     private var projectsRefreshJob: Job? = null
     /** 開啟對話也需更新關聯專案；短節流避免快速返回／跳轉時重複請求。 */
@@ -407,7 +428,9 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun noteRequestMetric(metric: HubApi.RequestMetric) {
+        lastHttpCompletedAtMs = System.currentTimeMillis()
         val timing = buildString {
+            append("operation=").append(metric.operation).append(' ')
             append("totalMs=").append(metric.totalMs)
             metric.coreMs?.let { core -> append(" coreMs=").append(core).append(" networkMs=").append((metric.totalMs - core).coerceAtLeast(0.0)) }
             metric.httpStatus?.let { append(" status=").append(it) }
@@ -522,6 +545,10 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
                 expedited = o.optBoolean("expedited", false),
                 sentAtMs = o.optLong("sentAtMs", System.currentTimeMillis()),
                 autoRetry = o.optBoolean("autoRetry", true),
+                uploadedBytes = o.optLong("uploadedBytes", 0L),
+                uploadTotalBytes = o.optLong("uploadTotalBytes", -1L),
+                awaitingUploadConfirmation = o.optBoolean("awaitingUploadConfirmation", false),
+                uploadUpdatedAtMs = o.optLong("uploadUpdatedAtMs", o.optLong("sentAtMs", System.currentTimeMillis())),
             )
         }
     }.getOrDefault(emptyList())
@@ -531,6 +558,7 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
         pending.forEach { p -> a.put(JSONObject().apply {
             put("clientMessageId", p.clientMessageId); put("convId", p.convId); put("text", p.text); put("messageId", p.messageId)
             put("state", p.state); put("error", p.error); put("deliveredAt", p.deliveredAt); put("expedited", p.expedited); put("sentAtMs", p.sentAtMs); put("autoRetry", p.autoRetry)
+            put("uploadedBytes", p.uploadedBytes); put("uploadTotalBytes", p.uploadTotalBytes); put("awaitingUploadConfirmation", p.awaitingUploadConfirmation); put("uploadUpdatedAtMs", p.uploadUpdatedAtMs)
             put("attachments", JSONArray().apply { p.attachments.forEach { f -> put(JSONObject().apply {
                 put("uri", f.uri); put("name", f.name); put("size", f.size); put("uploadId", f.uploadId); put("fileId", f.fileId); put("stagedFile", f.stagedFile)
             }) } })
@@ -592,7 +620,9 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 val known = io { a.sends(_state.value.pending.map { it.clientMessageId }) }.associateBy { it.clientMessageId }
                 setAllPending(_state.value.pending.map { p ->
-                    known[p.clientMessageId]?.let { r -> p.copy(messageId = r.messageId, state = r.state, error = r.error, deliveredAt = r.deliveredAt) } ?: p
+                    known[p.clientMessageId]?.let { r ->
+                        p.copy(messageId = r.messageId, state = r.state, error = r.error, deliveredAt = r.deliveredAt)
+                    } ?: Logic.resumeUnconfirmedUpload(p)
                 })
                 _state.value.pending.filter { it.messageId == null || it.state == "local" }.forEach { submit(it) }
             } catch (e: Throwable) {
@@ -716,7 +746,7 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { try { val d = io { a.project(id) }; _state.update { if (it.openProject == id) it.copy(projectDetail = d) else it } } catch (e: Throwable) { fail(e) } }
     }
 
-    /** 專案頁開著時定期重抓（待決策、對話狀態會變；2026-11-23 使用者：新登記的待決策沒出現） */
+    /** 專案頁開著時定期重抓（待決策、對話狀態會變；2026-11-23 使用者 #128：新登記的待決策沒出現） */
     private fun reloadProject() {
         val a = api() ?: return
         val id = _state.value.openProject ?: return
@@ -927,6 +957,58 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun openSettings(open: Boolean) = _state.update { it.copy(settingsOpen = open) }
+
+    fun openPlatform(open: Boolean) {
+        _state.update { it.copy(platformOpen = open, platformText = if (open) it.platformText else null) }
+        if (open) refreshPlatform()
+    }
+
+    fun refreshPlatform() {
+        val a = api() ?: return
+        if (_state.value.platformBusy) return
+        _state.update { it.copy(platformBusy = true, platformText = null) }
+        viewModelScope.launch {
+            try {
+                val info = io { a.platform() }
+                _state.update { it.copy(platform = info) }
+            } catch (e: Throwable) {
+                _state.update { it.copy(platformText = e.message ?: "無法讀取平台資訊") }
+            } finally {
+                _state.update { it.copy(platformBusy = false) }
+            }
+        }
+    }
+
+    private fun runPlatformAction(action: (HubApi) -> PlatformAction) {
+        val a = api() ?: return
+        if (_state.value.platformBusy) return
+        _state.update { it.copy(platformBusy = true, platformText = null) }
+        viewModelScope.launch {
+            try {
+                val result = io { action(a) }
+                val detail = result.message ?: when {
+                    result.alreadyWaiting -> "平台已在等待安全重啟"
+                    result.started -> "已開始等待安全重啟"
+                    result.ok -> "已完成"
+                    else -> "平台未接受此操作"
+                }
+                _state.update { it.copy(platformText = detail) }
+                runCatching { io { a.platform() } }.getOrNull()?.let { info -> _state.update { it.copy(platform = info) } }
+            } catch (e: Throwable) {
+                _state.update { it.copy(platformText = e.message ?: "平台操作失敗") }
+            } finally {
+                _state.update { it.copy(platformBusy = false) }
+            }
+        }
+    }
+
+    fun restartPlatform() = runPlatformAction { it.restartPlatform() }
+    fun restartPlatformSafeMode() = runPlatformAction { it.restartPlatformSafeMode() }
+    fun installOfficialPlugin(id: String) = runPlatformAction { it.installOfficialPlugin(id) }
+    fun enablePlugin(id: String, hash: String) = runPlatformAction { it.enablePlugin(id, hash) }
+    fun disablePlugin(id: String) = runPlatformAction { it.disablePlugin(id) }
+    fun removePlugin(id: String) = runPlatformAction { it.removePlugin(id) }
+    fun disableAllPlugins() = runPlatformAction { it.disableAllPlugins() }
     fun openQuota(open: Boolean) = _state.update { it.copy(quotaOpen = open) }
     fun openDiagnostics(open: Boolean) = _state.update { state ->
         val defaultGate = state.pairing?.baseUrl?.let(Logic::gateTestUrl).orEmpty()
@@ -1087,16 +1169,18 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** 使用者主動回報問題時才上傳；報告內容由平台再次白名單過濾。 */
-    fun uploadDiagnosticsReport() {
+    fun uploadDiagnosticsReport(conversationId: String? = null, userNote: String? = null) {
         val a = api() ?: return
         if (_state.value.diagnostics.uploading) return
-        traceDiagnostic("diagnostics-upload-requested")
-        _state.update { it.copy(diagnostics = it.diagnostics.copy(uploading = true, uploadText = null)) }
+        traceDiagnostic("diagnostics-upload-requested", if (conversationId == null) "manual" else "conversation")
+        _state.update { it.copy(diagnostics = it.diagnostics.copy(uploading = true, uploadText = null), banner = if (conversationId != null) "正在送出 Log…" else it.banner) }
         viewModelScope.launch {
             try {
                 val s = _state.value
                 val body = JSONObject()
                     .put("trigger", "manual")
+                    .put("conversationId", conversationId)
+                    .put("userNote", userNote?.take(300))
                     .put("clientTimeMs", System.currentTimeMillis())
                     .put("sync", s.sync)
                     .put("lastSyncAtMs", s.lastSyncAt)
@@ -1111,9 +1195,11 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
                     .put("events", JSONArray().apply { synchronized(diagnosticEvents) { diagnosticEvents.forEach { put(JSONObject().put("atMs", it.atMs).put("event", it.event).put("detail", it.detail)) } } })
                 val id = io { a.reportDiagnostics(body) }
                 traceDiagnostic("diagnostics-uploaded", id)
+                if (conversationId != null) _state.update { it.copy(banner = "Log 已送出：$id") }
                 _state.update { it.copy(diagnostics = it.diagnostics.copy(uploading = false, uploadText = "已傳給平台（$id）")) }
             } catch (e: Throwable) {
                 traceDiagnostic("diagnostics-upload-failed", e.message ?: e.javaClass.simpleName)
+                if (conversationId != null) _state.update { it.copy(banner = "Log 送出失敗：${e.message ?: e.javaClass.simpleName}") }
                 _state.update { it.copy(diagnostics = it.diagnostics.copy(uploading = false, uploadText = "傳送失敗：${e.message ?: e.javaClass.simpleName}")) }
             }
         }
@@ -1522,15 +1608,31 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 依目前對話回答，平台會讓這個對話接手同專案的問題。 */
     fun answerConversationQuestion(convId: String, id: Long, answer: String) {
-        val a = api() ?: return
-        val text = answer.trim(); if (text.isEmpty()) return
+        traceDiagnostic("question-answer-click", "id=$id")
+        val a = api()
+        if (a == null) {
+            _state.update { it.copy(banner = "尚未配對，無法送出回答") }
+            traceDiagnostic("question-answer-no-api", "id=$id")
+            return
+        }
+        val text = answer.trim()
+        if (text.isEmpty() || id in _state.value.answeringQuestions) return
+        _state.update { it.copy(answeringQuestions = it.answeringQuestions + id) }
         viewModelScope.launch {
             try {
+                traceDiagnostic("question-answer-request-start", "id=$id")
                 io { a.answerDecision(id, text, convId) }
+                traceDiagnostic("question-answer-success", "id=$id")
                 _state.update { it.copy(banner = "已送出回答，由目前對話接手") }
                 loadQuestions(convId, force = true)
                 loadNewer(convId)
-            } catch (e: Throwable) { fail(e) }
+            } catch (e: Throwable) {
+                traceDiagnostic("question-answer-failed", "id=$id,type=${e.javaClass.simpleName}")
+                // 502/503 are normally quiet transport failures, but an explicit answer must show its error.
+                _state.update { it.copy(banner = "回答沒有送出：${e.message ?: e.javaClass.simpleName}") }
+            } finally {
+                _state.update { it.copy(answeringQuestions = it.answeringQuestions - id) }
+            }
         }
     }
 
@@ -1655,6 +1757,20 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Store the target before Android opens its document picker: Activity recreation must not lose the conversation. */
+    fun prepareAttachmentPicker(convId: String) {
+        savedState[ATTACHMENT_PICKER_CONVERSATION] = convId
+    }
+
+    /** Picker results can arrive after the Activity was recreated; restore the original conversation first. */
+    fun receivePickedAttachments(uris: List<android.net.Uri>) {
+        val target = savedState.get<String>(ATTACHMENT_PICKER_CONVERSATION)
+        savedState.remove<String>(ATTACHMENT_PICKER_CONVERSATION)
+        if (uris.isEmpty() || target.isNullOrBlank()) return
+        _state.update { it.copy(openConv = target, tab = "conversations") }
+        addAttachments(target, uris)
+    }
+
     fun removeAttachment(convId: String, uri: String) {
         val removed = _state.value.drafts[convId].orEmpty().filter { it.uri == uri }
         removed.forEach { store.deleteStagedOutboxAttachment(it.stagedFile) }
@@ -1700,7 +1816,7 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** 插隊（2026-11-24 使用者） */
+    /** 插隊（2026-11-24 使用者 #154／#157） */
     fun expedite(clientMessageId: String) {
         val a = api() ?: return
         val p = _state.value.pending.find { it.clientMessageId == clientMessageId } ?: return
@@ -1779,6 +1895,9 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun discard(clientMessageId: String) {
+        // An HTTP upload cannot always be interrupted immediately.  Mark it abandoned so a late
+        // response never advances to the message-send request after the user removes the bubble.
+        abandonedUploads += clientMessageId
         _state.value.pending.find { it.clientMessageId == clientMessageId }?.attachments?.forEach { store.deleteStagedOutboxAttachment(it.stagedFile) }
         setAllPending(_state.value.pending.filterNot { it.clientMessageId == clientMessageId })
     }
@@ -1787,39 +1906,83 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
         setAllPending(_state.value.pending.map { if (it.clientMessageId == id) f(it) else it })
 
     /** 正在送的（避免自動重送時重複送） */
-    private val inFlight = mutableSetOf<String>()
+    /** One logical message may own only one network upload; every automatic path must share this gate. */
+    private val inFlight = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val abandonedUploads = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val retryAfterUpload = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val uploadAttempts = java.util.concurrent.ConcurrentHashMap<String, Int>()
 
-    private fun submit(p: Pending) {
+    private fun submit(p: Pending, deferManualRetry: Boolean = false) {
         val a = api() ?: return
-        if (!inFlight.add(p.clientMessageId)) return
-        if (_state.value.maintenance != null) return
-        setPending(p.clientMessageId) { it.copy(state = "local", error = null, autoRetry = true) }
+        if (!inFlight.add(p.clientMessageId)) {
+            // Polling/recovery must never manufacture another upload. Only an explicit user retry
+            // waits for the current request to unwind, then runs once with the same upload id.
+            if (deferManualRetry) retryAfterUpload += p.clientMessageId
+            return
+        }
+        if (_state.value.maintenance != null) { inFlight.remove(p.clientMessageId); return }
+        abandonedUploads.remove(p.clientMessageId)
+        setPending(p.clientMessageId) { it.copy(state = "local", error = null, autoRetry = true, uploadedBytes = 0L, uploadTotalBytes = -1L, awaitingUploadConfirmation = false, uploadUpdatedAtMs = System.currentTimeMillis()) }
         viewModelScope.launch {
             try {
                 // 先上傳還沒上傳的附件（上傳過的有 fileId，重送時不再上傳）
                 var files = p.attachments
                 if (files.any { it.fileId == null }) {
-                    setPending(p.clientMessageId) { it.copy(state = "uploading") }
+                    setPending(p.clientMessageId) { it.copy(state = "uploading", uploadUpdatedAtMs = System.currentTimeMillis()) }
                     val cr = getApplication<Application>().contentResolver
+                    var lastProgressAt = 0L
+                    var lastMilestone = -1
                     files = files.map { f ->
                         if (f.fileId != null) f else {
-                            val id = io { a.upload(p.convId, f.name, f.size, f.uploadId) {
+                            val attempt = uploadAttempts.merge(p.clientMessageId, 1, Int::plus) ?: 1
+                            traceDiagnostic("upload-start", "attempt=$attempt bytes=${f.size.coerceAtLeast(0)}")
+                            val id = io { a.upload(
+                                p.convId, f.name, f.size, f.uploadId,
+                                open = {
                                 f.stagedFile?.let { store.openStagedOutboxAttachment(it) }
                                     ?: cr.openInputStream(android.net.Uri.parse(f.uri))
                                     ?: throw HubException(0, "file", "讀不到檔案：${f.name}")
-                            } }
+                                },
+                                onProgress = { written, total ->
+                                    val now = System.currentTimeMillis()
+                                    val effectiveTotal = if (total >= 0) total else f.size
+                                    val milestone = if (effectiveTotal > 0) ((written * 4) / effectiveTotal).toInt().coerceIn(0, 4) else -1
+                                    val finalWrite = effectiveTotal >= 0 && written >= effectiveTotal
+                                    if (finalWrite || now - lastProgressAt >= 200L) {
+                                        lastProgressAt = now
+                                        setPending(p.clientMessageId) {
+                                        it.copy(uploadedBytes = written, uploadTotalBytes = effectiveTotal, awaitingUploadConfirmation = finalWrite, uploadUpdatedAtMs = now)
+                                        }
+                                    }
+                                    if (milestone > lastMilestone || finalWrite) {
+                                        lastMilestone = milestone
+                                        traceDiagnostic(if (finalWrite) "upload-bytes-complete" else "upload-progress", "bytes=$written,total=$effectiveTotal")
+                                    }
+                                },
+                            ) }
+                            traceDiagnostic("upload-response", "ok")
                             store.deleteStagedOutboxAttachment(f.stagedFile)
                             val done = f.copy(fileId = id, stagedFile = null)
-                            setPending(p.clientMessageId) { it.copy(attachments = it.attachments.map { x -> if (x.uri == done.uri) done else x }) }
+                            setPending(p.clientMessageId) {
+                                it.copy(attachments = it.attachments.map { x -> if (x.uri == done.uri) done else x }, awaitingUploadConfirmation = false)
+                            }
                             done
                         }
                     }
                 }
+                if (abandonedUploads.remove(p.clientMessageId)) return@launch
+                if (p.clientMessageId in retryAfterUpload) {
+                    setPending(p.clientMessageId) { it.copy(state = "local", error = "正在重新上傳", uploadUpdatedAtMs = System.currentTimeMillis()) }
+                    return@launch
+                }
+                traceDiagnostic("message-send-after-upload", "attachments=${files.size}")
                 val r = io { a.send(p.convId, p.clientMessageId, p.text, files.mapNotNull { it.fileId }) }
                 setPending(p.clientMessageId) { it.copy(messageId = r.messageId, state = r.state) }
                 notePlatformAccepted(r.messageId, p.sentAtMs)
                 loadNewer(p.convId)
             } catch (e: Throwable) {
+                val detail = if (e is HubException) "type=HubException status=${e.httpStatus} code=${e.code}" else "type=${e.javaClass.simpleName}"
+                traceDiagnostic("upload-or-send-failed", detail)
                 if (e is HubException && e.isAuth) { fail(e); return@launch }
                 noteTransportFailure(e)
                 // 上傳中斷或網路問題：保留成「尚未送出」可以重送（已上傳的附件不會重傳）
@@ -1829,7 +1992,12 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
                     error = if (noAutoRetry) "平台回應不確定，為避免重複送出請手動重送" else if (e is HubException && e.isNetwork) "暫時連不上平台，會自動重送" else e.message,
                     autoRetry = !noAutoRetry,
                 ) }
-            } finally { inFlight.remove(p.clientMessageId) }
+            } finally {
+                inFlight.remove(p.clientMessageId)
+                if (retryAfterUpload.remove(p.clientMessageId)) {
+                    _state.value.pending.find { it.clientMessageId == p.clientMessageId }?.let { submit(it) }
+                }
+            }
         }
     }
 
@@ -1950,6 +2118,15 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
         poller = viewModelScope.launch {
             while (isActive) {
                 if (_state.value.pairing != null) {
+                    val heartbeatAt = System.currentTimeMillis()
+                    if (heartbeatAt - lastForegroundHeartbeatAtMs >= 10_000L) {
+                        lastForegroundHeartbeatAtMs = heartbeatAt
+                        val quietMs = (heartbeatAt - lastHttpCompletedAtMs).coerceAtLeast(0L)
+                        traceDiagnostic("foreground-loop-heartbeat", "quietHttpMs=$quietMs")
+                        if (lastHttpCompletedAtMs > 0L && quietMs >= 30_000L) {
+                            enqueueAutoNetworkReport("network-work-stall", "quietHttpMs=$quietMs")
+                        }
+                    }
                     val conv = _state.value.openConv
                     // 新平台用事件流更新全域清單；舊平台完全保留既有輪詢。
                     refreshSyncCapability()

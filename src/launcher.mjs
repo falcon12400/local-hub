@@ -1,10 +1,12 @@
-// 開平台的唯一入口（2026-12-17 使用者）：排程、安全重啟、Claude、Codex、雙擊都走這裡。
+// 開平台的唯一入口（2026-12-17 使用者 #3442）：排程、安全重啟、Claude、Codex、雙擊都走這裡。
 // 規則：已正常就不動；同時只有一個開啟流程，後來的回報「誰在開、開到哪」就結束；
 // 有程式佔著 port 先等它暖機，等不到只回報卡住（--force 才強制重開）；次數有上限；每次都記錄各環節花多久。
 import { spawn, execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { homePaths } from "./paths.mjs";
+import { codeDirFor } from "./versions.mjs";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const run = (exe, args) => new Promise((res) => execFile(exe, args, { windowsHide: true, timeout: 30000 }, (e, out) => res(e ? "" : String(out))));
@@ -47,7 +49,7 @@ export async function launch(root, opts = {}) {
   const h0 = await health(port);
   if (h0 && !force) return { ok: true, alreadyRunning: true, pid: h0.pid, message: "平台正常，不用開。" };
 
-  const dataDir = path.join(root, "data"), logsDir = path.join(root, "logs");
+  const { data: dataDir, logs: logsDir } = homePaths(root);
   fs.mkdirSync(dataDir, { recursive: true }); fs.mkdirSync(logsDir, { recursive: true });
   const lockFile = path.join(dataDir, "launch.lock"), logFile = path.join(logsDir, "launch.jsonl");
   const info = { pid: process.pid, from, at: new Date().toISOString(), stage: "檢查狀況" };
@@ -96,7 +98,9 @@ export async function launch(root, opts = {}) {
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       stage(`啟動平台程式（第 ${attempt} 次）`);
       const fd = fs.openSync(serverLog, "a");
-      const child = spawn(process.execPath, [path.join(root, "src", "server.mjs")], { cwd: root, detached: true, windowsHide: true, stdio: ["ignore", fd, fd], env: { ...process.env, PORT: String(port) } });
+      // 有 current.json 就跑那一版的程式，資料仍在家目錄（HUB_HOME）；沒有就跑家目錄的程式（和以前一樣）
+      const home = homePaths(root).home, codeDir = codeDirFor(home);
+      const child = spawn(process.execPath, [path.join(codeDir, "src", "server.mjs")], { cwd: codeDir, detached: true, windowsHide: true, stdio: ["ignore", fd, fd], env: { ...process.env, PORT: String(port), HUB_HOME: home } });
       fs.closeSync(fd);
       let exited = false;
       child.once("exit", () => { exited = true; }); child.once("error", () => { exited = true; });

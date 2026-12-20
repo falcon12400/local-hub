@@ -8,7 +8,7 @@ description: >-
 
 # agy 不看圖：統一用臨時對話看圖
 
-單一來源：`<local-hub>/skills/agy-no-image-viewing/SKILL.md`（使用者，2026-12-16）。副本在 `C:\Users\user\.gemini\config\skills\agy-no-image-viewing\`。
+單一來源：`<local-hub>/skills/agy-no-image-viewing/SKILL.md`（使用者 #3229／#3232，2026-12-16）。副本在 `C:\Users\user\.gemini\config\skills\agy-no-image-viewing\`。
 
 ## 為什麼
 Antigravity 單一對話的圖片載入有上限（約 24 MiB，錯誤 `request inline media budget exceeded`）。一旦超過，**整個對話之後每一則訊息都會失敗，只能換新對話**，官方沒有修法。事件紀錄：專案文件。

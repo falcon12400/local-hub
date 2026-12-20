@@ -89,8 +89,8 @@
 ## 2026-11-24 新增
 
 - `POST /app/v1/conversations {name, text, folder?}` → 201 `{result:"created", id, name, jobId, sessionId, folder}`：建立新的 Claude 背景對話（名稱 1～40 字；folder 小寫英文／數字／-，可省略）。409 同名或資料夾非空；400 格式錯誤。
-- 2026-11-25（使用者）Antigravity 可選模型：`GET /app/v1/antigravity/models` → `{items:[{id, name}]}`（來自 `agy models`，快取 1 小時）；`POST /app/v1/conversations {provider:"antigravity", text, project?, model?}` 帶 `model`（id）就用該模型建立，回應多 `model`；之後送訊自動沿用（data/agy-models.json）。不帶就是 agy 預設。
-- 2026-11-25（使用者）切換 Antigravity 對話模型：`POST /app/v1/conversations/agy:<uuid>/model {model}`（id；空字串＝預設）→ `{id, model}`；`GET /app/v1/conversations` 的 Antigravity 項目多 `model`（目前指定的模型，null＝預設）。
+- 2026-11-25（使用者 #260）Antigravity 可選模型：`GET /app/v1/antigravity/models` → `{items:[{id, name}]}`（來自 `agy models`，快取 1 小時）；`POST /app/v1/conversations {provider:"antigravity", text, project?, model?}` 帶 `model`（id）就用該模型建立，回應多 `model`；之後送訊自動沿用（data/agy-models.json）。不帶就是 agy 預設。
+- 2026-11-25（使用者 #276）切換 Antigravity 對話模型：`POST /app/v1/conversations/agy:<uuid>/model {model}`（id；空字串＝預設）→ `{id, model}`；`GET /app/v1/conversations` 的 Antigravity 項目多 `model`（目前指定的模型，null＝預設）。
 - `POST /app/v1/conversations/:id/fresh` → 200：已有的 Claude 對話開新對話（執行中送 /clear；睡著就叫醒）。409 忙碌或失敗（error 說明原因）。
 - `POST /app/v1/conversations/claude:<名稱>/lifecycle {action:"freeze"|"thaw"}`：手機長按對話的安全生命週期操作。只可凍結平台確認為 `idle` 的 Claude 對話；有背景工作時 lifecycle 模組會拒絕。只可解凍 `frozen` 對話，解凍不會自動叫醒或送訊。Codex／Antigravity 不提供這個端點，避免平台假裝能暫停其原生程序。
 - `GET /app/v1/conversations` 的 Claude 項目可附 `workingSetMB`：平台已確認 PID 歸屬的 Claude 程序樹工作集（MB），用於視覺化資源訊號；沒有可靠 PID 歸屬的 Codex／Antigravity 與睡眠對話為 `null`，不可把缺值當成 0。
@@ -102,7 +102,7 @@
 
 ## 2026-11-25：Claude／Codex 模型選擇
 
-- `GET /app/v1/claude/models` → `{items:[{id,name}]}`。建立 Claude 對話時可在 `POST /app/v1/conversations {provider:"claude", name, text, folder?, project?, model?}` 指定 `opus`、`sonnet` 或 `haiku`；省略時仍使用 `opus`。既有對話（2026-11-26 使用者/#379）：`POST /app/v1/conversations/claude:<名稱>/model {model}` → `{result:"switched"|"pending", model, note}`。平台在對話閒置時打 `/model <別名>`（不用 `--resume --model`，那會建立副本）；忙碌中回 `pending`（記下，回合結束、閒置後平台自動套用）；沒在執行回 `pending`（記下，叫醒時套用）。叫醒會用原啟動參數，平台會自動重新套用。`POST /app/v1/conversations/claude:<名稱>/fresh {model?}` 開新上下文時可一併切換（最省：新上下文不用以新模型重讀舊對話）。`GET /app/v1/conversations` 的 Claude 項目 `model` 會反映切換後的模型。/api/v1 同路徑相同。
+- `GET /app/v1/claude/models` → `{items:[{id,name}]}`。建立 Claude 對話時可在 `POST /app/v1/conversations {provider:"claude", name, text, folder?, project?, model?}` 指定 `opus`、`sonnet` 或 `haiku`；省略時仍使用 `opus`。既有對話（2026-11-26 使用者 #378/#379）：`POST /app/v1/conversations/claude:<名稱>/model {model}` → `{result:"switched"|"pending", model, note}`。平台在對話閒置時打 `/model <別名>`（不用 `--resume --model`，那會建立副本）；忙碌中回 `pending`（記下，回合結束、閒置後平台自動套用）；沒在執行回 `pending`（記下，叫醒時套用）。叫醒會用原啟動參數，平台會自動重新套用。`POST /app/v1/conversations/claude:<名稱>/fresh {model?}` 開新上下文時可一併切換（最省：新上下文不用以新模型重讀舊對話）。`GET /app/v1/conversations` 的 Claude 項目 `model` 會反映切換後的模型。/api/v1 同路徑相同。
 - `GET /app/v1/codex/models` → `{items:[{id,name,description?,defaultEffort?}]}`，清單直接來自本機 Codex app-server，不硬編碼模型名稱。`POST /app/v1/conversations/codex:<uuid>/model {model}` → `{id,model}`，切換後續回合所用模型；Codex 對話正被桌面 App 寫入時回 `409 model`，請在桌面 App 切換或等該回合結束，平台不會搶 writer。
 - `GET /api/v1/claude/models`、`GET /api/v1/codex/models` 與 `POST /api/v1/conversations/codex:<uuid>/model` 提供相同能力給受信任的本機 Agent API。路徑中的 `:` 可使用 URL 編碼 `%3A`。
 
@@ -159,21 +159,21 @@
 - `GET /app/v1/projects/:id` 多 `progress`：每筆有 `id`、`title`、`state`（`running`／`attention`／`completed`／`unknown`／`unavailable`）、`updatedAt`、`current`、`recent`（最多 6 筆）以及 `totalItems`／`completedItems`／`activeItems`／`attentionItems`。來源實體路徑、原始 JSONL 與錯誤細節絕不回傳。
 - 平台每次讀取只讀來源尾端最多 256 KB、最多解析 80 筆事件；正在 append 的不完整行會略過。來源不可讀或超過 16 MB 只顯示「暫時讀不到」。
 
-## 通知／未讀（2026-11-28，使用者；Codex #732）
+## 通知／未讀（2026-11-28，使用者 #684；Codex #732）
 普通對話不會自動變通知。來源只有兩個：①平台偵測對話「忙超過 30 秒後停下來」且使用者 6 小時內傳過訊息 → `type:"done"`；②AI／代理明確呼叫本機 `POST /api/app/notifications`（8702，需 `X-Relay-Key`，body `{conversationId, summary, title?, source?}`）→ `type:"agent"`。已讀每台裝置各自計算；裝置配對前的通知不算它的未讀。
 
 - `GET /app/v1/notifications?after=<id>&unreadOnly=1&limit=100` → `{ items:[{id, conversationId, title, summary, type("done"|"agent"), createdAt, read}], unreadTotal, unreadByConversation:{<conversationId>:n}, lastId }`。App 輪詢帶 `after=<上次 lastId>` 取新通知；清單徽章用 `unreadByConversation`。
 - `POST /app/v1/notifications/read`，body 三選一：`{ids:[…]}`、`{conversationId}`（進入對話時呼叫）、`{all:true}` → `{unreadTotal}`。
 - 錯誤：400 `bad-request`。
 
-### 執行狀態控制碼（2026-11-28，使用者）
+### 執行狀態控制碼（2026-11-28，使用者 #778）
 對話每則工作回覆最後另起一行 `🏁 執行：進行中｜已完成｜需要使用者處理`（已加進共用記憶產生的 CLAUDE.md，memory.mjs SIGNAL_RULE）。
 - 平台自動偵測（忙→閒）時讀最後一則 AI 回覆的控制碼：`進行中` → 不通知；`需要使用者處理` → `type:"attention"`；`已完成`或沒寫 → `type:"done"`。
 - 代理主動 `POST /api/app/notifications` 必須帶 `status`：只收 `已完成`（→ `type:"agent"`）或 `需要使用者處理`（→ `type:"attention"`）；`進行中` 或沒帶一律 400。
 - App／網頁：`type` 新增 `attention`（建議用醒目樣式，例如「需要你處理」標籤）。
 - ~~限制：控制碼靠對話自律…~~ 已由下面的註冊表取代（2026-11-28 #783／#784）。
 
-### 執行狀態 executionState 與安全重啟（2026-11-28，使用者；Codex #799）
+### 執行狀態 executionState 與安全重啟（2026-11-28，使用者 #797；Codex #799）
 **executionState**：`GET /app/v1/conversations` 的每個對話多一個欄位（三個 provider 都有）：`{ state: "working"|"completed"|"needs-user"|"interrupted"|"unknown", evidence, value?, at, seq? }`。判讀順序：①對話忙碌（Claude busy）或平台自己正在跑的回合（agy 子程序、Codex app-server）→ `working`，evidence `busy`／`platform-run`；②Codex 會直接索引 rollout 的 `task_started`／`task_complete`／`turn_aborted`：尚未結束＝`working`／`rollout-task-started`，明確中斷＝`interrupted`／`rollout-turn-aborted`，正常結束而沒有較新的回覆控制碼＝`completed`／`rollout-task-complete`。若只有 `task_started`、沒有平台受管工作，且 rollout 連續 10 分鐘沒有新內容，會改為 `interrupted`／`rollout-task-stale`，避免主機或平台重啟後永久顯示忙碌；長工作應登記為受管工作。③否則看最後一則「回合結束」AI 回覆的 `🏁 執行` 控制碼 → `進行中`＝working、`已完成`＝completed、`需要使用者處理`＝needs-user（evidence `reply-code`，帶回覆時間與 seq）；④沒有任何回合結束回覆 → `unknown`／`no-final-reply`；回覆沒寫控制碼 → `unknown`／`reply-missing-code`；寫了不認得的值 → `unknown`／`reply-invalid-code`。**普通回覆不會被當成完成**。App 狀態燈請用這個欄位。
 
 **Codex 模型與推理強度**：`GET /app/v1/conversations` 的 Codex 項目可附 `reasoningEffort`（例如 `high`）。未由平台針對該 thread 覆寫模型時，平台從 Codex `config.toml` 讀取實際的預設 `model` 與 `model_reasoning_effort`；模型切換畫面若目前模型未列在 app-server 可選清單，必須明示「目前使用」且不可把清單第一項顯示為已選取。
@@ -197,7 +197,7 @@
 行為：
 - **漏寫或寫錯**（缺少必填碼，或值不在允許值）：自動偵測不發完成通知（記在診斷 `suppressedDone`）；記憶掃描（30 秒一次）對該對話送一則低干擾提醒（`origin:platform`、`wake:never`），每個對話 6 小時內最多一次，列出缺的碼與格式，所以不會遞迴或洗版。補寫那一回合通常短於 30 秒，不會再通知；之後的回覆齊全就恢復通知。
 - **未知狀態值**（例如 `🏁 執行：做完啦`）：視為寫錯（invalid），處置同漏寫；主動通知 API 帶未知 `status` 回 400 並說明允許值。
-- **適用範圍（使用者）**：`memory` 只適用 Claude（目的是睡眠／喚醒時恢復脈絡）；`status` 適用 Claude、Codex、Antigravity（三個系列共通的通知契約）。漏寫時安全預設一致：不當完成、不通知、節流提醒；Claude 的記憶規則與提醒不受影響（Codex／Antigravity 的提醒只談執行狀態）。
+- **適用範圍（使用者 #787）**：`memory` 只適用 Claude（目的是睡眠／喚醒時恢復脈絡）；`status` 適用 Claude、Codex、Antigravity（三個系列共通的通知契約）。漏寫時安全預設一致：不當完成、不通知、節流提醒；Claude 的記憶規則與提醒不受影響（Codex／Antigravity 的提醒只談執行狀態）。
 - **各 provider 如何偵測與取得規則**：
   | provider | 偵測完成 | 取得規則 | 漏寫提醒 |
   |---|---|---|---|
@@ -227,3 +227,12 @@ App 與網頁會把下列 Markdown 連結視為**平台內跳轉**，在同一�
 ## 固定對話編號（2026-12-08）
 - `GET /app/v1/conversations` 每項多一個 `hubId`（`hub:<8 碼 16 進位>`），改名或對話換 id 後不變；App 可顯示或讓使用者複製。傳訊、跳轉仍用 `id`。
 - 訊息裡的 `local-hub://conversation/hub%3A<8 碼>` 連結由平台換成目前的對話 id。
+
+## 平台頁（2026-12-21，架構第 5 步，使用者 #3916）
+全部要配對過的裝置權杖；按鈕都是使用者本人在手機上按的。
+- `GET /app/v1/platform` → `{ current: {id, prev, at, source, rolledBackFrom?}|null, update: {channel, ref}|null, lastRestart: {state, restartedAt, update, error}|null, safeMode, jobs: [{job, running, fails, paused, lastExit, lastAt}], plugins: [{id, name, version, description, state(enabled|disabled|changed|broken|safe-mode), error, permissions, capabilities, jobs, links, notYetWorking, hash}], catalog: [{id, name, version, description, installed}] }`
+  - current 為 null＝跑家目錄程式；lastRestart.update.ok=false 表示新版沒過健康檢查、已自動退回。
+- `POST /app/v1/platform/restart` → 202 `{ok, started}` 或 `{ok, alreadyWaiting, state}`；平台等所有回合結束再重啟（dev 管道會先裝 main 最新版），完成或失敗都會發 App 通知（conversationId `local-hub:platform`）。
+- `POST /app/v1/platform/safe-mode` → 202：下次重啟不載入任何外掛（只作用一次），並立刻申請重啟。
+- `POST /app/v1/platform/plugins/{install|enable|disable|remove|disable-all}`，body：install 用 `{official: id}`（只能裝官方外掛）；enable 用 `{id, hash}`（hash 是使用者看到的那份內容的識別碼，內容變了會拒絕）；disable／remove 用 `{id}`。→ `{ok, message}`。
+- App 啟用前必須先給使用者看 permissions、capabilities、jobs、links 原文，並跳確認。

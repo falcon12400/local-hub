@@ -1,4 +1,4 @@
-// App／網頁的增量同步（2026-12-17 使用者，三方討論結論見 docs/APP-SYNC-V1.md）。
+// App／網頁的增量同步（2026-12-17 使用者 #3451，三方討論結論見 docs/APP-SYNC-V1.md）。
 // - 跨對話一條事件流：遞增 id＋隨機 epoch。事件只存指標，回應時才讀 tl_items 的目前內容。
 // - tl_items 的事件由 SQLite trigger 產生，和寫入同一個交易；relay.sqlite 是另一個資料庫，用冪等對帳補事件。
 // - /sync 本身不讀紀錄檔；讀檔由 tick() 在背景一個對話一個對話做，中間讓出事件迴圈。
@@ -107,7 +107,7 @@ END;`);
   }
 
   let lastPullAt = 0, lastFullAt = 0, running = false;
-  // 整份清單很貴（188 個對話），每 2 秒重整一次會把事件迴圈卡住（使用者）：最多 listMaxAgeMs 重整一次；忙碌中的對話仍然每輪讀
+  // 整份清單很貴（188 個對話），每 2 秒重整一次會把事件迴圈卡住（使用者 #3585）：最多 listMaxAgeMs 重整一次；忙碌中的對話仍然每輪讀
   let tickList = null, tickListAt = 0;
   const seen = new Map(); // convId → 上次讀過時的 lastActivityAt
   // 背景一輪：只讀「有動靜」的對話；每 3 分鐘全部看一次當保險。沒有客戶端在用 /sync 時完全不做事。

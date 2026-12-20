@@ -1,4 +1,4 @@
-// 跨平台對話顯示別名（2026-12-01，使用者／Codex「整理對話職責」#1098；對照表：conversation-management\跨平台對話顯示名稱對照表.md）
+// 跨平台對話顯示別名（2026-12-01，使用者 #1090／Codex「整理對話職責」#1098；對照表：conversation-management\跨平台對話顯示名稱對照表.md）
 // 只改「平台顯示」：不改對話原生名稱、id、傳訊目標、歷史或 projects.json。檔案可回復：刪掉 data/conversation-aliases.json 就回到原名稱。
 // 檔案格式：{ "version": 1, "aliases": { "<claude:名稱|codex:<id>|agy:<id>>": { "primaryBase": "…", "role": "…"?, "displayName": "…"?, "hidden": true? } } }
 // 顯示名稱優先序：displayName ＞ primaryBase（＋role）＞ 原標題。

@@ -6,6 +6,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { homePaths } from "./paths.mjs";
 
 const MAINTENANCE_AFTER_SECONDS = 15;
 
@@ -142,7 +143,7 @@ if (direct) {
   const port = Number(process.env.GATE_PORT || 18706);
   const upstreamPort = Number(process.env.GATE_UPSTREAM_PORT || 18707);
   const log = (m) => console.log(`[${new Date().toISOString()}] ${m}`);
-  const stateFile = path.join(process.env.HUB_DATA || path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "data"), "watchdog-state.json");
+  const stateFile = path.join(homePaths().data, "watchdog-state.json");
   let cache = { at: 0, v: null };
   // Watchdog 是判定維修的權威；狀態檔超過 10 秒沒更新就當它不可用（回 null → Gate 用 15 秒備援門檻）
   const getMaintenance = () => {
@@ -152,7 +153,7 @@ if (direct) {
     cache = { at: Date.now(), v }; return v;
   };
   // 存取日誌（logs/gate.log，超過 5 MB 輪替成 gate.log.1）：慢的、失敗的一定記，正常的抽樣；之後可分辨延遲在手機到 Gate、Gate 到核心還是核心本身
-  const logsDir = process.env.HUB_LOGS || path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "logs");
+  const logsDir = homePaths().logs;
   const accessFile = path.join(logsDir, "gate.log"); let writes = 0;
   const accessLog = (line) => {
     try {

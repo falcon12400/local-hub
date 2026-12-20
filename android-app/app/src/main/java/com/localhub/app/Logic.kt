@@ -173,6 +173,17 @@ object Logic {
     /** 狀態已經不會再變（不用再輪詢） */
     fun isTerminal(state: String) = state == "replied" || state == "failed" || state == "cancelled"
 
+    /** Uploads are idempotent by uploadId, so an interrupted client can safely retry an unconfirmed file. */
+    fun resumeUnconfirmedUpload(pending: Pending): Pending =
+        if (pending.state == "uploading" && pending.attachments.any { it.fileId == null }) {
+            pending.copy(state = "local", error = "上次上傳未確認，正在重試", uploadedBytes = 0L, awaitingUploadConfirmation = false)
+        } else pending
+
+    /** A live upload remains button-free; a silent upload for this long gets explicit recovery controls. */
+    const val UPLOAD_STALE_AFTER_MS = 30_000L
+    fun isStaleUpload(pending: Pending, nowMs: Long = System.currentTimeMillis()): Boolean =
+        pending.state == "uploading" && nowMs - pending.uploadUpdatedAtMs >= UPLOAD_STALE_AFTER_MS
+
     /** Session-only history for internal chat links; ordinary list navigation clears it. */
     fun pushConversationBackStack(stack: List<String>, current: String?, target: String): List<String> =
         if (current == null || current == target) stack else (stack + current).takeLast(20)

@@ -41,7 +41,7 @@ const textOf = (e) => {
 const hasToolUse = (e) => Array.isArray(e.message?.content) && e.message.content.some((x) => x.type === "tool_use");
 
 // 主對話的精簡內容，檔案沒變就用上次解析的結果。以前每次輪詢都把每個對話重讀 2 MB、整份 JSON 解析，
-// 一次霸占事件迴圈好幾秒，手機就收到 503（2026-12-17 使用者）。只留文字與用量，不留工具輸出，省記憶體。
+// 一次霸占事件迴圈好幾秒，手機就收到 503（2026-12-17 使用者 #3449）。只留文字與用量，不留工具輸出，省記憶體。
 const parsed = new Map();
 function mainOf(file) {
   const st = fs.statSync(file), hit = parsed.get(file);

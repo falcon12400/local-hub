@@ -7,8 +7,9 @@ import zlib from "node:zlib";
 import crypto from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { homePaths } from "../paths.mjs";
 
-const CACHE_DIR = process.env.LOCAL_HUB_ROLLOUT_CACHE || path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "data", "rollout-cache");
+const CACHE_DIR = process.env.LOCAL_HUB_ROLLOUT_CACHE || path.join(homePaths().data, "rollout-cache");
 export const isCompressed = (file) => /\.jsonl\.zst$/i.test(String(file || ""));
 
 function decompress(file) {

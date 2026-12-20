@@ -1,4 +1,4 @@
-// Antigravity 生圖（Nano Banana）額度（2026-11-23 使用者）：/usage 沒有生圖這一組，Google 也不公開剩幾張。
+// Antigravity 生圖（Nano Banana）額度（2026-11-23 使用者 #145、#146）：/usage 沒有生圖這一組，Google 也不公開剩幾張。
 // 從 Antigravity 的對話紀錄推算：
 // - generate_image 呼叫（近 5 小時／24 小時／7 天）、失敗的生圖結果；
 // - 429 RESOURCE_EXHAUSTED 錯誤裡的 quotaResetTimeStamp（用完後什麼時候恢復）；

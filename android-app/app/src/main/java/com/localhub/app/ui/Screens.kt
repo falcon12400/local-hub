@@ -92,6 +92,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.collect
+import androidx.compose.runtime.snapshotFlow
 import com.localhub.app.ConvMessages
 import com.localhub.app.Conversation
 import com.localhub.app.contract
@@ -638,7 +642,7 @@ private fun GroupDialog(title: String, current: String?, existing: List<String>,
 fun ChatScreen(
     conv: Conversation?, convId: String, messages: ConvMessages, pending: List<Pending>, replyTimings: Map<Long, com.localhub.app.ReplyTiming> = emptyMap(), banner: String?,
     onBack: () -> Unit, onOlder: () -> Unit, onSend: (String) -> Unit, onRetry: (String) -> Unit, onDiscard: (String) -> Unit, onDismissBanner: () -> Unit,
-    attachments: List<Attachment> = emptyList(), onAttach: (List<android.net.Uri>) -> Unit = {}, onRemoveAttachment: (String) -> Unit = {},
+    attachments: List<Attachment> = emptyList(), onPrepareAttachmentPick: () -> Unit = {}, onAttach: (List<android.net.Uri>) -> Unit = {}, onRemoveAttachment: (String) -> Unit = {},
     draft: String = "", onDraftChange: (String) -> Unit = {},
     menu: @Composable () -> Unit = {},
     sync: String = "ok", lastSyncAt: Long = 0,
@@ -649,6 +653,7 @@ fun ChatScreen(
     projects: List<com.localhub.app.ProjectSummary> = emptyList(),
     onOpenProject: (String) -> Unit = {},
     questions: List<com.localhub.app.ConversationQuestion> = emptyList(),
+    answeringQuestionIds: Set<Long> = emptySet(),
     onAnswerQuestion: (Long, String) -> Unit = { _, _ -> },
     dialog: com.localhub.app.ConversationDialog? = null,
     onLoadDialog: () -> Unit = {}, onConfirmDialog: (com.localhub.app.DialogOption) -> Unit = {},
@@ -664,19 +669,27 @@ fun ChatScreen(
     onNeedClaudeModels: () -> Unit = {},
     onStop: (String) -> Unit = {},
     onOpenConversation: (String) -> Unit = {},
+    onReportProblem: (String) -> Unit = {},
 ) {
     var confirmFresh by remember(convId) { mutableStateOf(false) }
     var pickProjectFor by remember(convId) { mutableStateOf<String?>(null) }
     var pickModel by remember(convId) { mutableStateOf(false) }
     var pickEffort by remember(convId) { mutableStateOf(false) }
     var confirmStop by remember(convId) { mutableStateOf(false) }
+    var reportProblem by remember(convId) { mutableStateOf(false) }
+    var reportNote by rememberSaveable(convId) { mutableStateOf("") }
     var expandedAgyFamilies by remember(convId) { mutableStateOf(emptySet<String>()) }
     val relatedProjects = remember(projects, convId) { projects.filter { convId in it.conversations } }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris -> if (uris.isNotEmpty()) onAttach(uris) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris -> onAttach(uris) }
     val list = rememberLazyListState()
+    val coroutineScope = rememberCoroutineScope()
     val rows = remember(messages.items) { Logic.chatRows(messages.items) }
     var expanded by remember(convId) { mutableStateOf(setOf<String>()) }
-    val total = rows.size + pending.size
+    var followLatest by rememberSaveable(convId) { mutableStateOf(true) }
+    var unseenNewMessages by rememberSaveable(convId) { mutableStateOf(0) }
+    var initialScrollDone by rememberSaveable(convId) { mutableStateOf(false) }
+    var programmaticScroll by remember { mutableStateOf(false) }
+    val latestSeq = messages.items.maxOfOrNull { it.seq }
     val working = conv?.state == "busy" || conv?.state == "waking"
     val selectableModels = when (conv?.provider) {
         "claude" -> claudeModels
@@ -709,7 +722,31 @@ fun ChatScreen(
         selectableModels.filterNot { it.id in recentIds }.groupBy(::agyModelFamily)
             .toList().sortedBy { (family, _) -> order.indexOf(family).let { if (it < 0) Int.MAX_VALUE else it } }
     }
-    LaunchedEffect(convId, messages.items.lastOrNull()?.seq, pending.size, working) { if (total > 0) list.scrollToItem(total + if (working) 1 else 0) }
+    suspend fun scrollToLatest(animated: Boolean) {
+        val target = (list.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+        programmaticScroll = true
+        followLatest = true
+        unseenNewMessages = 0
+        if (animated) list.animateScrollToItem(target) else list.scrollToItem(target)
+        programmaticScroll = false
+    }
+    LaunchedEffect(list, convId) {
+        snapshotFlow {
+            val info = list.layoutInfo
+            list.isScrollInProgress to (info.totalItemsCount == 0 || info.visibleItemsInfo.lastOrNull()?.index == info.totalItemsCount - 1)
+        }.distinctUntilChanged().collect { (scrolling, atBottom) ->
+            if (scrolling && !programmaticScroll) followLatest = atBottom
+            if (atBottom) unseenNewMessages = 0
+        }
+    }
+    LaunchedEffect(convId, latestSeq) {
+        if (latestSeq == null) return@LaunchedEffect
+        if (!initialScrollDone) {
+            scrollToLatest(animated = false)
+            initialScrollDone = true
+        } else if (followLatest) scrollToLatest(animated = false)
+        else unseenNewMessages += 1
+    }
     LaunchedEffect(convId, conv?.provider, conv?.state) { if (conv?.provider == "claude" && conv.state == "waiting") onLoadDialog() }
     LaunchedEffect(conv?.provider, codexEffortSupported) { if (conv?.provider == "codex" && codexEffortSupported && codexModels.isEmpty()) onNeedCodexModels() }
     Scaffold(topBar = {
@@ -734,6 +771,7 @@ fun ChatScreen(
             actions = {
                 ConversationMenu(
                     hasProjects = relatedProjects.isNotEmpty(),
+                    onReportProblem = { reportProblem = true },
                     onOpenConvs = { if (relatedProjects.size == 1) onOpenProject(relatedProjects.first().id) else pickProjectFor = "convs" },
                     canFresh = maintenance == null && onFresh != null && conv?.provider == "claude",
                     onFresh = { confirmFresh = true },
@@ -815,13 +853,29 @@ fun ChatScreen(
             },
             confirmButton = { TextButton(onClick = { pickEffort = false }) { Text("關閉") } },
         )
+        if (reportProblem) androidx.compose.material3.AlertDialog(
+            onDismissRequest = { reportProblem = false },
+            title = { Text("回報此對話問題") },
+            text = {
+                OutlinedTextField(
+                    value = reportNote,
+                    onValueChange = { reportNote = it.take(300) },
+                    label = { Text("補充說明（選填，不會傳送聊天內容）") },
+                    minLines = 3,
+                    maxLines = 5,
+                )
+            },
+            confirmButton = { TextButton(onClick = { onReportProblem(reportNote.trim()); reportProblem = false; reportNote = "" }) { Text("送出 Log") } },
+            dismissButton = { TextButton(onClick = { reportProblem = false }) { Text("取消") } },
+        )
         Column(Modifier.padding(pad).fillMaxSize().imePadding()) {
             Banner(banner, onDismissBanner)
-            ConversationQuestionsStrip(questions, onAnswerQuestion)
+            ConversationQuestionsStrip(convId, questions, answeringQuestionIds, onAnswerQuestion)
             if (conv?.provider == "claude" && (conv.state == "waiting" || dialog?.isActionableConfirmation() == true)) ConversationDialogStrip(dialog, onLoadDialog, onConfirmDialog)
             maintenance?.let { PlatformMaintenanceHint(it) }
             if (sync == "offline") OfflineTailscaleHint()
-            LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list, contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp)) {
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+              LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp)) {
                 item {
                     if (messages.hasOlder) TextButton(onClick = onOlder, modifier = Modifier.fillMaxWidth()) { Text("載入較早的訊息") }
                     else if (!messages.loaded) Text("載入中…", Modifier.padding(8.dp))
@@ -838,6 +892,11 @@ fun ChatScreen(
                 if (conv?.executionState?.state == "working" || conv?.state == "waking") item(key = "working") {
                     Text("AI 忙碌中…", Modifier.fillMaxWidth().padding(vertical = 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                 }
+              }
+              if (!followLatest) Button(
+                  onClick = { coroutineScope.launch { scrollToLatest(animated = true) } },
+                  modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
+              ) { Text(if (unseenNewMessages > 0) "捲到最新 $unseenNewMessages" else "捲到最新") }
             }
             if (attachments.isNotEmpty()) {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
@@ -851,7 +910,7 @@ fun ChatScreen(
             }
             if (conv?.readOnly == true) Text("這個對話在 Antigravity IDE 裡，這裡只能看；要繼續請在 IDE 裡操作", Modifier.fillMaxWidth().padding(12.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             else Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.Bottom) {
-                TextButton(onClick = { picker.launch(arrayOf("*/*")) }, enabled = maintenance == null) { Text("📎") }
+                TextButton(onClick = { onPrepareAttachmentPick(); picker.launch(arrayOf("*/*")) }, enabled = maintenance == null) { Text("📎") }
                 // 維修中仍可把想說的話先寫成草稿；只停用真的會寫入平台的動作。
                 OutlinedTextField(draft, onDraftChange, Modifier.weight(1f), placeholder = { Text(if (maintenance == null) "訊息" else "平台維修中，草稿會保留") }, maxLines = 6)
                 Spacer(Modifier.widthIn(8.dp))
@@ -900,11 +959,14 @@ private fun ConversationDialogStrip(dialog: com.localhub.app.ConversationDialog?
 /** 待決問題留在能接手工作的對話裡，而不是另一個專案事項頁。 */
 @Composable
 private fun ConversationQuestionsStrip(
+    convId: String,
     questions: List<com.localhub.app.ConversationQuestion>,
+    answeringIds: Set<Long>,
     onAnswer: (Long, String) -> Unit,
 ) {
     if (questions.isEmpty()) return
-    var expanded by remember(questions.map { it.id }) { mutableStateOf(false) }
+    // Keep this choice across short polling gaps; the old key was recreated with the question list.
+    var expanded by rememberSaveable(convId) { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f))) {
         TextButton(onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth()) {
             Text("❓ ${questions.size} 個問題等你決定", Modifier.weight(1f))
@@ -921,7 +983,7 @@ private fun ConversationQuestionsStrip(
                 questions.forEach { q ->
                     // 輪詢更新其他問題時，依問題 id 保留這張卡正在輸入的答案。
                     key(q.id) {
-                        ConversationQuestionCard(q, onAnswer)
+                        ConversationQuestionCard(q, q.id in answeringIds, onAnswer)
                         HorizontalDivider()
                     }
                 }
@@ -931,7 +993,7 @@ private fun ConversationQuestionsStrip(
 }
 
 @Composable
-private fun ConversationQuestionCard(q: com.localhub.app.ConversationQuestion, onAnswer: (Long, String) -> Unit) {
+private fun ConversationQuestionCard(q: com.localhub.app.ConversationQuestion, answering: Boolean, onAnswer: (Long, String) -> Unit) {
     var custom by remember(q.id) { mutableStateOf("") }
     var showBackground by remember(q.id) { mutableStateOf(false) }
     val inputBringIntoView = remember(q.id) { BringIntoViewRequester() }
@@ -946,7 +1008,8 @@ private fun ConversationQuestionCard(q: com.localhub.app.ConversationQuestion, o
         }
         q.next?.takeIf { it.isNotBlank() }?.let { Text("回答後：$it", Modifier.padding(top = 3.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         q.files.takeIf { it.isNotEmpty() }?.let { Text("相關檔案：${it.joinToString("、")}", Modifier.padding(top = 3.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-        q.options.forEach { option -> OutlinedButton(onClick = { onAnswer(q.id, option) }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) { Text(option, Modifier.fillMaxWidth()) } }
+        q.options.forEach { option -> OutlinedButton(onClick = { onAnswer(q.id, option) }, enabled = !answering, modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) { Text(option, Modifier.fillMaxWidth()) } }
+        if (answering) Text("送出中…", Modifier.padding(top = 6.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
         Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.Bottom) {
             OutlinedTextField(
                 custom,
@@ -998,7 +1061,7 @@ private fun MessageRow(m: Message, convId: String, dim: Boolean = false, timing:
         return
     }
     val mine = m.role == "user"
-    // 其他 AI／程式轉交、平台訊息：顏色淡一點，預設只顯示前 3 行（2026-11-23 使用者）
+    // 其他 AI／程式轉交、平台訊息：顏色淡一點，預設只顯示前 3 行（2026-11-23 使用者 #100）
     val other = m.role == "agent" || m.role == "platform"
     val bg = when {
         mine -> MaterialTheme.colorScheme.primaryContainer
@@ -1027,7 +1090,7 @@ private fun MessageRow(m: Message, convId: String, dim: Boolean = false, timing:
             }
             val (body0, sentFiles) = remember(m.text) { splitSentFiles(m.text) }
             val (body, images) = remember(body0) { splitImageAttachments(body0) }
-            // 明確指定文字顏色：ClickableText 不會自動套用內容顏色，之前 Unspecified 時對比不穩（使用者 看不清楚）
+            // 明確指定文字顏色：ClickableText 不會自動套用內容顏色，之前 Unspecified 時對比不穩（使用者 #422 看不清楚）
             val textColor = when {
                 mine -> MaterialTheme.colorScheme.onPrimaryContainer
                 other || dim -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f)
@@ -1229,9 +1292,33 @@ private fun WorkRow(r: Logic.ChatRow.Work, expanded: Boolean, onToggle: () -> Un
 
 @Composable
 private fun PendingRow(p: Pending, onRetry: (String) -> Unit, onDiscard: (String) -> Unit, onExpedite: (String) -> Unit = {}, onCancelQueued: (String) -> Unit = {}, onOpenConversation: (String) -> Unit = {}) {
+    var nowMs by remember(p.clientMessageId, p.uploadUpdatedAtMs) { mutableStateOf(System.currentTimeMillis()) }
+    if (p.state == "uploading") LaunchedEffect(p.clientMessageId, p.uploadUpdatedAtMs) {
+        while (true) { delay(1_000); nowMs = System.currentTimeMillis() }
+    }
     Box(Modifier.fillMaxWidth().padding(vertical = 4.dp), contentAlignment = Alignment.CenterEnd) {
         Column(Modifier.widthIn(max = 560.dp).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.primaryContainer).padding(10.dp)) {
             Text("我（手機）・${stateLabel(p.state)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (p.state == "uploading") {
+                val progress = if (p.uploadTotalBytes > 0) (p.uploadedBytes.toFloat() / p.uploadTotalBytes).coerceIn(0f, 1f) else null
+                val label = when {
+                    p.awaitingUploadConfirmation -> "檔案已傳完，等待平台確認…"
+                    p.uploadedBytes <= 0L -> "正在建立上傳連線…"
+                    progress != null -> "上傳 ${sizeLabel(p.uploadedBytes)}／${sizeLabel(p.uploadTotalBytes)}（${(progress * 100).toInt()}%）"
+                    else -> "上傳檔案中…"
+                }
+                Text(label, Modifier.padding(top = 4.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (p.uploadedBytes <= 0L && !p.awaitingUploadConfirmation) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
+                } else progress?.let { fraction -> LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) }
+                if (Logic.isStaleUpload(p, nowMs)) {
+                    Text("上傳暫時沒有進度，可重送或移除", Modifier.padding(top = 4.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row {
+                        TextButton(onClick = { onRetry(p.clientMessageId) }) { Text("重送") }
+                        TextButton(onClick = { onDiscard(p.clientMessageId) }) { Text("移除") }
+                    }
+                }
+            }
             if (p.text.isNotBlank()) MarkdownText(p.text, onOpenConversation = onOpenConversation)
             p.attachments.forEach { a ->
                 if (isImageName(a.name)) LocalImage(a.uri)
@@ -1313,7 +1400,7 @@ private fun NewConversationDialog(busy: Boolean, projects: List<com.localhub.app
                 }
                 else OutlinedTextField(folder, { folder = it.lowercase() }, label = { Text("資料夾英文名（可空白）") }, singleLine = true, isError = !folderOk,
                     supportingText = { Text(if (folderOk) "放在 E:\\Projects\\ClaudeSessions 底下；空白會自動取名" else "只能用小寫英文、數字、-") })
-                if (provider == "claude") Text("平台會用背景模式啟動、列入管理，並通知 MyPC 對話管理登記。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (provider == "claude") Text("平台會用背景模式啟動、列入管理，並通知對話管理登記。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         },
         confirmButton = { TextButton(enabled = !busy && text.isNotBlank() && (provider == "antigravity" || (name.isNotBlank() && folderOk)), onClick = { onCreate(provider, name, text, folder.ifBlank { null }.takeIf { provider == "claude" }, project?.id, model?.id) }) { Text(if (busy) "建立中…" else "建立") } },
@@ -1325,6 +1412,7 @@ private fun NewConversationDialog(busy: Boolean, projects: List<com.localhub.app
 @Composable
 private fun ConversationMenu(
     hasProjects: Boolean,
+    onReportProblem: () -> Unit,
     onOpenConvs: () -> Unit,
     canFresh: Boolean,
     onFresh: () -> Unit,
@@ -1339,6 +1427,8 @@ private fun ConversationMenu(
     Box {
         TextButton(onClick = { open = true }) { Text("⋮", style = MaterialTheme.typography.titleLarge) }
         androidx.compose.material3.DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            androidx.compose.material3.DropdownMenuItem(text = { Text("回報此對話問題") }, onClick = { open = false; onReportProblem() })
+            HorizontalDivider()
             if (hasProjects) {
                 MenuSection("目前工作")
                 androidx.compose.material3.DropdownMenuItem(text = { Text("專案對話") }, onClick = { open = false; onOpenConvs() })
@@ -1375,6 +1465,7 @@ fun HubMenu(
     serverName: String? = null,
     onOpenServers: (() -> Unit)? = null,
     onOpenMaintenance: (() -> Unit)? = null,
+    onOpenPlatform: (() -> Unit)? = null,
 ) {
     var open by remember { mutableStateOf(false) }
     val uri = androidx.compose.ui.platform.LocalUriHandler.current
@@ -1387,6 +1478,7 @@ fun HubMenu(
                 onClick = { open = false; onOpenServers() },
             )
             if (onOpenMaintenance != null) androidx.compose.material3.DropdownMenuItem(text = { Text("維修控制台") }, onClick = { open = false; onOpenMaintenance() })
+            if (onOpenPlatform != null) androidx.compose.material3.DropdownMenuItem(text = { Text("平台管理") }, onClick = { open = false; onOpenPlatform() })
             androidx.compose.material3.DropdownMenuItem(text = { Text("額度中心") }, onClick = { open = false; onOpenQuota() })
             androidx.compose.material3.DropdownMenuItem(text = { Text("下載") }, onClick = { open = false; onOpenDownloads() })
             androidx.compose.material3.DropdownMenuItem(text = { Text("設定") }, onClick = { open = false; onOpenSettings() })
@@ -1510,6 +1602,114 @@ fun QuotaScreen(q: com.localhub.app.Quota?, onRefresh: () -> Unit, onBack: () ->
                     }
                     q.images?.let { CompactImageQuotaCard(it, Modifier.height(cardHeight)) }
                 }
+            }
+        }
+    }
+}
+
+/** Platform declarations are shown verbatim before an enable action. */
+@Composable
+private fun PlatformDeclaration(title: String, value: String?) {
+    if (value.isNullOrBlank()) return
+    Text(title, style = MaterialTheme.typography.labelLarge)
+    SelectionContainer {
+        Text(value, Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surfaceVariant).padding(8.dp), style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+    }
+}
+
+@Composable
+private fun PlatformPluginCard(plugin: com.localhub.app.PlatformPlugin, busy: Boolean, onEnable: () -> Unit, onDisable: () -> Unit, onRemove: () -> Unit) {
+    var expanded by rememberSaveable(plugin.id) { mutableStateOf(false) }
+    val statusColor = when (plugin.state) {
+        "enabled" -> Color(0xff2e7d32)
+        "broken", "changed" -> MaterialTheme.colorScheme.error
+        "safe-mode" -> Color(0xffd48a00)
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .55f)).padding(12.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(plugin.name, style = MaterialTheme.typography.titleSmall)
+                Text("${plugin.id}${plugin.version?.let { " · $it" } ?: ""}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Text(when (plugin.state) {
+                "enabled" -> "已啟用"; "disabled" -> "已停用"; "changed" -> "內容已變更"; "broken" -> "無法載入"; "safe-mode" -> "安全模式略過"; else -> plugin.state
+            }, style = MaterialTheme.typography.labelMedium, color = statusColor)
+        }
+        plugin.description?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+        plugin.error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+        TextButton(onClick = { expanded = !expanded }, enabled = !busy) { Text(if (expanded) "收合權限與內容" else "檢視權限與內容") }
+        if (expanded) {
+            PlatformDeclaration("權限", plugin.permissions)
+            PlatformDeclaration("功能", plugin.capabilities)
+            PlatformDeclaration("背景工作", plugin.jobs)
+            PlatformDeclaration("連結", plugin.links)
+            PlatformDeclaration("尚未可用", plugin.notYetWorking)
+            plugin.hash?.let { Text("內容指紋：$it", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (plugin.state == "enabled") OutlinedButton(onClick = onDisable, enabled = !busy) { Text("停用") }
+            else OutlinedButton(onClick = onEnable, enabled = !busy && plugin.hash != null) { Text("啟用") }
+            TextButton(onClick = onRemove, enabled = !busy, modifier = Modifier.weight(1f)) { Text("移除", color = MaterialTheme.colorScheme.error) }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PlatformScreen(
+    platform: com.localhub.app.PlatformInfo?, busy: Boolean, message: String?,
+    onRefresh: () -> Unit, onRestart: () -> Unit, onSafeModeRestart: () -> Unit,
+    onInstall: (String) -> Unit, onEnable: (String, String) -> Unit, onDisable: (String) -> Unit, onRemove: (String) -> Unit, onDisableAll: () -> Unit,
+    onBack: () -> Unit,
+) {
+    var confirmRestart by remember { mutableStateOf(false) }
+    var confirmSafeMode by remember { mutableStateOf(false) }
+    var confirmDisableAll by remember { mutableStateOf(false) }
+    var enableTarget by remember { mutableStateOf<com.localhub.app.PlatformPlugin?>(null) }
+    var removeTarget by remember { mutableStateOf<com.localhub.app.PlatformPlugin?>(null) }
+    if (confirmRestart) AlertDialog(onDismissRequest = { confirmRestart = false }, title = { Text("更新並重啟平台？") }, text = { Text("平台會先套用目前更新，再等安全時機重啟。正在處理的對話不會被強制中斷。") }, confirmButton = { Button(onClick = { confirmRestart = false; onRestart() }) { Text("開始等待重啟") } }, dismissButton = { TextButton(onClick = { confirmRestart = false }) { Text("取消") } })
+    if (confirmSafeMode) AlertDialog(onDismissRequest = { confirmSafeMode = false }, title = { Text("以安全模式重啟？") }, text = { Text("下一次啟動會略過所有外掛，方便排查外掛造成的問題。外掛設定不會被刪除。") }, confirmButton = { Button(onClick = { confirmSafeMode = false; onSafeModeRestart() }) { Text("安全模式重啟") } }, dismissButton = { TextButton(onClick = { confirmSafeMode = false }) { Text("取消") } })
+    if (confirmDisableAll) AlertDialog(onDismissRequest = { confirmDisableAll = false }, title = { Text("停用全部外掛？") }, text = { Text("所有已啟用的外掛會被停用；不會刪除外掛或其設定。") }, confirmButton = { Button(onClick = { confirmDisableAll = false; onDisableAll() }) { Text("全部停用") } }, dismissButton = { TextButton(onClick = { confirmDisableAll = false }) { Text("取消") } })
+    enableTarget?.let { plugin -> AlertDialog(
+        onDismissRequest = { enableTarget = null }, title = { Text("啟用 ${plugin.name}？") },
+        text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) { Text("請再次確認下列外掛宣告；啟用後它可依此內容執行。") ; PlatformDeclaration("權限", plugin.permissions); PlatformDeclaration("功能", plugin.capabilities); PlatformDeclaration("背景工作", plugin.jobs); PlatformDeclaration("連結", plugin.links) } },
+        confirmButton = { Button(onClick = { val hash = plugin.hash; enableTarget = null; if (hash != null) onEnable(plugin.id, hash) }, enabled = plugin.hash != null) { Text("確認啟用") } }, dismissButton = { TextButton(onClick = { enableTarget = null }) { Text("取消") } },
+    ) }
+    removeTarget?.let { plugin -> AlertDialog(onDismissRequest = { removeTarget = null }, title = { Text("移除 ${plugin.name}？") }, text = { Text("會刪除這個外掛的安裝資料。若日後需要，必須重新安裝。") }, confirmButton = { Button(onClick = { removeTarget = null; onRemove(plugin.id) }) { Text("移除") } }, dismissButton = { TextButton(onClick = { removeTarget = null }) { Text("取消") } }) }
+    Scaffold(topBar = { TopAppBar(title = { Text("平台") }, navigationIcon = { TextButton(onClick = onBack) { Text("返回") } }, actions = { TextButton(onClick = onRefresh, enabled = !busy) { Text(if (busy) "讀取中" else "重新整理") } }) }) { pad ->
+        Column(Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            message?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
+            if (platform == null) {
+                Text(if (busy) "正在讀取平台資訊…" else "尚未讀到平台資訊", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (!busy) Button(onClick = onRefresh) { Text("重新整理") }
+            } else {
+                val current = platform.current
+                Text("目前版本", style = MaterialTheme.typography.labelLarge)
+                Text(current?.id ?: "開發資料夾", style = MaterialTheme.typography.titleLarge)
+                current?.source?.let { Text("來源：$it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                current?.at?.let { Text("更新時間：$it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                current?.rolledBackFrom?.let { Text("已自動退回：$it", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
+                Text("更新管道：${platform.update?.channel ?: "未設定"}${platform.update?.ref?.let { " · $it" } ?: ""}", style = MaterialTheme.typography.bodyMedium)
+                platform.lastRestart?.let { r ->
+                    HorizontalDivider(); Text("上次重啟：${r.state ?: "未知"}", style = MaterialTheme.typography.titleSmall)
+                    r.restartedAt?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    if (r.updateOk == false) Text("更新健康檢查失敗，平台已自動退回。${r.updateDetail ?: r.error ?: ""}", color = MaterialTheme.colorScheme.error) else r.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                }
+                Button(onClick = { confirmRestart = true }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("重啟平台（會先更新）") }
+                OutlinedButton(onClick = { confirmSafeMode = true }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("安全模式重啟（略過外掛）") }
+                HorizontalDivider(Modifier.padding(top = 4.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) { Text("外掛", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium); if (platform.plugins.any { it.state == "enabled" }) TextButton(onClick = { confirmDisableAll = true }, enabled = !busy) { Text("全部停用") } }
+                if (platform.safeMode) Text("目前已設定下次以安全模式啟動，外掛將暫時略過。", color = Color(0xffd48a00), style = MaterialTheme.typography.bodySmall)
+                if (platform.plugins.isEmpty()) Text("尚未安裝外掛", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                platform.plugins.forEach { plugin -> PlatformPluginCard(plugin, busy, { enableTarget = plugin }, { onDisable(plugin.id) }, { removeTarget = plugin }) }
+                val available = platform.catalog.filterNot { it.installed }
+                if (available.isNotEmpty()) {
+                    HorizontalDivider(Modifier.padding(top = 4.dp)); Text("官方外掛", style = MaterialTheme.typography.titleMedium); Text("安裝後仍是停用狀態；請先查看權限，再自行啟用。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    available.forEach { entry -> Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .4f)).padding(10.dp), verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text(entry.name, style = MaterialTheme.typography.titleSmall); entry.description?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }; entry.version?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) } }; OutlinedButton(onClick = { onInstall(entry.id) }, enabled = !busy) { Text("安裝") } }
+                    }
+                }
+                if (platform.jobs.isNotEmpty()) { HorizontalDivider(Modifier.padding(top = 4.dp)); Text("外掛背景工作", style = MaterialTheme.typography.titleMedium); platform.jobs.forEach { job -> Text("${job.job}：${if (job.running) "執行中" else if (job.paused) "已暫停" else "未執行"}${if (job.fails > 0) " · 失敗 ${job.fails} 次" else ""}", style = MaterialTheme.typography.bodySmall) } }
             }
         }
     }

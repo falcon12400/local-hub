@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { findCopies, classifyTarget, isResumeScreen, snapshot } from "../src/lifecycle/decide.mjs";
 
-const S = { name: "MyPC 對話管理", sessionId: "9d062ba0-f77b-4633-bf35-fa17dae96503" };
+const S = { name: "我的 對話管理", sessionId: "9d062ba0-f77b-4633-bf35-fa17dae96503" };
 const OTHER = "fec44c8e-0000-0000-0000-000000000000";
 
 test("副本判斷：同一個 sessionId 用同一個短 ID 重新出現，不算副本（2026-11-12 22:17 誤判的情況）", () => {

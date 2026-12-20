@@ -1,0 +1,11 @@
+{
+  "id": "quota-resume",
+  "apiVersion": 1,
+  "name": "額度恢復提醒",
+  "version": "0.1.0",
+  "description": "某家 AI 額度用完又恢復時，提醒用完前後有在做事、看起來沒做完的對話接著做。預設是影子模式：只記錄「會提醒誰」，不真的送，用來和平台內建版比對（架構第 3 步）。",
+  "source": "官方（local-hub/plugins/quota-resume）",
+  "permissions": ["每 60 秒執行一次 index.mjs（獨立行程）", "讀對話清單與狀態（不含內容）", "讀各家額度是否用完", "正式模式時以外掛名義傳訊息給對話"],
+  "capabilities": ["conversations.read", "quota.read", "messages.send"],
+  "provides": { "jobs": [{ "id": "check", "run": "index.mjs", "everySec": 60, "timeoutSec": 60 }] }
+}

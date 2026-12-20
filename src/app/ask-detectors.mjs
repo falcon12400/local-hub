@@ -1,4 +1,4 @@
-// ❓ 詢問的異常檢測模組（2026-12-09 使用者）
+// ❓ 詢問的異常檢測模組（2026-12-09 使用者 #2097／#2098／#2099）
 // 設計：每個檢測是一個獨立模組 { id, title, tier, intervalSec, params, check(ctx) }，用 register() 註冊；
 // 之後發現新問題，只要註冊新模組；每個模組的啟用與週期（intervalSec）、門檻（params）可在不改程式的情況下調整，
 // 設定存在 data/ask-detectors.json，由 GET／POST /api/app/ask-detectors 查看與修改。
@@ -81,7 +81,7 @@ export function createAskDetectors({ db, dataDir, log = () => {} }) {
 
 // ctx：{ ask, askerConv, targetConv, waitedMin, target（對話清單的一筆，可能 null）, busy（布林，含 Codex 回合）, transcriptIdleMin（最後紀錄距今分鐘，可能 null）, params }
 function registerBuiltins(register) {
-  // 額度用完（2026-12-14 使用者）：對方額度用完時不會有回覆，這是已知原因不是異常——只通知一次「預計幾點恢復」（info，不產生事件與改善提案），其他檢測此時一律不報。
+  // 額度用完（2026-12-14 使用者 #2942）：對方額度用完時不會有回覆，這是已知原因不是異常——只通知一次「預計幾點恢復」（info，不產生事件與改善提案），其他檢測此時一律不報。
   register({
     id: "quota-exhausted", title: "對方額度用完", tier: 0, intervalSec: 60, params: {},
     description: "對方（Claude／Codex／Antigravity）額度已用完，預計恢復前不會回覆。只通知一次，不算異常。ctx.quota 由平台填入（額度提示文字）。",

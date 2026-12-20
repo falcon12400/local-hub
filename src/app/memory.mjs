@@ -1,11 +1,11 @@
 import { stripQuoted } from "./reply-codes.mjs";
-// 專案記憶與共用記憶（2026-11-24 使用者）。
+// 專案記憶與共用記憶（2026-11-24 使用者 #189／#194）。
 // - 檔案：<root>\共用.md（所有 Claude 對話）、<root>\專案\<專案名>.md（每個專案一份）、<root>\變更紀錄.md、<root>\.history\（舊版備份）。
 //   root 由 app-config 的 memory.root 設定。
 // - 載入：平台把內容「產生」成 CLAUDE.md（不用 @import：背景對話遇到外部匯入的確認畫面會卡住）：
 //   共用 → <CLAUDE_CONFIG_DIR>\CLAUDE.md；專案 → 這個專案每個 Claude 對話的工作資料夾\CLAUDE.md。
 //   只覆寫平台自己產生的 CLAUDE.md（開頭有標記）；別人寫的不碰。Claude Code 在開對話（含 /clear、叫醒開新對話）時讀 CLAUDE.md。
-// - 自動整理（C，2026-11-24 使用者 改成「訊號」）：各對話自己判斷，回覆最後寫「📝 記憶：…」或「📝 共用記憶：…」；
+// - 自動整理（C，2026-11-24 使用者 #200 改成「訊號」）：各對話自己判斷，回覆最後寫「📝 記憶：…」或「📝 共用記憶：…」；
 //   平台巡檢只找這些標記（不花額度），有標記才呼叫模型把它們合併進記憶檔。對話不在任何專案時，用對話名稱當專案。
 //   舊做法（定期讀整段對話整理）保留成 mode:"scan"，以及手動 POST /api/app/memory/consolidate/<專案>。
 // - （舊）定期整理：專案有新的對話文字、閒置 idleMinutes 以上、距離上次整理 minHours 以上 → 用 claude -p（預設 haiku、不給工具、不存 session）
@@ -23,7 +23,7 @@ const safeName = (s) => String(s).replace(/[\\/:*?"<>|\x00-\x1f]/g, "_").slice(0
 const readText = (f) => { try { return fs.readFileSync(f, "utf8").replace(/^\uFEFF/, ""); } catch { return null; } };
 const writeAtomic = (f, s) => { fs.mkdirSync(path.dirname(f), { recursive: true }); const t = `${f}.${process.pid}.tmp`; fs.writeFileSync(t, s); fs.renameSync(t, f); };
 
-// 2026-11-24 使用者：每則回覆都必須有旗標（沒有要記的也寫「📝 記憶：無」）；平台發現某則回覆沒有旗標，就請它補上並提醒之後每則都要（remind）。
+// 2026-11-24 使用者 #202：每則回覆都必須有旗標（沒有要記的也寫「📝 記憶：無」）；平台發現某則回覆沒有旗標，就請它補上並提醒之後每則都要（remind）。
 export function createMemory({ dataDir, projects, timeline, convState, config, log = () => {}, runModel = null, remind = null }) {
   const cfg = () => {
     const c = config().memory || {};
@@ -66,7 +66,8 @@ export function createMemory({ dataDir, projects, timeline, convState, config, l
 
 - 回覆用使用者的語言，先講結論、簡短。
 - 系統層動作（排程、設定）先問使用者。
-- 聯絡其他對話經平台傳訊（local-hub send）。
+- 細節寫進文件，上下文只放脈絡；要使用者決定的事用 ask-user-decision（平台待決策）。
+- 聯絡其他對話（Claude／Codex）經平台傳訊（local-hub send）。
 `);
   }
 
@@ -193,7 +194,7 @@ ${renderRules()}
   const MERGE_PROMPT = `你是「記憶整理員」。stdin 有【目前的記憶】與【這次要加入的事項】（對話自己標記值得長期記住的）。把事項合併進記憶，只輸出一個 JSON 物件：
 {"memory": "<更新後整份記憶的 Markdown>", "changes": "<一句話說明改了什麼>"}
 規則：保留原本的標題與段落結構（專案記憶用「## 合作與分工」「## 決定與偏好」「## 限制與注意」「## 進行中」）；每條一行「- YYYY-MM-DD 內容」，日期用事項的日期；新事項和舊條目衝突時以新的為準（改寫或刪除舊的）；重複的合併；每條要能單獨看懂（寫清楚是誰、什麼事、為什麼）；最多 {MAX} 條；不要加入事項以外的猜測；不要寫機密。`;
-  // 整體整理（2026-11-24 使用者：記憶不整理會越來越龐大、沒有脈絡）
+  // 整體整理（2026-11-24 使用者 #214：記憶不整理會越來越龐大、沒有脈絡）
   const TIDY_PROMPT = `你是「記憶整理員」。stdin 是一份記憶檔，請做整體整理，只輸出一個 JSON 物件：{"memory": "<整理後整份 Markdown>", "changes": "<一句話說明>"}
 規則：保留標題與段落（專案記憶：「## 合作與分工」「## 決定與偏好」「## 限制與注意」「## 進行中」）；合併重複或講同一件事的條目；被後面條目推翻的舊條目刪掉；「進行中」裡已經完成或超過一個月沒有後續的移除（重要結果改寫成決定）；每條改寫成單獨看得懂的一句（誰、什麼、為什麼），保留原日期；最多 {MAX} 條，超過就留最重要、最近的；不要新增原文沒有的內容；不要寫機密。今天是 {TODAY}。`;
   const bullets = (s) => (s.match(/^- /gm) || []).length;

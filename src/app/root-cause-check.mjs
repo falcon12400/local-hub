@@ -1,4 +1,4 @@
-// 根因檢核（2026-12-17，使用者–#3402；三方討論見 conversation-management/討論/2026-12-16-只修症狀/彙整.md）
+// 根因檢核（2026-12-17，使用者 #3378–#3402；三方討論見 conversation-management/討論/2026-12-16-只修症狀/彙整.md）
 // 只在「使用者或其他對話反映問題 → 這個對話動手修了」時，要求結案回覆標明：
 //   ✅ 已根治（證據：…）   或   🩹 這次處理了，下次還會（還缺：…）
 // 觸發＝試行名單內的對話，且這則回覆之前最近一則非平台訊息帶 🐛，或從那則訊息到這則回覆之間 repo 出現 fix:／fix(…) commit。
@@ -41,10 +41,12 @@ export function createRootCauseCheck({ db, config, subjects, remind, log = () =>
   db.exec(`CREATE TABLE IF NOT EXISTS root_check_cursor (conv_id TEXT PRIMARY KEY, seq INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS root_check_log (id INTEGER PRIMARY KEY AUTOINCREMENT, conv_id TEXT NOT NULL, seq INTEGER NOT NULL, at TEXT NOT NULL, result TEXT NOT NULL);`);
   const finals = db.prepare("SELECT seq, at, text FROM tl_items WHERE conv_id = ? AND seq > ? AND role = 'assistant' AND kind = 'text' AND final = 1 ORDER BY seq LIMIT 50");
-  const before = db.prepare("SELECT at, text FROM tl_items WHERE conv_id = ? AND seq < ? AND role = 'user' AND kind = 'text' ORDER BY seq DESC LIMIT 40");
+  const before = db.prepare("SELECT seq, at, text FROM tl_items WHERE conv_id = ? AND seq < ? AND role = 'user' AND kind = 'text' ORDER BY seq DESC LIMIT 40");
   const cursor = db.prepare("SELECT seq FROM root_check_cursor WHERE conv_id = ?");
   const save = db.prepare("INSERT INTO root_check_cursor (conv_id, seq) VALUES (?, ?) ON CONFLICT(conv_id) DO UPDATE SET seq = excluded.seq");
   const record = db.prepare("INSERT INTO root_check_log (conv_id, seq, at, result) VALUES (?, ?, ?, ?)");
+  // 同一個觸發（使用者那則訊息）之後已經答過（✅／🩹／不適用），後面的回覆就不再問（2026-12-21：同一件事被連問 5 次）
+  const answered = db.prepare("SELECT 1 FROM root_check_log WHERE conv_id = ? AND seq > ? AND seq < ? AND result IN ('cured', 'handled', 'not-applicable') LIMIT 1");
   const maxSeq = db.prepare("SELECT COALESCE(MAX(seq), 0) AS s FROM tl_items WHERE conv_id = ?");
 
   async function classify(convId, reply) {
@@ -52,10 +54,11 @@ CREATE TABLE IF NOT EXISTS root_check_log (id INTEGER PRIMARY KEY AUTOINCREMENT,
     const trigger = before.all(convId, reply.seq).find((u) => u.at && !PLATFORM_MSG.test(u.text));
     if (!trigger) return null;
     const verdict = verdictOf(reply.text);
-    // 標 🩹 代表「還缺東西才算根治」：要同時用 ⏰ 追蹤行告訴平台什麼時候回頭看（使用者）
+    if (!verdict && /^\s*不適用/mu.test(stripQuoted(reply.text))) return "not-applicable";
+    if (!verdict && answered.get(convId, trigger.seq ?? 0, reply.seq)) return null;
+    // 標 🩹 代表「還缺東西才算根治」：要同時用 ⏰ 追蹤行告訴平台什麼時候回頭看（使用者 #3793）
     if (verdict === "handled" && !parseFollowupLines(reply.text, stripQuoted).length) return "handled-no-followup";
     if (verdict) return verdict;
-    if (/^\s*不適用/mu.test(reply.text)) return null;
     const flagged = trigger.text.includes("🐛") || (await subjects(trigger.at, reply.at)).some((s) => FIX_SUBJECT.test(s));
     return flagged ? "missing" : null;
   }

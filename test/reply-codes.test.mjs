@@ -22,7 +22,7 @@ test("漏寫判斷：只算適用的對話；缺什麼說什麼", () => {
   assert.deepEqual(checkReply("好了\n🏁 執行：已完成\n📝 記憶：無", "claude:A"), []);
   assert.deepEqual(checkReply("好了\n📝 記憶：無", "claude:A").map((p) => [p.id, p.reason]), [["status", "missing"]]);
   assert.deepEqual(checkReply("好了\n🏁 執行：做完啦", "claude:A").map((p) => [p.id, p.reason]), [["memory", "missing"], ["status", "invalid"]]);
-  // memory 只適用 Claude；status 適用 Claude、Codex、Antigravity（使用者）
+  // memory 只適用 Claude；status 適用 Claude、Codex、Antigravity（使用者 #787）
   assert.deepEqual(checkReply("沒寫任何東西", "codex:abc").map((p) => p.id), ["status"]);
   assert.deepEqual(checkReply("沒寫任何東西", "agy:abc").map((p) => p.id), ["status"]);
   assert.deepEqual(checkReply("好了\n🏁 執行：已完成", "codex:abc"), []);

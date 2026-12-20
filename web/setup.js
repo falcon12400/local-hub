@@ -74,6 +74,44 @@ function jump(row) {
   row.classList.add("here");
   row.scrollIntoView({ behavior: "smooth", block: "center" });
 }
+// 外掛：安裝後都是停用，啟用要在這裡按（內容會先給你看）
+const STATE = { enabled: ["已啟用", "ok"], disabled: ["停用中", "hint"], changed: ["內容變了，已停用", "todo"], broken: ["壞掉", "todo"], "safe-mode": ["安全模式，這次沒載入", "todo"] };
+function pluginsItem() {
+  const box = el("div", { class: "item" }), list = el("div", {});
+  const path = el("input", { type: "text", placeholder: "電腦上外掛資料夾的完整路徑", style: "width:100%;box-sizing:border-box" });
+  const run = async (url, body, button) => { if (button) button.disabled = true; try { const r = await post(url, body); say(r.message || ""); } catch (e) { say(`失敗：${e.message}`); } await draw(); };
+  const card = (p) => {
+    const [label, cls] = STATE[p.state] || [p.state, "hint"];
+    const body = el("details", {}, el("summary", { class: "hint" }, "看內容（啟用前請先看）"), el("div", { class: "hint" },
+      p.error ? el("div", { class: "todo" }, p.error) : null,
+      el("div", {}, `版本 ${p.version || "?"}　識別碼 ${p.hash || "?"}${p.source ? "　來源 " + p.source : ""}`),
+      p.permissions?.length ? el("div", {}, "它宣告會做：" + p.permissions.join("、")) : el("div", {}, "沒有宣告特別權限"),
+      p.notYetWorking?.length ? el("div", { class: "todo" }, "這一版還不會作用的項目：" + p.notYetWorking.join("、")) : null,
+      p.jobs?.length ? el("div", { class: "todo" }, "會在電腦上執行程式：" + p.jobs.map((j) => `${j.run}（每 ${j.everySec} 秒）`).join("、")) : null,
+      p.capabilities?.length ? el("div", {}, "要用平台的能力：" + p.capabilities.join("、")) : null,
+      p.links?.length ? el("div", {}, "新增到「我的工具」：", el("ul", {}, ...p.links.map((l) => el("li", {}, `${l.title}　${l.url}`)))) : null,
+      p.files?.length ? el("div", {}, "檔案：" + p.files.join("、")) : null));
+    const buttons = el("div", {});
+    if (p.state === "enabled") buttons.append(el("button", { type: "button", onclick: (e) => run("/api/setup/plugins/disable", { id: p.id }, e.currentTarget) }, "停用"));
+    else if (p.state !== "broken") buttons.append(el("button", { type: "button", onclick: (e) => { if (confirm(`啟用「${p.name}」？\n它會新增 ${p.links?.length || 0} 個連結到「我的工具」${p.jobs?.length ? `，並在這台電腦上定時執行 ${p.jobs.length} 個程式` : ""}。請確認你看過內容。`)) run("/api/setup/plugins/enable", { id: p.id, hash: p.hash }, e.currentTarget); } }, "啟用"));
+    buttons.append(" ", el("button", { type: "button", onclick: (e) => { if (confirm(`移除「${p.name}」？它提供的連結都會撤掉，資料夾會刪除。`)) run("/api/setup/plugins/remove", { id: p.id }, e.currentTarget); } }, "移除"));
+    return el("div", { class: "item" }, el("div", {}, el("div", {}, `${p.name}　`, el("span", { class: cls }, label)), el("div", { class: "hint" }, p.description || ""), body), buttons);
+  };
+  const draw = async () => {
+    let items = []; try { items = (await (await fetch("/api/setup/plugins")).json()).items || []; } catch {}
+    list.textContent = "";
+    list.append(...(items.length ? items.map(card) : [el("div", { class: "hint" }, "還沒有外掛。")]));
+    let official = []; try { official = (await (await fetch("/api/setup/plugins/catalog")).json()).items || []; } catch {}
+    const notYet = official.filter((o) => !o.installed);
+    if (notYet.length) list.append(el("div", { class: "hint" }, "官方外掛（隨平台附的，裝好是停用）："), ...notYet.map((o) => el("div", { class: "item" }, el("div", {}, el("div", {}, o.name), el("div", { class: "hint" }, o.description)), el("div", {}, el("button", { type: "button", onclick: (e) => run("/api/setup/plugins/install", { official: o.id }, e.currentTarget) }, "安裝")))));
+    if (items.some((p) => p.state === "enabled")) list.append(el("button", { type: "button", onclick: (e) => confirm("全部停用？") && run("/api/setup/plugins/disable-all", {}, e.currentTarget) }, "全部停用（安全模式）"));
+  };
+  box.append(el("div", { class: "hint" }, "外掛是你自己的設定與功能，放在資料夾裡，不在程式碼裡。新增後預設停用，看過內容再啟用。"), list,
+    el("div", {}, path, el("button", { type: "button", onclick: (e) => run("/api/setup/plugins/install", { path: path.value }, e.currentTarget) }, "檢查並安裝（先停用）")));
+  draw();
+  return box;
+}
+// 選用：沒做不算「還剩」
 function summarize() {
   const box = $("#left"), rows = unfinished().filter((r) => nameOf(r) !== "設定完成");
   box.textContent = "";
@@ -129,6 +167,7 @@ async function load() {
   section("5. 開始使用",
     adminItem(s),
     item(s.done, "設定完成", "之後啟動平台不再自動跳出這頁。", s.done ? [] : [["完成", "done"]], ["要再看這頁，在這台電腦的瀏覽器開 127.0.0.1:8702/setup。"]));
+  section("6. 外掛（選用）", pluginsItem());
   setTimeout(summarize, 0);
   if (mac) section("選用",
     item(null, "請別人從另一台電腦幫忙安裝", "需要時才開「遠端登入」，用完請關掉。", [["打開「共享」設定", "remote-login-settings"]], ["只有要讓人或 agent 從另一台電腦操作這台時才需要。平常使用手機連線不用開。"]));

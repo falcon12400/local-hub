@@ -1,8 +1,8 @@
-// 通知／未讀（2026-11-28，使用者；Codex #732 要求的最小契約）
+// 通知／未讀（2026-11-28，使用者 #684／#587；Codex #732 要求的最小契約）
 // 原則：普通對話不會自動變通知。通知只有兩個來源：
 //   ① 平台偵測「對話忙了一陣後停下來」（type: "done"），且使用者最近有傳訊給該對話；
 //   ② AI／代理明確呼叫本機 API（POST /api/app/notifications，需 X-Relay-Key），type: "agent"。
-// 已讀狀態所有裝置共用（使用者）：任一裝置讀過，其他裝置也算已讀；新裝置不再因配對時間而多出或漏掉未讀。
+// 已讀狀態所有裝置共用（使用者 #1536）：任一裝置讀過，其他裝置也算已讀；新裝置不再因配對時間而多出或漏掉未讀。
 import { parseCodes, checkReply, missingPolicy, reminderText, unverifiedProgressReminder } from "./reply-codes.mjs";
 
 export function createNotifications({ db, now = () => Date.now(), titleOf = (id) => id, lastUserAt = () => null, lastReply = () => null, isWorkActive = () => false, minBusyMs = 30000, userWindowMs = 6 * 3600000 }) {
@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS notification_reads (device_id TEXT NOT NULL, notif_id
   const iso = (ms = now()) => new Date(ms).toISOString();
   const TYPES = new Set(["done", "agent", "attention"]);
 
-  // 執行狀態控制碼（使用者）：回覆最後的「🏁 執行：進行中｜已完成｜需要使用者處理」
+  // 執行狀態控制碼（使用者 #778）：回覆最後的「🏁 執行：進行中｜已完成｜需要使用者處理」
   // 允許值與必填規則來自 reply-codes.mjs 註冊表；這裡只負責把「值」對到通知行為
   const STATUS = { 進行中: "running", 已完成: "done", 需要使用者處理: "attention" };
   function parseStatus(text) { const p = parseCodes(text).status; return p.valid ? STATUS[p.value] : null; }

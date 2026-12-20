@@ -1,4 +1,4 @@
-// 訊息沒回應就檢查（2026-12-11 使用者）。規則說明：docs/platform-admin/RESPONSE-WATCH.md。
+// 訊息沒回應就檢查（2026-12-11 使用者 #2311、#2315）。規則說明：docs/platform-admin/RESPONSE-WATCH.md。
 // 不分使用者或對話發起；平台能解的自己解，需要人按的通知使用者，其餘交給對話總管。同一件事只處理一次。
 const DEFAULTS = { enabled: true, undeliveredMinutes: 5, noReplyMinutes: 10, waitingMinutes: 1, windowMinutes: 120, stewards: [], stewardPerHour: 4 };
 

@@ -1,6 +1,6 @@
 ---
 name: local-hub-messaging
-description: 在 local-hub 平台上，傳訊息給其他對話（Claude／Codex／Antigravity）、收到開頭是 [local-hub #編號] 的訊息需要回覆，或需要查「是哪個對話做過某件事／其他對話最近說過什麼」時使用。規定訊息控制碼（📢通知／❓詢問／✅回覆）、回覆方式與跨對話搜尋指令。
+description: 在這台電腦的 local-hub 平台上，傳訊息給其他對話（Claude／Codex／Antigravity）、收到開頭是 [local-hub #編號] 的訊息需要回覆，或需要查「是哪個對話做過某件事／其他對話最近說過什麼」時使用。規定訊息控制碼（📢通知／❓詢問／✅回覆）、回覆方式與跨對話搜尋指令。
 ---
 
 # local-hub 對話間訊息：控制碼與回覆

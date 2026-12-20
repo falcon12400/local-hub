@@ -1,4 +1,4 @@
-// Antigravity 額度（2026-11-23 使用者）：agy 沒有非互動的額度指令，原始 API 要 Google 權杖（不碰）。
+// Antigravity 額度（2026-11-23 使用者 #140）：agy 沒有非互動的額度指令，原始 API 要 Google 權杖（不碰）。
 // 做法：在隱藏終端機（node-pty）開 agy → Esc 關歡迎訊息 → /usage → 解析「Models & Quota」畫面 → 離開。
 // 不送任何訊息給模型、不花額度；一次約 20 秒，背景每 5 分鐘一次，送訊給 Antigravity 後也更新。
 import { killPty } from "../util/pty-kill.mjs";
@@ -7,6 +7,7 @@ import path from "node:path";
 import os from "node:os";
 import fs from "node:fs";
 import { agyExePath, workRoot } from "../platform.mjs";
+import { homePaths } from "../paths.mjs";
 
 const require = createRequire(import.meta.url);
 const exePath = agyExePath;
@@ -68,7 +69,7 @@ export function readAgyQuota({ cwd = path.join(workRoot(), "HubInbox", "agy"), t
       clearTimeout(kill);
       const parsed = parseUsage(strip(buf));
       // 有視窗讀不到重置時間時，存下原始畫面供查格式（只留最後一次）
-      if (parsed.groups.some((x) => [x.weekly, x.fiveHour].some((w) => w && w.resetsAt == null))) { try { fs.writeFileSync(path.join(import.meta.dirname, "..", "..", "data", "agy-quota-lastscreen.txt"), strip(buf)); } catch {} }
+      if (parsed.groups.some((x) => [x.weekly, x.fiveHour].some((w) => w && w.resetsAt == null))) { try { fs.writeFileSync(path.join(homePaths().data, "agy-quota-lastscreen.txt"), strip(buf)); } catch {} }
       finish(parsed.groups.length ? { ...parsed, checkedAt: new Date().toISOString() } : { error: ok ? "看不懂 /usage 的畫面" : "沒讀到額度畫面", debug: process.env.AGY_QUOTA_DEBUG ? strip(buf).slice(-1500) : undefined });
     })().catch((e) => { clearTimeout(kill); finish({ error: e.message }); });
   });

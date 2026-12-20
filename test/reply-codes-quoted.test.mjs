@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { parseCodes, executionFromReply } from "../src/app/reply-codes.mjs";
 const state = (text) => executionFromReply({ text }).state;
 
-test("程式碼區塊與引用裡的控制碼不算數", () => {
+test("程式碼區塊與引用裡的控制碼不算數（#3275）", () => {
   assert.equal(state("格式：\n```\n🏁 執行：已完成\n```\n我還沒開始做"), "unknown");
   assert.equal(state("> 🏁 執行：已完成\n這是別人說的"), "unknown");
   assert.equal(state("🏁 執行：需要使用者處理\n範例：\n```\n🏁 執行：已完成\n```"), "needs-user");
