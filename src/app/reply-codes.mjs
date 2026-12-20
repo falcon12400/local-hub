@@ -18,7 +18,7 @@ export const REPLY_CODES = [
   {
     id: "memory",
     label: "記憶旗標",
-    re: /^[ \t>*-]*📝\s*(共用)?記憶[:：]\s*(.+?)\s*$/gmu,
+    re: /^[ \t*-]*📝[ \t]*(共用)?記憶[:：][ \t]*(.+?)[ \t\r]*$/gmu,
     values: null,
     required: true,
     providers: ["claude"],
@@ -34,7 +34,7 @@ export const REPLY_CODES = [
   {
     id: "status",
     label: "執行狀態",
-    re: /^[ \t>*-]*🏁\s*執行[:：]\s*(.+?)\s*$/gmu,
+    re: /^[ \t*-]*🏁[ \t]*執行[:：][ \t]*(.+?)[ \t\r]*$/gmu,
     values: ["進行中", "已完成", "需要使用者處理"],
     required: true,
     providers: ["claude", "codex", "agy"], // 三個系列共通的通知契約（使用者）；記憶旗標只給 Claude
@@ -53,11 +53,24 @@ export const REPLY_CODES = [
 export const codeById = (id) => REPLY_CODES.find((c) => c.id === id) || null;
 const appliesTo = (c, convId) => !convId || c.providers.some((p) => String(convId).startsWith(`${p}:`));
 
+// 拿掉「不是這則回覆自己寫的控制碼」的內容：程式碼區塊（範例）與 > 引用（別人的話）。沒收尾的區塊一路算到結尾。（平台測試 #3275）
+export function stripQuoted(text) {
+  const out = []; let fence = null;
+  for (const line of String(text || "").split("\n")) {
+    const m = line.match(/^[ \t]*(`{3,}|~{3,})/);
+    if (fence) { if (m && m[1][0] === fence[0] && m[1].length >= fence.length && line.trim() === m[1]) fence = null; continue; }
+    if (m) { fence = m[1]; continue; }
+    if (/^[ \t]*>/.test(line)) continue;
+    out.push(line);
+  }
+  return out.join("\n");
+}
+
 // 解析一則回覆：每種控制碼 → { present, values: [...], value（最後一個）, valid }
 export function parseCodes(text) {
-  const out = {};
+  const out = {}; const own = stripQuoted(text);
   for (const c of REPLY_CODES) {
-    const vals = [...String(text || "").matchAll(new RegExp(c.re.source, c.re.flags))].map((m) => m[m.length - 1].trim());
+    const vals = [...own.matchAll(new RegExp(c.re.source, c.re.flags))].map((m) => { const v = m[m.length - 1].trim(); return c.values ? v.replace(/[*。.\s]+$/u, "") : v; });
     const last = vals.length ? vals[vals.length - 1] : null;
     out[c.id] = { present: vals.length > 0, values: vals, value: last, valid: last == null ? false : !c.values || c.values.includes(last) };
   }

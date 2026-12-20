@@ -63,5 +63,7 @@ const norm = (s) => s.replace(/[\s️�\uD800-\uDFFF]|[\u{10000}-\u{10FFFF}]/gu
 // 輸入框的內容是不是這一行訊息？長訊息只看得到後半段，所以比對結尾
 export function boxHolds(box, line) {
   const b = norm(box || "");
-  return b.length >= 8 && norm(line).endsWith(b.slice(-30));
+  // 結尾的反斜線會被 Enter 吃掉變成換行，框裡看不到它，所以去掉再比一次
+  const l = norm(line);
+  return b.length >= 8 && (l.endsWith(b.slice(-30)) || l.replace(/\\+$/, "").endsWith(b.slice(-30)));
 }

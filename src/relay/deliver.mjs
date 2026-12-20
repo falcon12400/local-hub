@@ -11,6 +11,9 @@ import { killPty } from "../util/pty-kill.mjs";
 import { readInputBox, boxHolds, renderScreen } from "./input-box.mjs";
 import { WIN, findClaude, findCodexUnix, codexHomeDir } from "../platform.mjs";
 
+// Claude Code 的輸入框把「\\＋Enter」當成換行：訊息結尾是反斜線就不會送出，還會卡在框裡擋住後面所有訊息（2026-12-17 #3417）
+export const enterSafe = (line) => (line.endsWith("\\") ? `${line} ` : line);
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const claudeConfigDir = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude");
 
@@ -165,7 +168,7 @@ export async function claudeAttachSend(exe, jobId, line, opts = {}) {
       if (box) { step("輸入框有別的未送出文字，不打字"); await detach(); return { ok: false, blocked: "draft", steps }; }
     }
     const mark = dropped + text.length;
-    safeWrite(line);
+    safeWrite(enterSafe(line));
     await sleep(400);
     safeWrite("\r");
     step("已輸入並按 Enter");

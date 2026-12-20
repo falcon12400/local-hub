@@ -84,6 +84,7 @@ class MainActivity : ComponentActivity() {
                         links = s.links,
                         serverName = s.pairing?.serverName?.takeIf { it.isNotBlank() } ?: s.pairing?.baseUrl,
                         onOpenServers = { vm.openServerPicker(true) },
+                        onOpenMaintenance = { vm.openMaintenanceConsole(true) },
                     )
                 }
                 if (s.serverPickerOpen) com.localhub.app.ui.ServerPickerDialog(
@@ -114,7 +115,24 @@ class MainActivity : ComponentActivity() {
                     }
                     s.diagnosticsOpen -> {
                         BackHandler { vm.openDiagnostics(false) }
-                        com.localhub.app.ui.DiagnosticsScreen(s.diagnostics, vm::runDiagnostics, vm::uploadDiagnosticsReport, { vm.openDiagnostics(false) })
+                        com.localhub.app.ui.DiagnosticsScreen(
+                            s.diagnostics,
+                            vm::runDiagnostics,
+                            vm::runAutomaticConnectionTest,
+                            vm::uploadDiagnosticsReport,
+                            vm::openConnectionSimulation,
+                            vm::setGateProbeUrl,
+                            vm::probeGate,
+                            { vm.openDiagnostics(false) },
+                        )
+                    }
+                    s.connectionSimulationOpen -> {
+                        BackHandler { vm.closeConnectionSimulation() }
+                        com.localhub.app.ui.ConnectionSimulationScreen(s.connectionSimulation ?: com.localhub.app.ConnectionScenario.BUSY, vm::openConnectionSimulation, vm::closeConnectionSimulation)
+                    }
+                    s.maintenanceConsoleOpen -> {
+                        BackHandler { vm.openMaintenanceConsole(false) }
+                        com.localhub.app.ui.MaintenanceScreen(s.maintenanceSnapshot, s.maintenanceBusy, s.maintenance != null, vm::refreshMaintenanceStatus, vm::wakeRepairer, { vm.openMaintenanceConsole(false) })
                     }
                     s.quotaOpen -> {
                         BackHandler { vm.openQuota(false) }
@@ -143,6 +161,7 @@ class MainActivity : ComponentActivity() {
                             menu = menu,
                             sync = s.sync,
                             lastSyncAt = s.lastSyncAt,
+                            maintenance = s.maintenance,
                             onFresh = { vm.freshConversation(s.openConv!!) },
                             onExpedite = vm::expedite,
                             onCancelQueued = vm::cancelQueued,
@@ -157,6 +176,8 @@ class MainActivity : ComponentActivity() {
                             codexModels = s.codexModels,
                             onSetCodexModel = vm::setCodexModel,
                             onNeedCodexModels = vm::refreshCodexModels,
+                              codexEffortSupported = s.codexEffortV1,
+                              onSetCodexReasoningEffort = vm::setCodexReasoningEffort,
                             claudeModels = s.claudeModels,
                             onNeedClaudeModels = vm::refreshClaudeModels,
                             onStop = vm::stopConversation,

@@ -52,13 +52,29 @@ test("app gateway preserves identity headers while proxying to the private app A
 test("app gateway returns a retryable 503 when the private app API stalls", async () => {
   const core = http.createServer(() => {});
   const corePort = await listen(core);
-  const gateway = createAppGateway({ internalPort: corePort, timeoutMs: 30 });
+  const gateway = createAppGateway({ internalPort: corePort, timeoutMs: 30, slowRouteMs: 500 });
   const gatewayPort = await listen(gateway);
   try {
     const result = await request(gatewayPort);
     assert.equal(result.status, 503);
     assert.equal(result.headers["retry-after"], "2");
     assert.deepEqual(JSON.parse(result.body), { error: "platform-busy-retry" });
+  } finally {
+    await close(gateway);
+    await close(core);
+  }
+});
+
+test("代選視窗的請求比一般請求多等一些，慢一點也不會被當成失敗", async () => {
+  const core = http.createServer((req, res) => setTimeout(() => { res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify({ ok: true, path: req.url })); }, 120));
+  const corePort = await listen(core);
+  const gateway = createAppGateway({ internalPort: corePort, timeoutMs: 30, slowRouteMs: 1000 });
+  const gatewayPort = await listen(gateway);
+  try {
+    const slow = await request(gatewayPort, { path: "/app/v1/conversations/claude%3Ax/dialog/confirm" });
+    assert.equal(slow.status, 200, slow.body);
+    const normal = await request(gatewayPort, { path: "/app/v1/conversations" });
+    assert.equal(normal.status, 503);
   } finally {
     await close(gateway);
     await close(core);

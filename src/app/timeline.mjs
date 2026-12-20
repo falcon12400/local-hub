@@ -6,7 +6,7 @@
 import fs from "node:fs";
 import { transcriptPath } from "../lifecycle/transcript.mjs";
 import { rolloutPath } from "../codex/adapter.mjs";
-import { transcriptFile as agyTranscript, userRequestText } from "../agy/adapter.mjs";
+import { transcriptFile as agyTranscript, userRequestText, agyChain } from "../agy/adapter.mjs";
 import { cleanUser } from "../history.mjs";
 
 const CHUNK = 4 * 1024 * 1024;
@@ -134,6 +134,11 @@ CREATE TABLE IF NOT EXISTS tl_items (conv_id TEXT NOT NULL, seq INTEGER NOT NULL
   at TEXT, text TEXT NOT NULL, source TEXT, tool_count INTEGER NOT NULL DEFAULT 0, relay_id INTEGER, session TEXT, final INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (conv_id, seq), UNIQUE (conv_id, id));
 CREATE INDEX IF NOT EXISTS tl_relay ON tl_items (relay_id);
+-- 沒有這個，「這則代轉訊息在對話的第幾則」會走主鍵把整個對話的內文讀一遍（firstFinalAfterRelay 停頓 1.7–2.4 秒，使用者）
+CREATE INDEX IF NOT EXISTS tl_conv_relay ON tl_items (conv_id, relay_id, seq) WHERE relay_id IS NOT NULL;
+-- 對話清單每次都問「最後一則使用者訊息／最後一則結束回覆」；沒有這兩個索引要讀整個對話的內文，冷讀時卡住事件迴圈數秒（使用者）
+CREATE INDEX IF NOT EXISTS tl_last_user ON tl_items (conv_id, at) WHERE role = 'user' AND kind = 'text' AND at IS NOT NULL AND substr(ltrim(text), 1, 1) <> '<';
+CREATE INDEX IF NOT EXISTS tl_last_final ON tl_items (conv_id, seq) WHERE role = 'assistant' AND kind = 'text' AND final = 1;
 CREATE TABLE IF NOT EXISTS tl_turns (conv_id TEXT NOT NULL, session TEXT NOT NULL, turn_id TEXT NOT NULL,
   state TEXT NOT NULL, at TEXT, error TEXT, PRIMARY KEY (conv_id, session, turn_id));
 CREATE INDEX IF NOT EXISTS tl_turn_latest ON tl_turns (conv_id, at DESC);
@@ -315,6 +320,6 @@ export function rolloutFiles(threadId) {
 }
 
 export function agyFiles(id) {
-  const f = agyTranscript(id);
-  return f ? [{ key: id, file: f, provider: "antigravity" }] : [];
+  // 接續對話：舊紀錄在前、新紀錄在後
+  return agyChain(id).map((cid) => { const f = agyTranscript(cid); return f ? { key: cid, file: f, provider: "antigravity" } : null; }).filter(Boolean);
 }

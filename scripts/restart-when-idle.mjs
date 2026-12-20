@@ -103,12 +103,16 @@ async function main() {
   restartInitiated = true;
   process.kill(Number(health.pid));
   await new Promise((resolve) => setTimeout(resolve, 2_000));
-  const child = spawn(process.execPath, [path.join(root, "src", "cli.mjs"), "start"], {
+  const child = spawn(process.execPath, [path.join(root, "src", "cli.mjs"), "start", "--from", "安全重啟"], {
     detached: true, windowsHide: true, stdio: "ignore", cwd: root,
   });
   child.unref();
-  await new Promise((resolve) => setTimeout(resolve, 2_000));
-  const restarted = await api("/api/health");
+  // 剛啟動可能要幾分鐘才回應（也可能是排程先開了）：等到健康為止，不是 2 秒沒回就報失敗
+  let restarted = null;
+  for (const end = Date.now() + 300_000; !restarted; ) {
+    await new Promise((resolve) => setTimeout(resolve, 2_000));
+    restarted = await api("/api/health").catch((e) => { if (Date.now() > end) throw e; return null; });
+  }
   let notification = null;
   if (notifyConversation) {
     const key = fs.readFileSync(path.join(root, "data", "relay.key"), "utf8").trim();

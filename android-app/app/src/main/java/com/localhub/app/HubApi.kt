@@ -7,14 +7,26 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 
+/** 只接受 Gate 提供的 core;dur=<ms>，其他 Server-Timing 指標不影響診斷。 */
+internal fun parseServerTimingCoreMs(header: String?): Double? {
+    val core = header?.split(',')?.firstOrNull { it.trim().startsWith("core", ignoreCase = true) } ?: return null
+    return Regex("dur\\s*=\\s*([0-9]+(?:\\.[0-9]+)?)", RegexOption.IGNORE_CASE).find(core)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
+}
+
 /**
  * local-hub /app/v1 用戶端。只走 HTTPS（Tailscale Serve），不讀任何原始紀錄。
  * 同步呼叫，請在 IO 執行緒使用。
  */
-class HubApi(baseUrl: String, private val token: String?) {
+class HubApi(baseUrl: String, private val token: String?, private val requestObserver: ((RequestMetric) -> Unit)? = null) {
     private val base = baseUrl.trimEnd('/')
 
+    data class RequestMetric(val totalMs: Long, val coreMs: Double?, val httpStatus: Int?, val errorCode: String?, val diagnosticsUpload: Boolean)
+
     private fun request(method: String, path: String, body: JSONObject? = null, etag: String? = null): Triple<Int, JSONObject?, String?> {
+        val startedAt = System.nanoTime()
+        var httpStatus: Int? = null
+        var coreMs: Double? = null
+        var errorCode: String? = null
         val conn = try {
             (URL("$base$path").openConnection() as HttpURLConnection)
         } catch (e: Exception) {
@@ -28,23 +40,34 @@ class HubApi(baseUrl: String, private val token: String?) {
             conn.setRequestProperty("Accept", "application/json")
             token?.let { conn.setRequestProperty("Authorization", "Bearer $it") }
             etag?.let { conn.setRequestProperty("If-None-Match", it) }
+            // Watchdog 的寫入端點用這個 header 擋掉跨站表單；不是身分驗證。
+            if (path.startsWith("/maint/") && method != "GET") conn.setRequestProperty("X-Requested-With", "local-hub")
             if (body != null) {
                 conn.doOutput = true
                 conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
                 conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
             }
             val code = conn.responseCode
+            httpStatus = code
+            coreMs = parseServerTimingCoreMs(conn.getHeaderField("Server-Timing"))
             if (code == 304) return Triple(304, null, etag)
             val stream = if (code >= 400) conn.errorStream else conn.inputStream
             val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
             val json = if (text.isBlank()) null else try { JSONObject(text) } catch (_: Exception) { null }
             if (code >= 400) {
-                throw HubException(code, json?.optString("code") ?: "http", json?.optString("error")?.takeIf { it.isNotBlank() } ?: httpMeaning(code))
+                errorCode = json?.optString("code") ?: "http"
+                throw HubException(code, errorCode!!, json?.optString("error")?.takeIf { it.isNotBlank() } ?: httpMeaning(code), json)
             }
             return Triple(code, json, conn.getHeaderField("ETag"))
+        } catch (e: java.net.SocketTimeoutException) {
+            errorCode = "timeout"
+            throw HubException(0, "timeout", "平台請求逾時：${e.message}")
         } catch (e: IOException) {
+            errorCode = "network"
             throw HubException(0, "network", "連不到平台（手機的 Tailscale 有開嗎？）：${e.message}")
         } finally {
+            val totalMs = (System.nanoTime() - startedAt) / 1_000_000L
+            runCatching { requestObserver?.invoke(RequestMetric(totalMs, coreMs, httpStatus, errorCode, path == "/app/v1/diagnostics/reports")) }
             conn.disconnect()
         }
     }
@@ -52,6 +75,12 @@ class HubApi(baseUrl: String, private val token: String?) {
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8").replace("+", "%20")
 
     fun info(): JSONObject = request("GET", "/app/v1/info").second ?: JSONObject()
+
+    /** Gate／Watchdog 的唯讀維修快照。不依賴核心；僅在 Gate 接手入口後可用。 */
+    fun maintenanceStatus(): JSONObject = request("GET", "/maint/status").second ?: JSONObject()
+
+    /** 明確由使用者按下才叫醒 repairer；Watchdog 仍會套用自己的冷卻與 manifest 檢查。 */
+    fun wakeRepairer(): JSONObject = request("POST", "/maint/wake-repairer", JSONObject()).second ?: JSONObject()
 
     /** 診斷頁明確送出的、已去除訊息與憑證的連線紀錄。 */
     fun reportDiagnostics(report: JSONObject): String {
@@ -123,6 +152,15 @@ class HubApi(baseUrl: String, private val token: String?) {
         return parsePage(o)
     }
 
+    /** v1 增量同步；只在 /info 明確宣告 syncV1 的平台呼叫。 */
+    fun sync(cursor: SyncCursor? = null, limit: Int = 100): SyncPage {
+        val q = buildString {
+            append("?limit=").append(limit.coerceIn(1, 500))
+            cursor?.let { append("&epoch=").append(enc(it.epoch)).append("&after=").append(it.cursor) }
+        }
+        return parseSync(request("GET", "/app/v1/sync$q").second ?: JSONObject())
+    }
+
     fun send(convId: String, clientMessageId: String, text: String, fileIds: List<String> = emptyList()): SendResult {
         val body = JSONObject().put("clientMessageId", clientMessageId).put("text", text).put("wake", "auto")
         if (fileIds.isNotEmpty()) body.put("fileIds", org.json.JSONArray(fileIds))
@@ -156,6 +194,9 @@ class HubApi(baseUrl: String, private val token: String?) {
         request("POST", "/app/v1/conversations/${enc(convId)}/model", JSONObject().put("model", model.orEmpty()))
     }
     fun setCodexModel(convId: String, model: String) { request("POST", "/app/v1/conversations/${enc(convId)}/model", JSONObject().put("model", model)) }
+    fun setCodexReasoningEffort(convId: String, effort: String): String =
+        request("POST", "/app/v1/conversations/${enc(convId)}/reasoning-effort", JSONObject().put("effort", effort)).second
+            ?.optString("reasoningEffort", effort) ?: effort
 
     /** 已有的 Claude 對話開新對話（清掉上下文、讀工作紀錄接手） */
     fun fresh(convId: String): String = request("POST", "/app/v1/conversations/${enc(convId)}/fresh", JSONObject()).second?.optString("result") ?: ""
@@ -369,10 +410,52 @@ class HubApi(baseUrl: String, private val token: String?) {
 
     companion object {
         private const val MAX_MEDIA_BYTES = 25L * 1024 * 1024
+        /** 僅供測試頁探測 Gate；網址不會寫入配對、權杖也不會送出。 */
+        data class GateProbe(
+            val health: JSONObject?,
+            val maintenance: JSONObject?,
+            val error: String? = null,
+            val maintenanceError: String? = null,
+        )
+        fun probeGate(baseUrl: String): GateProbe {
+            val probe = HubApi(baseUrl, null)
+            return try {
+                val health = probe.request("GET", "/gate/health").second
+                val maintenanceResult = runCatching { probe.request("GET", "/maint/status").second }
+                GateProbe(health, maintenanceResult.getOrNull(), maintenanceError = maintenanceResult.exceptionOrNull()?.let { it.message ?: it.javaClass.simpleName })
+            } catch (e: Throwable) { GateProbe(null, null, e.message ?: e.javaClass.simpleName) }
+        }
         fun parsePage(o: JSONObject): MessagePage {
             val arr = o.optJSONArray("items")
             val items = if (arr == null) emptyList() else List(arr.length()) { Message.from(arr.getJSONObject(it)) }
             return MessagePage(items, o.optBoolean("hasMore", false), o.optString("nextCursor", ""), o.optString("prevCursor", ""))
+        }
+        fun parseSync(o: JSONObject): SyncPage {
+            val epoch = o.optString("epoch")
+            if (o.optBoolean("resetRequired", false)) return SyncPage(
+                resetRequired = true,
+                epoch = epoch,
+                baselineEventId = o.optLong("baselineEventId").takeIf { o.has("baselineEventId") },
+            )
+            val events = o.optJSONArray("events")?.let { a -> List(a.length()) { i ->
+                val event = a.getJSONObject(i)
+                val hasConversation = event.has("conversation")
+                SyncEvent(
+                    id = event.getLong("id"),
+                    kind = event.optString("kind"),
+                    conversationId = event.optString("conversationId"),
+                    item = event.optJSONObject("item")?.let(Message::from),
+                    conversation = event.optJSONObject("conversation")?.let(Conversation::from),
+                    conversationRemoved = hasConversation && event.isNull("conversation"),
+                )
+            } }.orEmpty()
+            return SyncPage(
+                resetRequired = false,
+                epoch = epoch,
+                nextCursor = o.optLong("nextCursor").takeIf { o.has("nextCursor") },
+                hasMore = o.optBoolean("hasMore", false),
+                events = events,
+            )
         }
     }
 }

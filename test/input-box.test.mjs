@@ -69,3 +69,13 @@ test("Mac 終端機的控制碼不算輸入框裡的字", () => {
   const raw = "\x1b[36;1H" + line + "\r\n❯ \r\n" + line + "\x1b[37;3H\x1b(B\x0f\x1b[>0q\x1b[>4;2m\x1bP+q544e\x1b\\";
   assert.equal(readInputBox(raw), "");
 });
+
+test("結尾是反斜線：打字時補空白，框裡少了反斜線仍認得出是平台的訊息", async () => {
+  const { enterSafe } = await import("../src/relay/deliver.mjs");
+  const { boxHolds } = await import("../src/relay/input-box.mjs");
+  const line = "[local-hub #3417] 只寫入 /smartfunTest/activities/p17-07/videos = [" + "\\";
+  assert.equal(enterSafe(line), line + " ");
+  assert.equal(enterSafe("一般訊息"), "一般訊息");
+  assert.ok(boxHolds(line.slice(0, -1) + "\n", line));
+  assert.ok(!boxHolds("使用者自己打到一半的另一段文字", line));
+});

@@ -6,6 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { killTree } from "../platform.mjs";
+import { agyCanonical } from "../agy/adapter.mjs";
 
 const LIVE = new Set(["queued", "running", "waiting"]);
 const FINAL = new Set(["completed", "failed", "stopped", "unconfirmed"]);
@@ -52,7 +53,7 @@ export function createJobRunner({ dataDir, logsDir = path.join(dataDir, "..", "l
     }
     if (touched) save();
   }
-  function list({ owner, activeOnly = false } = {}) { reconcileIfNeeded(); return db.jobs.filter((job) => !owner || job.owner === owner).filter((job) => !activeOnly || LIVE.has(job.state)).sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)).map(publicJob); }
+  function list({ owner, activeOnly = false } = {}) { reconcileIfNeeded(); return db.jobs.filter((job) => !owner || agyCanonical(job.owner) === agyCanonical(owner)).filter((job) => !activeOnly || LIVE.has(job.state)).sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)).map(publicJob); }
 
   function start({ owner, command, args = [], cwd, title, project, notify = true } = {}) {
     owner = String(owner || "").trim(); command = String(command || "").trim();

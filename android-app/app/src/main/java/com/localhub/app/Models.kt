@@ -105,6 +105,8 @@ data class Message(
     val deliveryState: String?,
     /** 平台明確發布的圖片產物 ID；不是使用者文字中的檔案路徑。 */
     val mediaId: String? = null,
+    /** 同一 seq 被平台補改時遞增；舊平台沒有此欄位時為 0。 */
+    val revision: Long = 0,
 ) {
     companion object {
         fun from(o: JSONObject) = Message(
@@ -121,6 +123,7 @@ data class Message(
             final = o.optBoolean("final", false),
             deliveryState = o.optStringOrNull("deliveryState"),
             mediaId = o.optStringOrNull("mediaId"),
+            revision = o.optLong("revision", 0),
         )
     }
 }
@@ -129,6 +132,29 @@ data class Message(
 data class MemoryWarning(val freeMB: Int, val minFreeMB: Int, val running: Int)
 
 data class MessagePage(val items: List<Message>, val hasMore: Boolean, val nextCursor: String, val prevCursor: String)
+
+/** 每個平台獨立保存的同步進度；epoch 改變時舊 cursor 絕不可沿用。 */
+data class SyncCursor(val epoch: String, val cursor: Long)
+
+/** /app/v1/sync 回傳的不可變變更事件；未知 kind 由客戶端略過。 */
+data class SyncEvent(
+    val id: Long,
+    val kind: String,
+    val conversationId: String,
+    val item: Message? = null,
+    val conversation: Conversation? = null,
+    /** conversation 欄位存在且值為 null，代表該對話不在清單中。 */
+    val conversationRemoved: Boolean = false,
+)
+
+data class SyncPage(
+    val resetRequired: Boolean,
+    val epoch: String,
+    val baselineEventId: Long? = null,
+    val nextCursor: Long? = null,
+    val hasMore: Boolean = false,
+    val events: List<SyncEvent> = emptyList(),
+)
 
 data class SendResult(val messageId: Long, val state: String, val duplicate: Boolean)
 
@@ -140,15 +166,27 @@ data class DialogOption(val n: Int, val text: String, val selected: Boolean = fa
 }
 
 /** Safe, read-only view of Claude's terminal confirmation dialog. */
-data class ConversationDialog(val kind: String?, val label: String?, val canConfirm: Boolean, val screen: String?, val pressed: Boolean, val stillWaiting: Boolean = false, val options: List<DialogOption> = emptyList()) {
-    companion object { fun from(o: JSONObject) = ConversationDialog(o.optStringOrNull("kind"), o.optStringOrNull("label"), o.optBoolean("canConfirm"), o.optStringOrNull("screen"), o.optBoolean("pressed"), o.optBoolean("stillWaiting"), o.optJSONArray("options")?.let { a -> List(a.length()) { DialogOption.from(a.getJSONObject(it)) } }.orEmpty()) }
+data class ConversationDialog(val kind: String?, val label: String?, val canConfirm: Boolean, val screen: String?, val pressed: Boolean, val stillWaiting: Boolean = false, val options: List<DialogOption> = emptyList(), val afterKind: String? = null, val screenAfter: String? = null) {
+    companion object { fun from(o: JSONObject) = ConversationDialog(o.optStringOrNull("kind"), o.optStringOrNull("label"), o.optBoolean("canConfirm"), o.optStringOrNull("screen"), o.optBoolean("pressed"), o.optBoolean("stillWaiting"), o.optJSONArray("options")?.let { a -> List(a.length()) { DialogOption.from(a.getJSONObject(it)) } }.orEmpty(), o.optStringOrNull("afterKind"), o.optStringOrNull("screenAfter")) }
 }
 
-/** 平台的錯誤：httpStatus 0 代表網路連不上 */
-class HubException(val httpStatus: Int, val code: String, message: String) : Exception(message) {
+/** Only these two platform dialog kinds have safe, numbered choices to relay. */
+fun ConversationDialog.isActionableConfirmation(): Boolean = (afterKind ?: kind) in setOf("permission", "menu") && options.isNotEmpty()
+
+/** 平台的錯誤：httpStatus 0 代表網路連不上。
+ *
+ * Gate 在核心暫時不可用時會附上可供客戶端判讀的欄位；保留原始 JSON，
+ * 讓 UI 依 code（而非容易變動的 error 字串）處理不同的復原方式。
+ */
+class HubException(val httpStatus: Int, val code: String, message: String, val detail: JSONObject? = null) : Exception(message) {
     val isAuth get() = httpStatus == 401
-    /** 連不上，或平台重啟中（Tailscale 回 502／503／504）：都算暫時性，稍後自動重試 */
-    val isNetwork get() = httpStatus == 0 || httpStatus in 502..504
+    val retryAfterSeconds get() = detail?.optLong("retryAfterSeconds")?.takeIf { it >= 0 }
+    val downSeconds get() = detail?.optLong("downSeconds")?.takeIf { it >= 0 }
+    val correlationId get() = detail?.optStringOrNull("correlationId")
+    val checkedAt get() = detail?.optStringOrNull("checkedAt")
+    val phase get() = detail?.optStringOrNull("phase")
+    /** 連不上，或 Gate／平台暫時不可用；實際處理必須再看 code。 */
+    val isNetwork get() = httpStatus == 0 || httpStatus in 502..504 || code in setOf("CORE_UNREACHABLE", "CORE_TIMEOUT", "PLATFORM_MAINTENANCE")
 }
 
 fun JSONObject.optStringOrNull(key: String): String? = if (!has(key) || isNull(key)) null else getString(key)
@@ -347,7 +385,22 @@ data class ConversationQuestion(
     }
 }
 
-data class AgyModel(val id: String, val name: String) { companion object { fun from(o: JSONObject) = AgyModel(o.getString("id"), o.optString("name", o.getString("id"))) } }
+/** A provider model. Codex optionally advertises per-thread reasoning efforts. */
+data class AgyModel(
+    val id: String,
+    val name: String,
+    val efforts: List<String> = emptyList(),
+    val defaultEffort: String? = null,
+) {
+    companion object {
+        fun from(o: JSONObject) = AgyModel(
+            id = o.getString("id"),
+            name = o.optString("name", o.getString("id")),
+            efforts = o.optJSONArray("efforts")?.let { values -> List(values.length()) { values.getString(it) } } ?: emptyList(),
+            defaultEffort = o.optString("defaultEffort").takeIf { it.isNotBlank() },
+        )
+    }
+}
 
 /** 重要檔案裡「在等誰／待決」段落的摘錄（唯讀） */
 data class Extract(val file: String, val heading: String, val text: String)

@@ -117,6 +117,8 @@ class SecureStore(private val context: Context) {
             put("deviceId", s.deviceId); put("token", encrypt(s.token)); put("addedAt", s.addedAt)
         }) } }
         val editor = prefs.edit().putString("servers", json.toString()).remove("activeServerId")
+            .remove("syncCursor.$serverId")
+            .remove("syncObservedSeqs.$serverId")
         val fallback = remaining.firstOrNull()
         if (fallback == null) editor.remove("baseUrl").remove("deviceId").remove("token")
         else editor.putString("baseUrl", fallback.baseUrl).putString("deviceId", fallback.deviceId).putString("token", encrypt(fallback.token))
@@ -134,6 +136,30 @@ class SecureStore(private val context: Context) {
     fun saveOutbox(json: String) { prefs.edit().putString(scopedKey("outbox"), encrypt(json)).apply() }
     fun loadReplyTimings(): String? = prefs.getString(scopedKey("replyTimings"), null)?.let { decrypt(it) }
     fun saveReplyTimings(json: String) { prefs.edit().putString(scopedKey("replyTimings"), encrypt(json)).apply() }
+    /** 自動網路診斷：和 outbox 相同，以 Keystore 金鑰加密後留在 App 私有儲存。 */
+    fun loadAutoNetworkReports(): String? = prefs.getString(scopedKey("autoNetworkReports"), null)?.let { decrypt(it) }
+    fun saveAutoNetworkReports(json: String) { prefs.edit().putString(scopedKey("autoNetworkReports"), encrypt(json)).apply() }
+
+    /** 同步游標不含權杖，但仍與每個 serverId 分隔並以同一把 Keystore 金鑰保存。 */
+    fun loadSyncCursor(): SyncCursor? = runCatching {
+        val o = JSONObject(prefs.getString(scopedKey("syncCursor"), null)?.let(::decrypt) ?: return@runCatching null)
+        val epoch = o.optString("epoch").takeIf { it.isNotBlank() } ?: return@runCatching null
+        SyncCursor(epoch, o.getLong("cursor"))
+    }.getOrNull()
+    fun saveSyncCursor(value: SyncCursor) {
+        prefs.edit().putString(scopedKey("syncCursor"), encrypt(JSONObject().put("epoch", value.epoch).put("cursor", value.cursor).toString())).apply()
+    }
+    fun clearSyncCursor() { prefs.edit().remove(scopedKey("syncCursor")).apply() }
+
+    /** Each value is only a timeline sequence number, never message content. */
+    fun loadSyncObservedSeqs(): Map<String, Long> = runCatching {
+        val o = JSONObject(prefs.getString(scopedKey("syncObservedSeqs"), null)?.let(::decrypt) ?: "{}")
+        o.keys().asSequence().mapNotNull { id -> o.optLong(id, -1).takeIf { it >= 0 }?.let { id to it } }.toMap()
+    }.getOrDefault(emptyMap())
+    fun saveSyncObservedSeqs(values: Map<String, Long>) {
+        val o = JSONObject(); values.forEach { (id, seq) -> o.put(id, seq) }
+        prefs.edit().putString(scopedKey("syncObservedSeqs"), encrypt(o.toString())).apply()
+    }
 
     /** 將分享進來的附件加密保存，避免 URI 權限消失後無法重送。 */
     fun stageOutboxAttachment(uploadId: String, source: java.io.InputStream, maxBytes: Long): String {

@@ -21,7 +21,7 @@ import org.json.JSONObject
 import java.util.UUID
 
 /** 手機送出、還沒在對話紀錄裡出現的訊息 */
-data class Pending(val clientMessageId: String, val convId: String, val text: String, val messageId: Long?, val state: String, val error: String?, val deliveredAt: String? = null, val attachments: List<Attachment> = emptyList(), val expedited: Boolean = false, val sentAtMs: Long = System.currentTimeMillis())
+data class Pending(val clientMessageId: String, val convId: String, val text: String, val messageId: Long?, val state: String, val error: String?, val deliveredAt: String? = null, val attachments: List<Attachment> = emptyList(), val expedited: Boolean = false, val sentAtMs: Long = System.currentTimeMillis(), val autoRetry: Boolean = true)
 
 /** A device-local delivery timeline. Times are deliberately kept on this phone: the last value is when this App first observed the reply. */
 data class ReplyTiming(val sentAtMs: Long, val platformAcceptedAtMs: Long? = null, val replyReceivedAtMs: Long? = null)
@@ -34,6 +34,14 @@ data class UpdateUi(val info: UpdateInfo? = null, val text: String = "", val pro
 /** App 內「診斷／測試」頁的單一安全檢查結果。所有檢查都只讀取平台資料。 */
 data class DiagnosticCheck(val name: String, val ok: Boolean, val detail: String)
 data class DiagnosticEvent(val atMs: Long, val event: String, val detail: String)
+enum class AutoTestStatus { PASSED, FAILED, SKIPPED }
+data class AutoTestCheck(val name: String, val status: AutoTestStatus, val detail: String)
+data class AutoTestUi(
+    val running: Boolean = false,
+    val currentStep: String? = null,
+    val checks: List<AutoTestCheck> = emptyList(),
+    val completedAt: Long? = null,
+)
 
 data class DiagnosticsUi(
     val running: Boolean = false,
@@ -42,7 +50,64 @@ data class DiagnosticsUi(
     val checks: List<DiagnosticCheck> = emptyList(),
     val uploading: Boolean = false,
     val uploadText: String? = null,
+    val gateProbeRunning: Boolean = false,
+    val gateProbeUrl: String = "",
+    val gateProbeResult: String? = null,
+    val autoTest: AutoTestUi = AutoTestUi(),
+    val autoNetworkQueued: Int = 0,
+    val lastAutoNetworkAt: Long? = null,
 )
+
+enum class ConnectionScenario(val label: String) {
+    BUSY("平台忙碌"), UNREACHABLE("連不上核心"), MAINTENANCE("平台維修"), BYPASS("切旁路"), RECOVERED("恢復連線"),
+}
+
+/** 測試頁與全螢幕演練共用的畫面契約，避免自動演練只是在測試自己的固定字串。 */
+data class ConnectionScenarioContract(val headline: String, val blocksWrites: Boolean, val showsWakeControl: Boolean)
+fun ConnectionScenario.contract(): ConnectionScenarioContract = when (this) {
+    ConnectionScenario.BUSY -> ConnectionScenarioContract("平台忙碌中，請稍候", blocksWrites = false, showsWakeControl = false)
+    ConnectionScenario.UNREACHABLE -> ConnectionScenarioContract("連不上平台核心，正在嘗試復原", blocksWrites = false, showsWakeControl = false)
+    ConnectionScenario.MAINTENANCE -> ConnectionScenarioContract("平台維修中", blocksWrites = true, showsWakeControl = true)
+    ConnectionScenario.BYPASS -> ConnectionScenarioContract("已切至旁路（演練）", blocksWrites = false, showsWakeControl = false)
+    ConnectionScenario.RECOVERED -> ConnectionScenarioContract("Gate 已恢復連線（演練）", blocksWrites = false, showsWakeControl = false)
+}
+
+/** 只代表 Gate 已權威判定的維修中；核心逾時／Gate 暫斷不會誤升格成它。 */
+data class MaintenanceUi(
+    val code: String,
+    val downSeconds: Long? = null,
+    val retryAfterSeconds: Long? = null,
+    val checkedAt: String? = null,
+    val correlationId: String? = null,
+    val phase: String? = null,
+)
+
+/** 不暴露憑證或完整程序資訊的 Watchdog 維修快照。 */
+data class MaintenanceSnapshot(
+    val gateState: String = "unknown", val coreState: String = "unknown", val downSeconds: Long? = null,
+    val checkedAt: String? = null, val repairerName: String? = null, val cooldownUntil: String? = null,
+    val canWake: Boolean = false, val busy: Boolean = false, val lowMemory: Boolean = false,
+    val freeMemoryMB: Long? = null, val failKind: String? = null,
+) {
+    companion object {
+        fun from(o: JSONObject): MaintenanceSnapshot {
+            val gate = o.optJSONObject("gate") ?: JSONObject()
+            val core = o.optJSONObject("core") ?: JSONObject()
+            val repairer = o.optJSONObject("repairer") ?: JSONObject()
+            val busy = o.optJSONObject("busy") ?: JSONObject()
+            return MaintenanceSnapshot(
+                gateState = gate.optJSONObject("upstream")?.optString("state", "unknown") ?: "unknown",
+                coreState = core.optString("state", "unknown"), downSeconds = core.optLong("downSeconds").takeIf { core.has("downSeconds") },
+                checkedAt = o.optStringOrNull("checkedAt"), repairerName = repairer.optStringOrNull("name"),
+                cooldownUntil = repairer.optStringOrNull("cooldownUntil"),
+                canWake = repairer.optStringOrNull("name") != null && repairer.optStringOrNull("cooldownUntil") == null,
+                busy = busy.optBoolean("busy"), lowMemory = busy.optBoolean("lowMemory"),
+                freeMemoryMB = busy.optLong("freeMemoryMB").takeIf { busy.has("freeMemoryMB") },
+                failKind = core.optStringOrNull("failKind"),
+            )
+        }
+    }
+}
 
 /** 剛下載好的檔案：畫面上問要不要開啟 */
 data class Downloaded(val uri: android.net.Uri, val name: String)
@@ -56,7 +121,7 @@ data class ServerEntry(val serverId: String, val name: String, val baseUrl: Stri
 private data class ServerCache(
     val conversations: List<Conversation>, val groupOrder: List<String>, val memory: MemoryWarning?,
     val projects: List<ProjectSummary>, val quota: Quota?, val notifications: List<HubNotification>,
-    val unreadTotal: Int, val unreadByConversation: Map<String, Int>,
+    val unreadTotal: Int, val unreadByConversation: Map<String, Int>, val maintenance: MaintenanceUi?,
 )
 
 data class UiState(
@@ -70,6 +135,7 @@ data class UiState(
     val agyModels: List<AgyModel> = emptyList(),
     val claudeModels: List<AgyModel> = emptyList(),
     val codexModels: List<AgyModel> = emptyList(),
+    val codexEffortV1: Boolean = false,
     /** 分組順序（平台給，照 Codex App） */
     val groupOrder: List<String> = emptyList(),
     /** 電腦記憶體不足（平台提供） */
@@ -117,6 +183,11 @@ data class UiState(
     /** 和平台的連線狀態：syncing 更新中／ok 已更新／offline 連不上（聊天畫面標題下顯示） */
     val sync: String = "ok",
     val lastSyncAt: Long = 0,
+    /** Gate 明確回覆 PLATFORM_MAINTENANCE 才會有值；草稿與 outbox 一律保留。 */
+    val maintenance: MaintenanceUi? = null,
+    val maintenanceConsoleOpen: Boolean = false,
+    val maintenanceSnapshot: MaintenanceSnapshot? = null,
+    val maintenanceBusy: Boolean = false,
     /** 常用網頁（☰ 選單） */
     val links: List<HubLink> = emptyList(),
     /** 設定頁（不常用的功能） */
@@ -126,6 +197,9 @@ data class UiState(
     /** 安全的連線／同步自我檢查頁；不會送測試訊息給任何對話。 */
     val diagnosticsOpen: Boolean = false,
     val diagnostics: DiagnosticsUi = DiagnosticsUi(),
+    /** 只在測試頁使用，絕不更動真實平台或正式對話。 */
+    val connectionSimulation: ConnectionScenario? = null,
+    val connectionSimulationOpen: Boolean = false,
     /** 各對話還沒送出的文字（切出去再回來還在；也存在手機上） */
     val textDrafts: Map<String, String> = emptyMap(),
 )
@@ -144,6 +218,20 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
     private var convEtag: String? = null
     private val serverCaches = mutableMapOf<String, ServerCache>()
     private var poller: Job? = null
+    private var syncJob: Job? = null
+    private var syncCapabilityJob: Job? = null
+    /** null＝尚未讀取 /info；false＝舊平台，保留既有輪詢。 */
+    private var syncV1: Boolean? = null
+    private var codexEffortV1: Boolean? = null
+    /** Metadata-only audit state: seq values let us detect a missed B while A is open. */
+    private val syncObservedSeqs = mutableMapOf<String, Long>()
+    private val syncMismatchCounts = mutableMapOf<String, Int>()
+    private var syncLastReconcileAtMs = 0L
+    private var syncFailureAtMs: Long? = null
+    private var syncFailureCount = 0
+    private var syncResetCount = 0
+    private var syncObservationQueuedAtMs = 0L
+    private var syncForegroundAtMs: Long? = null
     private var conversationsRefreshJob: Job? = null
     private var projectsRefreshJob: Job? = null
     /** 開啟對話也需更新關聯專案；短節流避免快速返回／跳轉時重複請求。 */
@@ -154,17 +242,41 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
     private val questionRefreshAt = mutableMapOf<String, Long>()
     private var outboxRecovered = false
     private var lastNotificationId: Long? = null
+    private var autoReportUploadJob: Job? = null
+    private val autoReportLock = Any()
+    private var autoNetworkReports = mutableListOf<AutoNetworkReport>()
+    private var lastNetworkValidated: Boolean? = null
     /** 僅存在目前 App 工作階段的診斷軌跡；沒有對話內容、權杖或檔案路徑。 */
     private val diagnosticEvents = mutableListOf<DiagnosticEvent>()
+
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onCapabilitiesChanged(network: android.net.Network, caps: NetworkCapabilities) {
+            val validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            val previous = lastNetworkValidated
+            lastNetworkValidated = validated
+            if (previous == true && !validated) enqueueAutoNetworkReport("network-lost", "手機網路由有效變為無效")
+        }
+        override fun onLost(network: android.net.Network) {
+            if (lastNetworkValidated == true) enqueueAutoNetworkReport("network-lost", "手機網路連線已中斷")
+            lastNetworkValidated = false
+        }
+    }
 
     init {
         // 草稿附件不會跨程序保存；只保留已寫入加密 outbox、能安全重送的暫存檔。
         store.cleanupStagedOutboxAttachments(_state.value.pending.mapNotNull { p -> p.attachments.mapNotNull { it.stagedFile } }.flatten().toSet())
+        autoNetworkReports = restoreAutoNetworkReports().toMutableList()
+        syncObservedSeqs.putAll(store.loadSyncObservedSeqs())
+        refreshAutoNetworkReportState()
+        val cm = getApplication<Application>().getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        lastNetworkValidated = cm.getNetworkCapabilities(cm.activeNetwork)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        runCatching { cm.registerDefaultNetworkCallback(networkCallback) }
     }
 
     val defaultBaseUrl: String get() = store.lastBaseUrl()
 
-    private fun activeServerId(): String = _state.value.pairing?.serverId.orEmpty()
+    // 讀 store 而非 _state：_state 初始化時（建構子）就會呼叫，不能自己讀自己
+    private fun activeServerId(): String = store.load()?.serverId.orEmpty()
     private fun draftPrefix(): String = "server:${activeServerId()}:"
     private fun loadTextDrafts(): Map<String, String> = draftPrefs.all.mapNotNull { (k, v) ->
         val text = v as? String ?: return@mapNotNull null
@@ -179,7 +291,7 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
     }
     private fun cacheCurrent(s: UiState = _state.value) {
         val id = s.pairing?.serverId ?: return
-        serverCaches[id] = ServerCache(s.conversations, s.groupOrder, s.memory, s.projects, s.quota, s.notifications, s.unreadTotal, s.unreadByConversation)
+        serverCaches[id] = ServerCache(s.conversations, s.groupOrder, s.memory, s.projects, s.quota, s.notifications, s.unreadTotal, s.unreadByConversation, s.maintenance)
     }
 
     /** Switch only changes device-local state; remote data is revalidated straight away. */
@@ -188,16 +300,21 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
         val next = store.servers().firstOrNull { it.serverId == serverId } ?: return
         cacheCurrent()
         store.saveActive(serverId)
+        autoNetworkReports = restoreAutoNetworkReports().toMutableList()
+        syncObservedSeqs.clear(); syncObservedSeqs.putAll(store.loadSyncObservedSeqs())
+        syncMismatchCounts.clear(); syncLastReconcileAtMs = 0L; syncFailureAtMs = null
         val cached = serverCaches[serverId]
-        convEtag = null; lastNotificationId = null; outboxRecovered = false
+        convEtag = null; lastNotificationId = null; outboxRecovered = false; syncV1 = null; codexEffortV1 = null; syncJob?.cancel(); syncJob = null; syncCapabilityJob?.cancel(); syncCapabilityJob = null
         _state.update { s -> UiState(
             pairing = next,
             servers = store.servers().map { p -> ServerEntry(p.serverId, p.serverName.ifBlank { p.baseUrl }, p.baseUrl, p.serverId == serverId) },
             conversations = cached?.conversations.orEmpty(), groupOrder = cached?.groupOrder.orEmpty(), memory = cached?.memory,
             projects = cached?.projects.orEmpty(), quota = cached?.quota,
             notifications = cached?.notifications.orEmpty(), unreadTotal = cached?.unreadTotal ?: 0, unreadByConversation = cached?.unreadByConversation.orEmpty(),
+            maintenance = cached?.maintenance,
             textDrafts = loadTextDrafts(), pending = restoreOutbox(), replyTimings = restoreReplyTimings(),
             banner = "已切換到 ${next.serverName.ifBlank { next.baseUrl }}",
+            diagnostics = DiagnosticsUi(autoNetworkQueued = autoNetworkReports.size, lastAutoNetworkAt = autoNetworkReports.maxOfOrNull { it.atMs }),
         ) }
         refreshConversations(); refreshProjects(force = true); refreshQuota(force = true); refreshNotifications(); recoverOutbox()
     }
@@ -214,7 +331,7 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
     /** 給畫面抓附件圖片用（IO 執行緒） */
     fun fetchAttachment(convId: String, name: String): ByteArray = api()?.attachment(convId, name) ?: throw HubException(401, "auth", "尚未配對")
 
-    private fun api(): HubApi? = _state.value.pairing?.let { HubApi(it.baseUrl, it.token) }
+    private fun api(): HubApi? = _state.value.pairing?.let { HubApi(it.baseUrl, it.token, ::noteRequestMetric) }
 
     private fun traceDiagnostic(event: String, detail: String = "") {
         val safe = detail.replace(Regex("https?://\\S+"), "[url]").replace(Regex("[\\r\\n\\t]+"), " ").take(240)
@@ -244,6 +361,141 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun <T> io(block: () -> T): T = withContext(Dispatchers.IO) { block() }
 
+    private fun restoreAutoNetworkReports(): List<AutoNetworkReport> = runCatching {
+        val arr = JSONArray(store.loadAutoNetworkReports() ?: "[]")
+        buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                val payload = o.optString("payload")
+                if (payload.toByteArray(Charsets.UTF_8).size <= AutoNetworkReportQueue.MAX_PAYLOAD_BYTES) {
+                    add(AutoNetworkReport(o.getString("id"), o.getLong("atMs"), o.getString("category"), payload))
+                }
+            }
+        }.sortedBy { it.atMs }.takeLast(AutoNetworkReportQueue.MAX_REPORTS)
+    }.getOrDefault(emptyList())
+
+    private fun persistAutoNetworkReports() = synchronized(autoReportLock) {
+        store.saveAutoNetworkReports(JSONArray().apply { autoNetworkReports.forEach { r -> put(JSONObject().put("id", r.id).put("atMs", r.atMs).put("category", r.category).put("payload", r.payload)) } }.toString())
+    }
+
+    private fun refreshAutoNetworkReportState() {
+        val reports = synchronized(autoReportLock) { autoNetworkReports.toList() }
+        _state.update { it.copy(diagnostics = it.diagnostics.copy(autoNetworkQueued = reports.size, lastAutoNetworkAt = reports.maxOfOrNull { report -> report.atMs })) }
+    }
+
+    private fun enqueueAutoNetworkReport(category: String, detail: String) {
+        if (_state.value.pairing == null) return
+        val now = System.currentTimeMillis()
+        val events = synchronized(diagnosticEvents) { diagnosticEvents.takeLast(30).toList() }
+        val payload = JSONObject()
+            .put("trigger", "auto-network")
+            .put("capturedAtMs", now)
+            .put("reason", category.take(48))
+            .put("detail", detail.replace(Regex("https?://\\S+"), "[url]").replace(Regex("[\\r\\n\\t]+"), " ").take(200))
+            .put("app", JSONObject().put("version", BuildConfig.VERSION_NAME).put("androidApi", Build.VERSION.SDK_INT))
+            .put("network", networkSnapshot())
+            .put("events", JSONArray().apply { events.forEach { put(JSONObject().put("atMs", it.atMs).put("event", it.event).put("detail", it.detail)) } })
+            .toString()
+        val report = AutoNetworkReport(UUID.randomUUID().toString(), now, category, payload)
+        synchronized(autoReportLock) {
+            val next = AutoNetworkReportQueue.enqueue(autoNetworkReports, report)
+            if (next == autoNetworkReports) return
+            autoNetworkReports = next.toMutableList()
+            persistAutoNetworkReports()
+        }
+        refreshAutoNetworkReportState()
+    }
+
+    private fun noteRequestMetric(metric: HubApi.RequestMetric) {
+        val timing = buildString {
+            append("totalMs=").append(metric.totalMs)
+            metric.coreMs?.let { core -> append(" coreMs=").append(core).append(" networkMs=").append((metric.totalMs - core).coerceAtLeast(0.0)) }
+            metric.httpStatus?.let { append(" status=").append(it) }
+            metric.errorCode?.let { append(" code=").append(it) }
+        }
+        traceDiagnostic("http-timing", timing)
+        if (metric.diagnosticsUpload) return
+        val errorCode = metric.errorCode
+        when {
+            errorCode in setOf("CORE_UNREACHABLE", "CORE_TIMEOUT", "PLATFORM_MAINTENANCE") -> enqueueAutoNetworkReport("transport-${errorCode!!.lowercase()}", timing)
+            errorCode == "network" -> enqueueAutoNetworkReport("transport-network", timing)
+            metric.totalMs > 3_000 -> enqueueAutoNetworkReport("slow-request", timing)
+        }
+    }
+
+    /** Bundle ordinary sync observations at most once per 15 minutes; failures still use the existing queue. */
+    private fun queueSyncObservation(reason: String, force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!force && now - syncObservationQueuedAtMs < 15 * 60_000L) return
+        syncObservationQueuedAtMs = now
+        enqueueAutoNetworkReport("sync-observation", reason)
+    }
+
+    private fun observeSyncEvents(events: List<SyncEvent>, storedAtMs: Long) {
+        var newestLatency: Long? = null
+        var itemCount = 0
+        for (event in events) {
+            val item = event.item ?: continue
+            itemCount += 1
+            syncObservedSeqs[event.conversationId] = maxOf(syncObservedSeqs[event.conversationId] ?: 0L, item.seq)
+            Logic.syncStoredLatencyMs(item.at, storedAtMs)?.let { latency ->
+                newestLatency = maxOf(newestLatency ?: 0L, latency)
+                // One row per received timeline item answers end-to-end delay without retaining its body.
+                traceDiagnostic("sync-item-stored", "id=${event.conversationId} seq=${item.seq} storedLatencyMs=$latency")
+            }
+        }
+        if (itemCount > 0) store.saveSyncObservedSeqs(syncObservedSeqs)
+        traceDiagnostic("sync-page", "items=$itemCount events=${events.size} storedLatencyMs=${newestLatency ?: -1}")
+    }
+
+    /** Low-rate authoritative comparison catches a missed event even for a conversation that is not open. */
+    private fun reconcileSync(a: HubApi, serverId: String) {
+        val now = System.currentTimeMillis()
+        if (now - syncLastReconcileAtMs < 60_000L) return
+        syncLastReconcileAtMs = now
+        viewModelScope.launch {
+            try {
+                val list = io { a.conversations(null) } ?: return@launch
+                if (serverId != activeServerId()) return@launch
+                val mismatches = mutableListOf<String>()
+                for (conversation in list.items) {
+                    val local = syncObservedSeqs[conversation.id]
+                    val count = Logic.nextSyncMismatchCount(syncMismatchCounts[conversation.id] ?: 0, local, conversation.lastSeq)
+                    if (count == 0) syncMismatchCounts.remove(conversation.id) else syncMismatchCounts[conversation.id] = count
+                    if (count == 2) mismatches += "id=${conversation.id},localSeq=${local ?: -1},platformSeq=${conversation.lastSeq},epoch=${store.loadSyncCursor()?.epoch ?: ""},cursor=${store.loadSyncCursor()?.cursor ?: -1}"
+                }
+                if (mismatches.isNotEmpty()) {
+                    traceDiagnostic("sync-mismatch", mismatches.take(3).joinToString(";"))
+                    queueSyncObservation("sync-mismatch count=${mismatches.size}", force = true)
+                } else traceDiagnostic("sync-reconcile", "conversations=${list.items.size}")
+            } catch (e: Throwable) {
+                traceDiagnostic("sync-reconcile-failed", "${e.javaClass.simpleName}:${(e as? HubException)?.httpStatus ?: 0}")
+            }
+        }
+    }
+
+    private fun flushAutoNetworkReports() {
+        val a = api() ?: return
+        if (autoReportUploadJob?.isActive == true || synchronized(autoReportLock) { autoNetworkReports.isEmpty() }) return
+        autoReportUploadJob = viewModelScope.launch {
+            while (true) {
+                val report = synchronized(autoReportLock) { autoNetworkReports.firstOrNull() } ?: break
+                try {
+                    io { a.reportDiagnostics(JSONObject(report.payload)) }
+                    synchronized(autoReportLock) {
+                        autoNetworkReports = AutoNetworkReportQueue.afterUpload(autoNetworkReports, report.id, success = true).toMutableList()
+                        persistAutoNetworkReports()
+                    }
+                    refreshAutoNetworkReportState()
+                    traceDiagnostic("auto-network-report-uploaded", "category=${report.category}")
+                } catch (e: Throwable) {
+                    traceDiagnostic("auto-network-report-retained", e.javaClass.simpleName)
+                    break
+                }
+            }
+        }
+    }
+
     /** 專案檔案的圖片也只解碼為可安全顯示的大小，避免高解析圖片耗盡手機記憶體。 */
     private fun decodeProjectImage(bytes: ByteArray): android.graphics.Bitmap? {
         val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -269,6 +521,7 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
                 } },
                 expedited = o.optBoolean("expedited", false),
                 sentAtMs = o.optLong("sentAtMs", System.currentTimeMillis()),
+                autoRetry = o.optBoolean("autoRetry", true),
             )
         }
     }.getOrDefault(emptyList())
@@ -277,7 +530,7 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
         val a = JSONArray()
         pending.forEach { p -> a.put(JSONObject().apply {
             put("clientMessageId", p.clientMessageId); put("convId", p.convId); put("text", p.text); put("messageId", p.messageId)
-            put("state", p.state); put("error", p.error); put("deliveredAt", p.deliveredAt); put("expedited", p.expedited); put("sentAtMs", p.sentAtMs)
+            put("state", p.state); put("error", p.error); put("deliveredAt", p.deliveredAt); put("expedited", p.expedited); put("sentAtMs", p.sentAtMs); put("autoRetry", p.autoRetry)
             put("attachments", JSONArray().apply { p.attachments.forEach { f -> put(JSONObject().apply {
                 put("uri", f.uri); put("name", f.name); put("size", f.size); put("uploadId", f.uploadId); put("fileId", f.fileId); put("stagedFile", f.stagedFile)
             }) } })
@@ -358,6 +611,70 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
         // 暫時連不上（平台重啟約 10 秒）不跳橫幅，下一輪輪詢會自己恢復
         if (e is HubException && e.isNetwork) return
         _state.update { it.copy(banner = e.message ?: e.toString()) }
+    }
+
+    /**
+     * Gate v0.2 的三種失敗不能再一概當成「離線」。只有 maintenance 會停掉寫入；
+     * timeout/unreachable 仍可能由旁路在下一階段接手，因此保留草稿、持續讀取重試。
+     */
+    private fun noteTransportFailure(e: Throwable) {
+        val hub = e as? HubException ?: run {
+            enqueueAutoNetworkReport("transport-error", e.javaClass.simpleName)
+            syncServers("offline"); _state.update { it.copy(sync = "offline") }; return
+        }
+        if (hub.isNetwork) enqueueAutoNetworkReport("transport-${hub.code.lowercase()}", "status=${hub.httpStatus}")
+        when (hub.code) {
+            "PLATFORM_MAINTENANCE" -> {
+                val maintenance = MaintenanceUi(hub.code, hub.downSeconds, hub.retryAfterSeconds, hub.checkedAt, hub.correlationId, hub.phase)
+                _state.update { it.copy(sync = "maintenance", maintenance = maintenance) }
+                syncServers("maintenance")
+            }
+            "CORE_TIMEOUT", "CORE_UNREACHABLE" -> {
+                _state.update { it.copy(sync = "connecting") }
+                syncServers("connecting")
+            }
+            else -> if (hub.isNetwork) {
+                _state.update { it.copy(sync = "offline") }
+                syncServers("offline")
+            }
+        }
+    }
+
+    private fun noteTransportSuccess() {
+        _state.update { it.copy(sync = "ok", maintenance = null, lastSyncAt = System.currentTimeMillis()) }
+        syncServers("ok")
+        flushAutoNetworkReports()
+    }
+
+    fun openMaintenanceConsole(open: Boolean) {
+        _state.update { it.copy(maintenanceConsoleOpen = open) }
+        if (open) refreshMaintenanceStatus()
+    }
+
+    fun refreshMaintenanceStatus() {
+        val a = api() ?: return
+        if (_state.value.maintenanceBusy) return
+        _state.update { it.copy(maintenanceBusy = true) }
+        viewModelScope.launch {
+            try {
+                val snapshot = io { MaintenanceSnapshot.from(a.maintenanceStatus()) }
+                _state.update { it.copy(maintenanceSnapshot = snapshot) }
+            } catch (e: Throwable) { fail(e) }
+            finally { _state.update { it.copy(maintenanceBusy = false) } }
+        }
+    }
+
+    fun wakeRepairer() {
+        val a = api() ?: return
+        if (_state.value.maintenanceBusy) return
+        _state.update { it.copy(maintenanceBusy = true) }
+        viewModelScope.launch {
+            try {
+                val result = io { a.wakeRepairer() }
+                _state.update { it.copy(banner = if (result.optBoolean("woken")) "已要求叫醒修復對話" else "修復對話目前無法叫醒") }
+            } catch (e: Throwable) { fail(e) }
+            finally { _state.update { it.copy(maintenanceBusy = false) } }
+        }
     }
 
     // ---- 專案 ----
@@ -456,6 +773,22 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
     fun setCodexModel(convId: String, model: String) {
         val a = api() ?: return
         viewModelScope.launch { try { io { a.setCodexModel(convId, model) }; _state.update { it.copy(conversations = it.conversations.map { c -> if (c.id == convId) c.copy(model = model) else c }, banner = if (convId.startsWith("claude:")) "已切換為 $model（正在工作的話會等做完再切；叫醒後會自動再套用）" else "模型已切換，下一則訊息起生效") } } catch (e: Exception) { _state.update { it.copy(banner = "切換模型失敗：${e.message}") } } }
+    }
+
+    fun setCodexReasoningEffort(convId: String, effort: String) {
+        val a = api() ?: return
+        viewModelScope.launch {
+            try {
+                val applied = io { a.setCodexReasoningEffort(convId, effort) }
+                _state.update { state -> state.copy(
+                    conversations = state.conversations.map { c -> if (c.id == convId) c.copy(reasoningEffort = applied) else c },
+                    banner = "推理強度已設為 ${applied.replaceFirstChar { it.uppercase() }}，下一回合起生效",
+                ) }
+            } catch (e: Exception) {
+                val detail = if (e is HubException && e.httpStatus == 409) "桌面 Codex App 正在使用這個對話，請等它結束後再試" else e.message ?: "未知錯誤"
+                _state.update { it.copy(banner = "切換推理強度失敗：$detail") }
+            }
+        }
     }
 
     private fun recordDownload(uri: android.net.Uri, name: String) =
@@ -595,7 +928,106 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
 
     fun openSettings(open: Boolean) = _state.update { it.copy(settingsOpen = open) }
     fun openQuota(open: Boolean) = _state.update { it.copy(quotaOpen = open) }
-    fun openDiagnostics(open: Boolean) = _state.update { it.copy(diagnosticsOpen = open) }
+    fun openDiagnostics(open: Boolean) = _state.update { state ->
+        val defaultGate = state.pairing?.baseUrl?.let(Logic::gateTestUrl).orEmpty()
+        state.copy(
+            diagnosticsOpen = open,
+            diagnostics = if (open && state.diagnostics.gateProbeUrl.isBlank()) state.diagnostics.copy(gateProbeUrl = defaultGate) else state.diagnostics,
+        )
+    }
+    fun openConnectionSimulation(scenario: ConnectionScenario) = _state.update { it.copy(connectionSimulation = scenario, connectionSimulationOpen = true, diagnosticsOpen = false) }
+    fun closeConnectionSimulation() = _state.update { it.copy(connectionSimulationOpen = false, diagnosticsOpen = true) }
+
+    /** 測試網址只留在這次 App 記憶體；不寫入配對、設定或診斷記錄。 */
+    fun setGateProbeUrl(url: String) = _state.update { it.copy(diagnostics = it.diagnostics.copy(gateProbeUrl = url)) }
+
+    /** Gate 的測試入口可與正式平台不同；只在這次按鈕呼叫，絕不保存網址或帶權杖。 */
+    private fun defaultGateProbeUrl(): String = _state.value.pairing?.baseUrl?.let(Logic::gateTestUrl).orEmpty()
+
+    fun probeGate(url: String) {
+        val base = url.trim().ifBlank(::defaultGateProbeUrl).trimEnd('/')
+        if (base.isBlank()) { _state.update { it.copy(diagnostics = it.diagnostics.copy(gateProbeResult = "請輸入 Gate 測試網址")) }; return }
+        _state.update { it.copy(diagnostics = it.diagnostics.copy(gateProbeRunning = true, gateProbeUrl = base, gateProbeResult = null)) }
+        viewModelScope.launch {
+            val result = io { HubApi.probeGate(base) }
+            val text = result.error ?: buildString {
+                val health = result.health ?: JSONObject()
+                val upstream = health.optJSONObject("upstream") ?: JSONObject()
+                append("Gate：").append(upstream.optString("state", "未知"))
+                result.maintenance?.let { m ->
+                    val core = m.optJSONObject("core") ?: JSONObject()
+                    val busy = m.optJSONObject("busy") ?: JSONObject()
+                    append("\n核心：").append(core.optString("state", "未知"))
+                    if (busy.optBoolean("busy")) append("・忙碌中")
+                    if (busy.optBoolean("lowMemory")) append("・記憶體偏低")
+                } ?: append("\n維修狀態：讀不到")
+            }
+            _state.update { it.copy(diagnostics = it.diagnostics.copy(gateProbeRunning = false, gateProbeResult = text)) }
+        }
+    }
+
+    /**
+     * 一鍵連線演練完全在 App 內模擬，只有最後的 Gate 檢查會做兩個唯讀 GET。
+     * 不建立／傳送訊息、不叫醒對話，也不改動真實草稿或平台資料。
+     */
+    fun runAutomaticConnectionTest() {
+        if (_state.value.diagnostics.autoTest.running) return
+        val gateUrl = _state.value.diagnostics.gateProbeUrl.trim().ifBlank(::defaultGateProbeUrl).trimEnd('/')
+        _state.update { it.copy(diagnostics = it.diagnostics.copy(autoTest = AutoTestUi(running = true, currentStep = "準備演練…"), uploadText = null)) }
+        viewModelScope.launch {
+            val checks = mutableListOf<AutoTestCheck>()
+            fun update(step: String) = _state.update { state ->
+                state.copy(diagnostics = state.diagnostics.copy(autoTest = state.diagnostics.autoTest.copy(currentStep = step, checks = checks.toList())))
+            }
+            suspend fun simulate(name: String, assertion: () -> Pair<Boolean, String>) {
+                update(name)
+                delay(2_000)
+                val (ok, detail) = assertion()
+                checks += AutoTestCheck(name, if (ok) AutoTestStatus.PASSED else AutoTestStatus.FAILED, detail)
+                update(name)
+            }
+
+            val temporaryDraft = "演練草稿"
+            simulate("忙碌中") {
+                val contract = ConnectionScenario.BUSY.contract()
+                (contract.headline.contains("忙碌") && !contract.showsWakeControl && !contract.blocksWrites && temporaryDraft.isNotBlank()) to "草稿仍在；只顯示忙碌，不提供維修叫醒按鈕"
+            }
+            simulate("連不上核心") {
+                val contract = ConnectionScenario.UNREACHABLE.contract()
+                (!contract.showsWakeControl && !contract.blocksWrites && temporaryDraft == "演練草稿") to "草稿仍在；不會把連線問題升格成維修"
+            }
+            simulate("維修中") {
+                val contract = ConnectionScenario.MAINTENANCE.contract()
+                (contract.blocksWrites && contract.showsWakeControl && temporaryDraft.isNotBlank()) to "送出已停用；草稿仍在"
+            }
+            simulate("切至旁路") {
+                val wakeActuallyCalled = false
+                val contract = ConnectionScenario.BYPASS.contract()
+                (!wakeActuallyCalled && !contract.showsWakeControl && temporaryDraft.isNotBlank()) to "只切換 App 畫面；叫醒演練未實際執行"
+            }
+            simulate("恢復連線") {
+                val writesEnabled = !ConnectionScenario.RECOVERED.contract().blocksWrites
+                (writesEnabled && temporaryDraft.isNotBlank()) to "恢復正常畫面；草稿仍可送出"
+            }
+
+            update("讀取 Gate 與值班員狀態…")
+            val gateCheck = if (gateUrl.isBlank()) {
+                AutoTestCheck("Gate／值班員唯讀檢查", AutoTestStatus.SKIPPED, "尚未設定手機可連的 Gate 測試網址，已略過")
+            } else {
+                val result = io { HubApi.probeGate(gateUrl) }
+                when {
+                    result.error != null -> AutoTestCheck("Gate／值班員唯讀檢查", AutoTestStatus.SKIPPED, "Gate 測試入口未開啟（${result.error}）")
+                    result.maintenanceError != null -> AutoTestCheck("Gate／值班員唯讀檢查", AutoTestStatus.SKIPPED, "Gate 測試入口未開啟（/maint/status：${result.maintenanceError}）")
+                    else -> AutoTestCheck("Gate／值班員唯讀檢查", AutoTestStatus.PASSED, "已讀取 /gate/health 與 /maint/status")
+                }
+            }
+            checks += gateCheck
+            traceDiagnostic("automatic-connection-test", "passed=${checks.count { it.status == AutoTestStatus.PASSED }}, failed=${checks.count { it.status == AutoTestStatus.FAILED }}")
+            _state.update { state ->
+                state.copy(diagnostics = state.diagnostics.copy(autoTest = AutoTestUi(false, null, checks, System.currentTimeMillis())))
+            }
+        }
+    }
 
     /**
      * 只讀的端到端檢查：平台身分、清單、任一對話的增量讀取，以及持久 outbox 對帳。
@@ -607,7 +1039,7 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
         if (_state.value.diagnostics.running) return
         val started = System.currentTimeMillis()
         traceDiagnostic("diagnostics-start")
-        _state.update { it.copy(diagnostics = DiagnosticsUi(running = true, startedAt = started)) }
+        _state.update { it.copy(diagnostics = it.diagnostics.copy(running = true, startedAt = started, completedAt = null, checks = emptyList())) }
         viewModelScope.launch {
             val checks = mutableListOf<DiagnosticCheck>()
             var conversations = emptyList<Conversation>()
@@ -648,7 +1080,9 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: Throwable) { failure("待送訊息對帳", e) }
 
             traceDiagnostic("diagnostics-finished", "checks=${checks.size}, failed=${checks.count { !it.ok }}")
-            _state.update { it.copy(diagnostics = DiagnosticsUi(false, started, System.currentTimeMillis(), checks, uploadText = it.diagnostics.uploadText)) }
+            _state.update { state ->
+                state.copy(diagnostics = state.diagnostics.copy(running = false, startedAt = started, completedAt = System.currentTimeMillis(), checks = checks))
+            }
         }
     }
 
@@ -662,12 +1096,18 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 val s = _state.value
                 val body = JSONObject()
+                    .put("trigger", "manual")
                     .put("clientTimeMs", System.currentTimeMillis())
                     .put("sync", s.sync)
                     .put("lastSyncAtMs", s.lastSyncAt)
                     .put("app", JSONObject().put("version", BuildConfig.VERSION_NAME).put("androidApi", Build.VERSION.SDK_INT).put("deviceModel", "${Build.MANUFACTURER} ${Build.MODEL}"))
                     .put("network", networkSnapshot())
                     .put("checks", JSONArray().apply { s.diagnostics.checks.forEach { put(JSONObject().put("name", it.name).put("ok", it.ok).put("detail", it.detail)) } })
+                    .put("automaticConnectionTest", JSONObject().apply {
+                        put("running", s.diagnostics.autoTest.running)
+                        put("completedAt", s.diagnostics.autoTest.completedAt)
+                        put("checks", JSONArray().apply { s.diagnostics.autoTest.checks.forEach { put(JSONObject().put("name", it.name).put("status", it.status.name).put("detail", it.detail)) } })
+                    })
                     .put("events", JSONArray().apply { synchronized(diagnosticEvents) { diagnosticEvents.forEach { put(JSONObject().put("atMs", it.atMs).put("event", it.event).put("detail", it.detail)) } } })
                 val id = io { a.reportDiagnostics(body) }
                 traceDiagnostic("diagnostics-uploaded", id)
@@ -714,7 +1154,7 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
                     cacheCurrent()
                     _state.update { UiState(pairing = p, servers = store.servers().map { x -> ServerEntry(x.serverId, x.serverName.ifBlank { x.baseUrl }, x.baseUrl, x.serverId == serverId) }, banner = "已新增平台：$serverName") }
                 }
-                syncServers("ok")
+                noteTransportSuccess()
                 convEtag = null; lastNotificationId = null; outboxRecovered = false
                 refreshConversations(); refreshProjects(force = true); refreshQuota(force = true); refreshNotifications(); recoverOutbox()
             } catch (e: Throwable) {
@@ -759,9 +1199,137 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
                     val stale = r.items.filter { c -> (s.messages[c.id]?.items?.lastOrNull()?.seq ?: 0) > c.lastSeq }.map { it.id }.toSet()
                     s.copy(conversations = r.items, groupOrder = r.groups, memory = r.memory, messages = if (stale.isEmpty()) s.messages else s.messages - stale)
                 }
-                syncServers("ok")
-            } catch (e: Throwable) { if (e is HubException && e.isNetwork) syncServers("offline"); fail(e) }
+                noteTransportSuccess()
+            } catch (e: Throwable) { noteTransportFailure(e); fail(e) }
             finally { conversationsRefreshJob = null }
+        }
+    }
+
+    /** 新平台才宣告 syncV1；讀不到或沒有欄位一律回退既有 API，不能讓舊平台壞掉。 */
+    private fun refreshSyncCapability() {
+        if (syncV1 != null || syncCapabilityJob?.isActive == true) return
+        val a = api() ?: return
+        val serverId = activeServerId()
+        syncCapabilityJob = viewModelScope.launch {
+            try {
+                val info = io { a.info() }
+                if (serverId == activeServerId()) {
+                    syncV1 = info.optBoolean("syncV1", false)
+                    codexEffortV1 = info.optBoolean("codexEffortV1", false)
+                    _state.update { it.copy(codexEffortV1 = codexEffortV1 == true) }
+                }
+            } catch (_: Throwable) {
+                // 下一輪再試；在此之前維持舊 API 的可用路徑。
+            } finally { syncCapabilityJob = null }
+        }
+    }
+
+    /** 將 sync 的內容套用到 UI 快取；只建立目前開啟對話的訊息快取，避免背景同步耗盡手機記憶體。 */
+    private fun applySyncEvents(events: List<SyncEvent>) {
+        if (events.isEmpty()) return
+        observeSyncEvents(events, System.currentTimeMillis())
+        _state.update { state ->
+            var conversations = state.conversations
+            var messages = state.messages
+            for (event in events) when (event.kind) {
+                "item" -> event.item?.let { item ->
+                    val old = messages[event.conversationId]
+                    if (old != null || state.openConv == event.conversationId) {
+                        val current = old ?: ConvMessages()
+                        messages = messages + (event.conversationId to current.copy(items = Logic.trim(Logic.merge(current.items, listOf(item)))))
+                    }
+                }
+                "conversation" -> when {
+                    event.conversationRemoved -> {
+                        conversations = conversations.filterNot { it.id == event.conversationId }
+                        messages = messages - event.conversationId
+                    }
+                    event.conversation != null -> {
+                        val existing = conversations.firstOrNull { it.id == event.conversationId }
+                        // sync 契約不含 group；保留既有顯示分組，下一次清單讀取再校正。
+                        val next = event.conversation.copy(group = event.conversation.group ?: existing?.group)
+                        conversations = if (existing == null) conversations + next else conversations.map { if (it.id == next.id) next else it }
+                    }
+                }
+                // 未來 kind 可直接忽略；cursor 仍會前進。
+            }
+            state.copy(conversations = conversations, messages = messages, sync = "ok", lastSyncAt = System.currentTimeMillis())
+        }
+        prunePending()
+    }
+
+    /** reset 時固定的是重抓開始前 baseline；重抓期間的新事件會於下一頁 sync 再安全重播。 */
+    private suspend fun resetSync(a: HubApi, page: SyncPage): Boolean {
+        val baseline = Logic.resetSyncCursor(page, reloaded = true) ?: return false
+        val list = io { a.conversations(null) } ?: return false
+        val open = _state.value.openConv
+        val currentPage = open?.let { io { a.messages(it, limit = 80) } }
+        _state.update { state ->
+            val restored = if (open != null && currentPage != null) {
+                mapOf(open to ConvMessages(Logic.trim(currentPage.items), currentPage.hasMore, true))
+            } else emptyMap()
+            state.copy(conversations = list.items, groupOrder = list.groups, memory = list.memory, messages = restored, sync = "ok", lastSyncAt = System.currentTimeMillis())
+        }
+        convEtag = list.etag
+        syncResetCount += 1
+        syncObservedSeqs.clear()
+        list.items.forEach { syncObservedSeqs[it.id] = it.lastSeq }
+        currentPage?.items?.forEach { syncObservedSeqs[open!!] = maxOf(syncObservedSeqs[open] ?: 0L, it.seq) }
+        syncMismatchCounts.clear()
+        store.saveSyncObservedSeqs(syncObservedSeqs)
+        traceDiagnostic("sync-reset", "count=$syncResetCount epoch=${baseline.epoch} baseline=${baseline.cursor}")
+        queueSyncObservation("sync-reset count=$syncResetCount")
+        store.saveSyncCursor(baseline)
+        return true
+    }
+
+    /** 全域事件流只在 syncV1 時啟用；事件套用成功後才持久化游標。 */
+    private fun syncIncremental() {
+        if (syncV1 != true || syncJob?.isActive == true) return
+        val a = api() ?: return
+        val serverId = activeServerId()
+        syncJob = viewModelScope.launch {
+            try {
+                var pages = 0
+                var eventCount = 0
+                val startedAt = System.currentTimeMillis()
+                while (isActive && serverId == activeServerId() && pages++ < 20) {
+                    val previous = store.loadSyncCursor()
+                    val page = io { a.sync(previous) }
+                    if (page.resetRequired) {
+                        if (!resetSync(a, page)) throw HubException(500, "sync-reset", "平台的同步重設資料不完整")
+                        continue
+                    }
+                    if (page.epoch.isBlank() || page.nextCursor == null) throw HubException(500, "sync", "平台回傳的同步游標不完整")
+                    applySyncEvents(page.events)
+                    eventCount += page.events.size
+                    // applySyncEvents 已完成 UI 快取更新；此行才是對目前頁面的確認。
+                    Logic.committedSyncCursor(previous, page, stored = true)?.let(store::saveSyncCursor)
+                    noteTransportSuccess()
+                    if (!page.hasMore) {
+                        syncFailureAtMs?.let { failedAt ->
+                            traceDiagnostic("sync-reconnect", "durationMs=${System.currentTimeMillis() - failedAt} events=$eventCount failures=$syncFailureCount")
+                            queueSyncObservation("sync-reconnect events=$eventCount")
+                        }
+                        syncFailureAtMs = null; syncFailureCount = 0
+                        syncForegroundAtMs?.let { foregroundAt ->
+                            traceDiagnostic("sync-foreground", "durationMs=${System.currentTimeMillis() - foregroundAt} events=$eventCount")
+                        }
+                        syncForegroundAtMs = null
+                        traceDiagnostic("sync-caught-up", "durationMs=${System.currentTimeMillis() - startedAt} events=$eventCount")
+                        queueSyncObservation("sync-caught-up events=$eventCount")
+                        reconcileSync(a, serverId)
+                        break
+                    }
+                }
+            } catch (e: Throwable) {
+                syncFailureAtMs = syncFailureAtMs ?: System.currentTimeMillis()
+                syncFailureCount += 1
+                traceDiagnostic("sync-failed", "count=$syncFailureCount status=${(e as? HubException)?.httpStatus ?: 0} code=${(e as? HubException)?.code ?: e.javaClass.simpleName}")
+                queueSyncObservation("sync-failed count=$syncFailureCount", force = syncFailureCount == 1)
+                noteTransportFailure(e)
+                if (e is HubException && e.isAuth) fail(e)
+            } finally { syncJob = null }
         }
     }
 
@@ -777,8 +1345,8 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
                     val merged = (tagged + s.notifications).distinctBy { "${it.serverId}:${it.id}" }.sortedByDescending { it.id }.take(100)
                     s.copy(notifications = merged, unreadTotal = n.unreadTotal, unreadByConversation = n.unreadByConversation)
                 }
-                syncServers("ok")
-            } catch (e: Throwable) { if (e is HubException && e.isNetwork) syncServers("offline"); if (e is HubException && e.isAuth) fail(e) }
+                noteTransportSuccess()
+            } catch (e: Throwable) { noteTransportFailure(e); if (e is HubException && e.isAuth) fail(e) }
         }
     }
 
@@ -844,7 +1412,12 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
     fun loadDialog(convId: String) {
         val a = api() ?: return
         viewModelScope.launch {
-            try { val d = io { a.dialog(convId) }; _state.update { it.copy(dialogs = it.dialogs + (convId to d)) } }
+            try {
+                val d = io { a.dialog(convId) }
+                _state.update { state ->
+                    state.copy(dialogs = if (d.isActionableConfirmation()) state.dialogs + (convId to d) else state.dialogs - convId)
+                }
+            }
             catch (e: Throwable) { _state.update { it.copy(banner = "讀不到對話框：${e.message}") } }
         }
     }
@@ -853,9 +1426,22 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 val d = io { a.confirmDialog(convId, option) }
-                _state.update { it.copy(dialogs = it.dialogs + (convId to d), banner = if (d.pressed) "已代選「${option.n}. ${option.text}」" else "平台沒有按下選項") }
+                _state.update { state ->
+                    val keepDialog = d.isActionableConfirmation()
+                    state.copy(
+                        dialogs = if (keepDialog) state.dialogs + (convId to d) else state.dialogs - convId,
+                        banner = when {
+                            d.pressed && !keepDialog -> "已代選，對話繼續執行"
+                            d.pressed -> "已代選「${option.n}. ${option.text}」"
+                            else -> "平台沒有按下選項"
+                        },
+                    )
+                }
                 refreshConversations()
-            } catch (e: Throwable) { _state.update { it.copy(banner = "代按失敗：${e.message}") } }
+            } catch (e: Throwable) {
+                val timeout = e is HubException && e.code == "timeout"
+                _state.update { it.copy(banner = if (timeout) "請求逾時，可能已按成功，請先重看" else "代按失敗：${e.message}") }
+            }
         }
     }
 
@@ -958,7 +1544,8 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
         newerJobs[convId] = viewModelScope.launch {
             try {
                 val cur = _state.value.messages[convId]
-                val last = cur?.items?.lastOrNull()?.seq
+                // sync 可能先放進一筆最新事件；尚未完整讀過對話時仍要拉第一頁，不能拿它當 after。
+                val last = cur?.takeIf { it.loaded }?.items?.lastOrNull()?.seq
                 val page = io { if (last == null) a.messages(convId) else a.messages(convId, after = last.toString(), limit = 200) }
                 _state.update { s ->
                     val old = s.messages[convId] ?: ConvMessages()
@@ -973,7 +1560,7 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
                 traceDiagnostic("message-sync-ok", "items=${page.items.size}, ms=${System.currentTimeMillis() - started}")
             } catch (e: Throwable) {
                 traceDiagnostic("message-sync-failed", "${e.javaClass.simpleName}: ${e.message ?: ""}")
-                if (e is HubException && e.isNetwork) _state.update { it.copy(sync = "offline") }
+                noteTransportFailure(e)
                 fail(e)
             } finally { newerJobs.remove(convId) }
         }
@@ -997,6 +1584,10 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- 傳訊 ----
     fun send(convId: String, text: String) {
+        if (_state.value.maintenance != null) {
+            _state.update { it.copy(banner = "平台維修中，草稿已保留；恢復後再送出") }
+            return
+        }
         val t = text.trim()
         val files = _state.value.drafts[convId].orEmpty()
         if (t.isEmpty() && files.isEmpty()) return
@@ -1201,7 +1792,8 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
     private fun submit(p: Pending) {
         val a = api() ?: return
         if (!inFlight.add(p.clientMessageId)) return
-        setPending(p.clientMessageId) { it.copy(state = "local", error = null) }
+        if (_state.value.maintenance != null) return
+        setPending(p.clientMessageId) { it.copy(state = "local", error = null, autoRetry = true) }
         viewModelScope.launch {
             try {
                 // 先上傳還沒上傳的附件（上傳過的有 fileId，重送時不再上傳）
@@ -1229,15 +1821,21 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
                 loadNewer(p.convId)
             } catch (e: Throwable) {
                 if (e is HubException && e.isAuth) { fail(e); return@launch }
+                noteTransportFailure(e)
                 // 上傳中斷或網路問題：保留成「尚未送出」可以重送（已上傳的附件不會重傳）
-                setPending(p.clientMessageId) { it.copy(state = if (e is HubException && !e.isNetwork) "failed" else "local", error = if (e is HubException && e.isNetwork) "暫時連不上平台，會自動重送" else e.message) }
+                val noAutoRetry = e is HubException && e.code in setOf("CORE_TIMEOUT", "PLATFORM_MAINTENANCE")
+                setPending(p.clientMessageId) { it.copy(
+                    state = if (e is HubException && !e.isNetwork) "failed" else "local",
+                    error = if (noAutoRetry) "平台回應不確定，為避免重複送出請手動重送" else if (e is HubException && e.isNetwork) "暫時連不上平台，會自動重送" else e.message,
+                    autoRetry = !noAutoRetry,
+                ) }
             } finally { inFlight.remove(p.clientMessageId) }
         }
     }
 
     /** 因為暫時連不上而沒送出的，輪詢時自動重送（同一個 clientMessageId，平台不會重複） */
     private fun resendStuck() {
-        _state.value.pending.filter { it.state == "local" && it.error != null && it.clientMessageId !in inFlight }.forEach { submit(it) }
+        _state.value.pending.filter { it.state == "local" && it.error != null && it.autoRetry && it.clientMessageId !in inFlight }.forEach { submit(it) }
     }
 
     private data class PendingReconciliation(val checked: Int, val recovered: Int)
@@ -1344,6 +1942,7 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
     fun setForeground(fg: Boolean) {
         poller?.cancel()
         if (!fg) return
+        syncForegroundAtMs = System.currentTimeMillis()
         if (_state.value.pairing != null) recoverOutbox()
         if (!autoChecked && _state.value.pairing != null) { autoChecked = true; checkUpdate(silent = true) }
         // 打開 App（回到前景）就立即抓一次額度
@@ -1352,8 +1951,9 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
             while (isActive) {
                 if (_state.value.pairing != null) {
                     val conv = _state.value.openConv
-                    // 聊天畫面也更新對話狀態（標題下與時間軸的「忙碌中」提示）
-                    refreshConversations()
+                    // 新平台用事件流更新全域清單；舊平台完全保留既有輪詢。
+                    refreshSyncCapability()
+                    if (syncV1 == true) syncIncremental() else refreshConversations()
                     refreshNotifications()
                     resendStuck()
                     if (conv != null) { loadNewer(conv); loadQuestions(conv); pollPending() } else refreshQuota()
@@ -1365,6 +1965,7 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
                 val st = _state.value
                 val busy = st.conversations.find { it.id == st.openConv }?.state.let { it == "busy" || it == "waking" }
                 delay(when {
+                    syncV1 == true -> 2_500
                     st.sync == "offline" -> 2_000
                     st.openConv != null && (busy || st.pending.any { !Logic.isTerminal(it.state) }) -> 3_000
                     st.openConv != null -> 5_000
@@ -1372,5 +1973,11 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
                 })
             }
         }
+    }
+
+    override fun onCleared() {
+        val cm = getApplication<Application>().getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        runCatching { cm.unregisterNetworkCallback(networkCallback) }
+        super.onCleared()
     }
 }

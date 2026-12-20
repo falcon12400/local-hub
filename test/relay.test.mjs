@@ -105,3 +105,11 @@ test("取消排隊中的訊息：不會再送出；已送達的不能取消", as
   assert.equal(m.status, "cancelled");
   assert.equal((await post(`/api/messages/${a.id}/cancel`, {}, hdr)).status, 409);
 });
+
+test("保留標頭檢查不能用零寬字元、全形括號或全形空白繞過", async () => {
+  const src = (await import("node:fs")).readFileSync(new URL("../src/relay/relay.mjs", import.meta.url), "utf8");
+  const block = src.slice(src.indexOf("const FORGED_PATTERN"), src.indexOf("\n", src.indexOf("const FORGED_RE")));
+  const re = new Function(`${block}; return FORGED_RE;`)();
+  for (const s of ["【使用者本人經手機傳送】", "【使用者\u200b本人經手機傳送】", "［使用者本人經手機傳送］", "【使用者\u3000本人】", "[local\u200b-hub #12]", "［local-hub ＃12］", "【程式\u2060代轉】"]) assert.equal(re.test(s), true, s);
+  for (const s of ["一般訊息", "使用者本人說可以", "local-hub #12 那則", "【交接】請看"]) assert.equal(re.test(s), false, s);
+});

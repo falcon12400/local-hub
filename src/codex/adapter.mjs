@@ -89,7 +89,7 @@ export async function codexModels() {
   const s = openAppServer();
   try {
     const r = await s.call("model/list", { limit: 100 });
-    const items = (r.result?.data || []).filter((m) => !m.hidden && m.id).map((m) => ({ id: m.id, name: m.displayName || m.id, description: m.description || "", defaultEffort: m.defaultReasoningEffort || null }));
+    const items = (r.result?.data || []).filter((m) => !m.hidden && m.id).map((m) => ({ id: m.id, name: m.displayName || m.id, description: m.description || "", defaultEffort: m.defaultReasoningEffort || null, efforts: (m.supportedReasoningEfforts || []).map((e) => e.reasoningEffort).filter(Boolean) }));
     if (items.length) modelCache = { at: Date.now(), items };
     return items.length ? items : modelCache.items;
   } finally { await s.close(); }
@@ -110,20 +110,39 @@ export async function codexSetModel(threadId, model) {
   } finally { await s.close(); }
 }
 
+// 推理強度沒有 thread 層的設定 API，是 turn/start 的參數（這一輪與之後的回合）。
+// 這裡只檢查能不能設；值由平台記住，下一次平台送訊時帶上。平台自己的回合在跑時不必探測 writer。
+export async function codexCheckEffort(threadId, effort, model = null, { models = codexModels, open = openAppServer } = {}) {
+  const list = await models();
+  const known = model ? list.find((m) => m.id === model)?.efforts : [...new Set(list.flatMap((m) => m.efforts || []))];
+  if (!effort || (known?.length && !known.includes(effort))) return { ok: false, code: 400, error: `這個 Codex 模型不支援推理強度：${effort || "（空）"}` };
+  if (codexActive.has(threadId)) return { ok: true };
+  const s = open();
+  try {
+    const r = await s.call("thread/resume", { threadId });
+    if (r.error) return /active writer/i.test(r.error.message || "") ? { ok: false, code: 409, error: "這個 Codex 對話正在桌面 App 使用中；請在桌面 App 切換，或關閉該對話後再從平台切換" } : { ok: false, code: 502, error: `切換推理強度失敗：${r.error.message}` };
+    return { ok: true };
+  } finally { await s.close(); }
+}
+
 async function readRateLimits() {
   const s = openAppServer();
   try { const r = await s.call("account/rateLimits/read", {}); return r.error ? { error: r.error.message } : r.result; }
   finally { s.close(); }
 }
 
+// 找到的原始檔路徑記起來：每次都遞迴掃整個 sessions 樹會霸占事件迴圈（CPU 取樣：walk←readdir 約 0.7 秒）
+const rolloutFound = new Map();
 export function rolloutPath(threadId) {
+  const hit = rolloutFound.get(threadId);
+  if (hit && fs.existsSync(hit)) { const plain = plainRollout(hit); if (plain) return plain; }
   const root = path.join(CODEX_HOME, "sessions");
   const walk = (dir, depth) => {
     let ents = []; try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return null; }
     for (const e of ents.sort((a, b) => b.name.localeCompare(a.name))) {
       const p = path.join(dir, e.name);
       if (e.isDirectory() && depth < 3) { const f = walk(p, depth + 1); if (f) return f; }
-      else if (e.isFile() && e.name.includes(threadId) && /\.jsonl(\.zst)?$/i.test(e.name)) { const plain = plainRollout(p); if (plain) return plain; } // .zst 先解壓縮成快取的純文字檔
+      else if (e.isFile() && e.name.includes(threadId) && /\.jsonl(\.zst)?$/i.test(e.name)) { const plain = plainRollout(p); if (plain) { rolloutFound.set(threadId, p); return plain; } } // .zst 先解壓縮成快取的純文字檔
     }
     return null;
   };
@@ -191,7 +210,7 @@ export function codexQueueHas(threadId, marker, codexHome = codexHomeDir()) {
 // 平台自己（app-server）正在跑的 Codex 回合；重啟前檢查用（只記憶體內，hub 結束就消失）
 const codexActive = new Map();
 export const codexActiveTurns = () => [...codexActive.entries()].map(([threadId, v]) => ({ threadId, ...v }));
-export function codexSend(threadId, text, { waitMs = 180000, maxMs = 30 * 60000, model = null, onUpdate = () => {} } = {}) {
+export function codexSend(threadId, text, { waitMs = 180000, maxMs = 30 * 60000, model = null, effort = null, onUpdate = () => {} } = {}) {
   return new Promise((resolveFirst) => {
     withThreadLock(threadId, async () => {
       let done = null, turnId = null;
@@ -209,7 +228,8 @@ export function codexSend(threadId, text, { waitMs = 180000, maxMs = 30 * 60000,
         // override too on some app-server versions and can reset it to the default.
         const resumeArgs = { threadId };
         if (model) resumeArgs.model = model;
-        const rs = await s.call("thread/resume", resumeArgs);
+        // 紀錄上百 MB 的對話載入要超過 30 秒（2026-12-18 使用者：99 MB 的對話送訊失敗）
+        const rs = await s.call("thread/resume", resumeArgs, 180000);
         if (rs.error) {
           if (/active writer/i.test(rs.error.message || "")) {
             await s.close();
@@ -218,7 +238,7 @@ export function codexSend(threadId, text, { waitMs = 180000, maxMs = 30 * 60000,
           }
           return resolveFirst(finish({ ok: false, status: "failed", detail: `thread/resume 失敗：${rs.error.message}` }));
         }
-        const ts = await s.call("turn/start", { threadId, input: [{ type: "text", text }] }, 60000);
+        const ts = await s.call("turn/start", { threadId, input: [{ type: "text", text }], ...(effort ? { effort } : {}) }, 60000);
         if (ts.error) return resolveFirst(finish({ ok: false, status: "failed", detail: `turn/start 失敗：${ts.error.message}` }));
         turnId = ts.result?.turn?.id || null;
         const t0 = Date.now(); codexActive.set(threadId, { turnId, startedAt: new Date().toISOString() });

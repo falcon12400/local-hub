@@ -1,3 +1,4 @@
+import { stripQuoted } from "./reply-codes.mjs";
 // 專案記憶與共用記憶（2026-11-24 使用者）。
 // - 檔案：<root>\共用.md（所有 Claude 對話）、<root>\專案\<專案名>.md（每個專案一份）、<root>\變更紀錄.md、<root>\.history\（舊版備份）。
 //   root 由 app-config 的 memory.root 設定。
@@ -188,7 +189,7 @@ ${renderRules()}
 - 只根據提供的內容，不要猜。絕對不要寫密碼、權杖、金鑰、個人帳號等機密。
 - 新增的對話紀錄沒有值得記的事，就原樣回傳目前的記憶，changes 寫「無」。`;
 
-  const SIGNAL_RE = /^[ \t>*-]*📝\s*(共用)?記憶[:：]\s*(.+?)\s*$/gm;
+  const SIGNAL_RE = /^[ \t*-]*📝[ \t]*(共用)?記憶[:：][ \t]*(.+?)[ \t\r]*$/gm;
   const MERGE_PROMPT = `你是「記憶整理員」。stdin 有【目前的記憶】與【這次要加入的事項】（對話自己標記值得長期記住的）。把事項合併進記憶，只輸出一個 JSON 物件：
 {"memory": "<更新後整份記憶的 Markdown>", "changes": "<一句話說明改了什麼>"}
 規則：保留原本的標題與段落結構（專案記憶用「## 合作與分工」「## 決定與偏好」「## 限制與注意」「## 進行中」）；每條一行「- YYYY-MM-DD 內容」，日期用事項的日期；新事項和舊條目衝突時以新的為準（改寫或刪除舊的）；重複的合併；每條要能單獨看懂（寫清楚是誰、什麼事、為什麼）；最多 {MAX} 條；不要加入事項以外的猜測；不要寫機密。`;
@@ -264,7 +265,7 @@ ${renderRules()}
           after = it.seq;
           if (it.role !== "assistant" || it.kind !== "text" || !it.text) continue;
           let flagged = false;
-          for (const m of it.text.matchAll(SIGNAL_RE)) {
+          for (const m of stripQuoted(it.text).matchAll(SIGNAL_RE)) {
             flagged = true;
             const txt = m[2].trim();
             if (/^(無|沒有|none)[。.]?$/i.test(txt)) continue; // 「📝 記憶：無」＝這次沒有要記的

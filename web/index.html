@@ -34,6 +34,10 @@
       <button id="notify-btn" class="notify-btn" title="Notifications">🔔 <span id="notify-badge" class="hidden"></span></button>
       <div id="memory-warn" class="warn hidden"></div>
       <input id="filter" class="filter" placeholder="搜尋對話或專案">
+      <div id="conv-sort-mode" class="list-mode" aria-label="對話排序">
+        <button data-sort="recent" class="active">最近問的</button>
+        <button data-sort="busy">忙碌優先</button>
+      </div>
       <div id="conv-list-mode" class="list-mode">
         <button data-mode="recent" class="active">最近交辦</button>
         <button data-mode="group">平台分組</button>
@@ -49,10 +53,12 @@
           <div id="chat-project-actions" class="chat-project-actions hidden"></div>
           <button id="admin-btn" class="hidden" title="平台遇到卡住的對話時交給管理員處理">設為管理員</button>
           <button id="model-btn" class="hidden" title="切換模型">模型</button>
+          <button id="effort-btn" class="hidden" title="切換推理強度">用量</button>
           <button id="fresh-btn" class="hidden" title="清掉上下文，讀工作紀錄接手">開新</button>
         </header>
         <section id="chat-dialog" class="chat-dialog hidden" aria-live="polite"></section>
         <section id="chat-questions" class="chat-questions hidden" aria-live="polite"></section>
+        <section id="transport-banner" class="transport-banner hidden" aria-live="polite"></section>
         <div id="banner" class="banner hidden"></div>
         <div id="messages" class="messages"></div>
         <div id="attach-list" class="attach-list"></div>
@@ -86,6 +92,14 @@
   </form>
 </dialog>
 
+<dialog id="maintenance-dialog">
+  <form method="dialog">
+    <div class="file-head"><h2>平台維修控制台</h2><button value="close" aria-label="關閉">✕</button></div>
+    <div id="maintenance-detail" class="file-body muted">讀取中…</div>
+    <menu><button value="close" class="primary">關閉</button></menu>
+  </form>
+</dialog>
+
 <dialog id="menu-dialog">
   <form method="dialog">
     <div class="menu-head"><h2>目錄</h2><button value="close" aria-label="關閉">✕</button></div>
@@ -96,6 +110,7 @@
     <button id="admin-open" type="button" class="menu-row hidden">★ 打開管理員對話<span class="admin-info"></span></button>
     <button id="admin-create" type="button" class="menu-row">★ 建立管理員對話<span class="admin-info">讀取中…</span></button>
     <a id="setup-link" class="menu-row" href="http://127.0.0.1:8702/setup" target="_blank" rel="noopener">⚙ 設定<span>只能在跑平台的那台電腦上打開</span></a>
+    <button id="maintenance-open" type="button" class="menu-row">維修控制台<span>查看平台與修復狀態</span></button>
     <details id="platform-box">
       <summary class="menu-row">● 平台<span id="platform-current">讀取中…</span></summary>
       <div id="platform-list" class="platform-list"></div>
@@ -104,6 +119,7 @@
     <details id="theme-box">
       <summary class="menu-row">📱 這台裝置<span>外觀、配對</span></summary>
       <div id="theme-toggle" class="theme-toggle"></div>
+      <button id="download-android-update" type="button" class="menu-row">⬇ 下載 Android App 更新<span>App 無法開啟時可從這裡覆蓋安裝</span></button>
       <button id="unpair-btn" type="button" class="menu-row danger">移除配對<span id="device-info"></span></button>
     </details>
     <div id="links"></div>

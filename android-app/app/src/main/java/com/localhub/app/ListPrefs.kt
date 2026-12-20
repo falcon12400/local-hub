@@ -13,6 +13,10 @@ class ListPrefs(context: Context) {
         get() = runCatching { Logic.ListMode.valueOf(prefs.getString("mode", null) ?: "") }.getOrDefault(Logic.ListMode.RECENT)
         set(v) { prefs.edit().putString("mode", v.name).apply() }
 
+    var conversationSort: Logic.ConversationSort
+        get() = runCatching { Logic.ConversationSort.valueOf(prefs.getString("conversationSort", null) ?: "") }.getOrDefault(Logic.ConversationSort.RECENT)
+        set(v) { prefs.edit().putString("conversationSort", v.name).apply() }
+
     /** 畫面保護（不能截圖、多工畫面不顯示內容）；預設關，使用者要能截圖 */
     var secureScreen: Boolean
         get() = prefs.getBoolean("secureScreen", false)

@@ -47,6 +47,13 @@ export function parseProjects(md, docPath = src) {
   return out;
 }
 
+// 一個對話只能綁一個專案（使用者，2026-12-16）：回傳違反的對話與它出現的專案
+export function findMultiBound(projects) {
+  const by = new Map();
+  for (const p of projects) for (const c of p.conversations || []) by.set(c, [...(by.get(c) || []), p.name]);
+  return [...by].filter(([, names]) => names.length > 1).map(([conversation, names]) => ({ conversation, projects: names }));
+}
+
 function slug(name, existing) {
   const base = "p-" + Buffer.from(name).toString("hex").slice(0, 16);
   let id = base, n = 2;
@@ -57,6 +64,13 @@ function slug(name, existing) {
 if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
   const md = fs.readFileSync(src, "utf8");
   const projects = parseProjects(md, src);
+  const bad = findMultiBound(projects);
+  if (bad.length) {
+    console.error("拒絕匯入：一個對話只能綁一個專案。以下對話出現在多個專案：");
+    for (const b of bad) console.error(`- ${b.conversation} → ${b.projects.join("、")}`);
+    console.error("請修改專案與負責對話.md，只留一列；跨專案的事用對話間傳訊處理。");
+    process.exit(1);
+  }
   const dest = path.join(root, "data", "projects.json");
   fs.writeFileSync(dest + ".tmp", JSON.stringify({ source: src, importedAt: new Date().toISOString(), projects }, null, 2));
   fs.renameSync(dest + ".tmp", dest);

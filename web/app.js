@@ -64,7 +64,13 @@ const projectModelLabel = (conversation) => {
   return model ? `Antigravity・${family}・${model}` : `Antigravity・${family}`;
 };
 
-class HubError extends Error { constructor(status, code, msg) { super(msg); this.status = status; this.code = code; } }
+class HubError extends Error {
+  constructor(status, code, msg, detail = null) {
+    super(msg); this.status = status; this.code = code; this.detail = detail || {};
+    this.retryAfterSeconds = Number.isFinite(Number(this.detail.retryAfterSeconds)) ? Number(this.detail.retryAfterSeconds) : null;
+    this.downSeconds = Number.isFinite(Number(this.detail.downSeconds)) ? Number(this.detail.downSeconds) : null;
+  }
+}
 async function api(method, path, { body, raw, headers = {} } = {}) {
   const h = { ...headers };
   const token = store.get("token");
@@ -76,14 +82,14 @@ async function api(method, path, { body, raw, headers = {} } = {}) {
   const timeout = setTimeout(() => controller.abort(), 25_000);
   let r;
   try { r = await fetch(path, { method, headers: h, body: payload, cache: "no-store", signal: controller.signal }); }
-  catch (e) { if (e?.name === "AbortError") throw new Error("平台回應逾時，會自動對帳或重送"); throw e; }
+  catch (e) { if (e?.name === "AbortError") throw new HubError(0, "GATE_TIMEOUT", "平台連線逾時，未自動重送寫入"); throw e; }
   finally { clearTimeout(timeout); }
   if (r.status === 304) return { status: 304 };
   const text = await r.text();
   let j = null; try { j = text ? JSON.parse(text) : null; } catch {}
   if (!r.ok) {
     if (r.status === 401 && path !== "/app/v1/pair") { store.del("token"); showPair("配對已失效，請重新配對"); }
-    throw new HubError(r.status, j?.code, j?.error || `錯誤 ${r.status}`);
+    throw new HubError(r.status, j?.code, j?.error || `錯誤 ${r.status}`, j);
   }
   return { status: r.status, body: j, etag: r.headers.get("etag") };
 }
@@ -112,9 +118,86 @@ const S = {
   mediaUrls: new Set(),
   filter: "",
   convListMode: store.get("convListMode", "recent"),
+  convSort: store.get("convSort", "recent"),
   modelLists: {},
   notifications: [], unreadTotal: 0, unreadByConversation: {},
+  // 每個網頁 origin 的 localStorage 天然隔離不同平台；游標只在套用完事件後保存。
+  syncV1: false, codexEffortV1: false, syncCursor: store.get("syncCursor", null), syncRequest: null, lastConversationRefreshAt: 0,
+  // Diagnostics are metadata only: timeline seq/timestamps, never message text.
+  syncAudit: store.get("syncAudit", { seqs: {}, mismatches: {}, events: [], resets: 0, failures: 0, lastReconcileAt: 0, lastQueuedAt: 0, failureAt: null, foregroundAt: null }),
+  syncReportQueue: store.get("syncReportQueue", []), syncReportUploading: false,
+  transport: { state: "ok", code: null, detail: null },
 };
+
+const SYNC_AUDIT_INTERVAL = 15 * 60 * 1000;
+const SYNC_RECONCILE_INTERVAL = 60 * 1000;
+function persistSyncAudit() { store.set("syncAudit", S.syncAudit); }
+function traceSync(event, detail = {}) {
+  const safe = { atMs: Date.now(), event, ...detail };
+  // Deliberately omit `text`, URLs and any message body.
+  delete safe.text; delete safe.url;
+  S.syncAudit.events = [...(S.syncAudit.events || []), safe].slice(-80);
+  persistSyncAudit();
+}
+function queueSyncObservation(reason, force = false) {
+  const now = Date.now();
+  if (!force && now - Number(S.syncAudit.lastQueuedAt || 0) < SYNC_AUDIT_INTERVAL) return;
+  S.syncAudit.lastQueuedAt = now;
+  const payload = {
+    trigger: "auto-network", capturedAtMs: now, reason,
+    app: { client: "web" },
+    sync: { epoch: S.syncCursor?.epoch || null, cursor: S.syncCursor?.cursor ?? null, resets: S.syncAudit.resets || 0, failures: S.syncAudit.failures || 0 },
+    events: (S.syncAudit.events || []).slice(-30),
+  };
+  const encoded = JSON.stringify(payload);
+  if (encoded.length > 60_000) return;
+  S.syncReportQueue = [...S.syncReportQueue, encoded].slice(-20);
+  persistSyncAudit(); store.set("syncReportQueue", S.syncReportQueue);
+}
+async function flushSyncObservations() {
+  if (S.syncReportUploading || !S.syncReportQueue.length) return;
+  S.syncReportUploading = true;
+  try {
+    while (S.syncReportQueue.length) {
+      await api("POST", "/app/v1/diagnostics/reports", { body: JSON.parse(S.syncReportQueue[0]) });
+      S.syncReportQueue.shift(); store.set("syncReportQueue", S.syncReportQueue);
+    }
+  } catch { /* Keep the bounded local queue for the next successful sync. */ }
+  finally { S.syncReportUploading = false; }
+}
+function observeSyncEvents(events, storedAt = Date.now()) {
+  let itemCount = 0, maxLatencyMs = null; const received = [];
+  for (const event of events || []) {
+    const item = event.item; if (!item) continue;
+    itemCount += 1;
+    S.syncAudit.seqs[event.conversationId] = Math.max(Number(S.syncAudit.seqs[event.conversationId] || 0), Number(item.seq || 0));
+    const platformAt = Date.parse(item.at || "");
+    if (Number.isFinite(platformAt)) {
+      const storedLatencyMs = Math.max(0, storedAt - platformAt);
+      maxLatencyMs = Math.max(maxLatencyMs || 0, storedLatencyMs);
+      if (received.length < 10) received.push({ conversationId: event.conversationId, seq: item.seq, storedLatencyMs });
+    }
+  }
+  traceSync("sync-page", { items: itemCount, events: (events || []).length, storedLatencyMs: maxLatencyMs, received });
+}
+async function reconcileSync() {
+  const now = Date.now();
+  if (now - Number(S.syncAudit.lastReconcileAt || 0) < SYNC_RECONCILE_INTERVAL) return;
+  S.syncAudit.lastReconcileAt = now; persistSyncAudit();
+  try {
+    const r = await api("GET", "/app/v1/conversations");
+    const mismatches = [], newlySignalled = [];
+    for (const c of r.body?.items || []) {
+      const local = S.syncAudit.seqs[c.id];
+      const count = local == null || Number(local) === Number(c.lastSeq) ? 0 : Number(S.syncAudit.mismatches[c.id] || 0) + 1;
+      if (count) S.syncAudit.mismatches[c.id] = count; else delete S.syncAudit.mismatches[c.id];
+      if (count >= 2) mismatches.push({ conversationId: c.id, localSeq: local ?? -1, platformSeq: c.lastSeq, epoch: S.syncCursor?.epoch || null, cursor: S.syncCursor?.cursor ?? null });
+      if (count === 2) newlySignalled.push(mismatches[mismatches.length - 1]);
+    }
+    traceSync(mismatches.length ? "sync-mismatch" : "sync-reconcile", mismatches.length ? { mismatches: mismatches.slice(0, 3) } : { conversations: (r.body?.items || []).length });
+    if (newlySignalled.length) queueSyncObservation(`sync-mismatch count=${newlySignalled.length}`, true);
+  } catch (e) { traceSync("sync-reconcile-failed", { status: e?.status || 0, code: e?.code || "unknown" }); }
+}
 const savePending = () => store.set("pending", S.pending.filter((p) => !["replied", "failed", "cancelled"].includes(p.state)).slice(-50).map(({ sending, ...p }) => p));
 let projectsRefreshAt = 0;
 let projectsRefreshRequest = null;
@@ -160,22 +243,142 @@ function setTab(t) {
   if (t === "projects") refreshProjects(true); else renderList();
 }
 document.querySelectorAll(".tab").forEach((b) => b.addEventListener("click", () => setTab(b.dataset.tab)));
-$("#filter").addEventListener("input", (e) => { S.filter = e.target.value.trim().toLowerCase(); renderList(); });
+$("#filter").addEventListener("input", (e) => { S.filter = e.target.value.trim().toLowerCase(); renderList(true); });
 document.querySelectorAll("#conv-list-mode button").forEach((b) => b.addEventListener("click", () => {
-  S.convListMode = b.dataset.mode; store.set("convListMode", S.convListMode); renderList();
+  S.convListMode = b.dataset.mode; store.set("convListMode", S.convListMode); renderList(true);
+}));
+document.querySelectorAll("#conv-sort-mode button").forEach((b) => b.addEventListener("click", () => {
+  S.convSort = b.dataset.sort; store.set("convSort", S.convSort); renderList(true);
 }));
 
-async function refreshConversations() {
+let listInteracting = false, listRenderPending = false, listInteractionTimer = null;
+function markListInteraction() {
+  listInteracting = true;
+  clearTimeout(listInteractionTimer);
+  listInteractionTimer = setTimeout(() => {
+    listInteracting = false;
+    if (listRenderPending) { listRenderPending = false; renderList(true); }
+  }, 250);
+}
+$("#list").addEventListener("scroll", markListInteraction, { passive: true });
+$("#list").addEventListener("pointerdown", markListInteraction, { passive: true });
+
+async function refreshConversations(force = false) {
   try {
+    if (force) S.convEtag = null;
     const r = await api("GET", "/app/v1/conversations", { headers: S.convEtag ? { "if-none-match": S.convEtag } : {} });
-    if (r.status === 304) return;
-    S.convEtag = r.etag; S.conversations = r.body.items || []; S.groups = r.body.groups || []; S.convLoaded = true;
+    if (r.status === 304) return true;
+    S.convEtag = r.etag; S.conversations = r.body.items || []; S.groups = r.body.groups || []; S.convLoaded = true; S.lastConversationRefreshAt = Date.now();
     const mw = r.body.memoryWarning;
     $("#memory-warn").classList.toggle("hidden", !mw);
     if (mw) $("#memory-warn").textContent = `電腦記憶體只剩約 ${(mw.freeMB / 1024).toFixed(1)} GB，目前有 ${mw.running} 個 Claude 對話在執行`;
     if (S.tab === "conversations") renderList();
     if (S.open?.type === "conv") renderChatHead();
-  } catch (e) { if (!(e instanceof HubError)) setOffline(true); }
+    noteTransportSuccess();
+    return true;
+  } catch (e) { noteTransportFailure(e); return false; }
+}
+
+function mergeMessageItems(existing, incoming) {
+  const bySeq = new Map(existing.map((x) => [x.seq, x]));
+  for (const item of incoming || []) {
+    const old = bySeq.get(item.seq);
+    if (!old || Number(item.revision || 0) >= Number(old.revision || 0)) bySeq.set(item.seq, item);
+  }
+  return [...bySeq.values()].sort((a, b) => a.seq - b.seq);
+}
+
+function applySyncEvents(events) {
+  let changedOpenMessages = false;
+  observeSyncEvents(events);
+  for (const event of events || []) {
+    if (event.kind === "item" && event.item) {
+      const m = S.msgs.get(event.conversationId);
+      if (m || (S.open?.type === "conv" && S.open.id === event.conversationId)) {
+        const next = m || { items: [], hasOlder: false, loaded: false };
+        next.items = mergeMessageItems(next.items, [event.item]);
+        S.msgs.set(event.conversationId, next);
+        changedOpenMessages ||= S.open?.type === "conv" && S.open.id === event.conversationId;
+      }
+    } else if (event.kind === "conversation") {
+      const existing = S.conversations.find((c) => c.id === event.conversationId);
+      if (event.conversation === null) {
+        S.conversations = S.conversations.filter((c) => c.id !== event.conversationId);
+        S.msgs.delete(event.conversationId);
+      } else if (event.conversation) {
+        // /sync 不帶 group；清單的既有顯示分組留到下一次完整清單校正。
+        const next = { ...event.conversation, group: event.conversation.group ?? existing?.group ?? null };
+        S.conversations = existing ? S.conversations.map((c) => c.id === next.id ? next : c) : [...S.conversations, next];
+      }
+    }
+  }
+  if (S.tab === "conversations") renderList();
+  if (S.open?.type === "conv") { renderChatHead(); if (changedOpenMessages) renderMessages(nearBottom()); }
+  const seen = new Set([...S.msgs.values()].flatMap((m) => m.items.map((x) => x.relayMessageId).filter(Boolean)));
+  if (prunePending(seen)) savePending();
+}
+
+async function resetSync(page) {
+  const baseline = page.baselineEventId;
+  if (!page.epoch || !Number.isFinite(baseline)) throw new Error("平台回傳的同步重設資料不完整");
+  // 先記住重抓開始前的基準；期間的新事件會在下次 /sync 從 baseline 安全重播。
+  const openId = S.open?.type === "conv" ? S.open.id : null;
+  S.msgs.clear();
+  if (!await refreshConversations(true)) throw new Error("無法重抓對話清單");
+  if (openId) {
+    const r = await api("GET", `/app/v1/conversations/${encodeURIComponent(openId)}/messages?limit=80`);
+    const fresh = r.body.items || [];
+    S.msgs.set(openId, { items: mergeMessageItems([], fresh), hasOlder: !!r.body.hasMore, loaded: true });
+    if (S.open?.type === "conv" && S.open.id === openId) renderMessages(true);
+  }
+  S.syncCursor = { epoch: page.epoch, cursor: baseline };
+  S.syncAudit.resets = Number(S.syncAudit.resets || 0) + 1;
+  S.syncAudit.seqs = Object.fromEntries(S.conversations.map((c) => [c.id, Number(c.lastSeq || 0)]));
+  if (openId) for (const item of S.msgs.get(openId)?.items || []) S.syncAudit.seqs[openId] = Math.max(Number(S.syncAudit.seqs[openId] || 0), Number(item.seq || 0));
+  S.syncAudit.mismatches = {};
+  traceSync("sync-reset", { resets: S.syncAudit.resets, epoch: page.epoch, baseline });
+  queueSyncObservation(`sync-reset count=${S.syncAudit.resets}`);
+  store.set("syncCursor", S.syncCursor);
+}
+
+async function syncOnce() {
+  if (!S.syncV1 || S.syncRequest) return S.syncRequest;
+  S.syncRequest = (async () => {
+    const startedAt = Date.now(); let eventCount = 0;
+    for (let pages = 0; pages < 20; pages += 1) {
+      const c = S.syncCursor;
+      const q = new URLSearchParams({ limit: "100" });
+      if (c?.epoch) { q.set("epoch", c.epoch); q.set("after", String(c.cursor)); }
+      const r = await api("GET", `/app/v1/sync?${q}`);
+      const page = r.body || {};
+      if (page.resetRequired) { await resetSync(page); continue; }
+      if (!page.epoch || !Number.isFinite(page.nextCursor)) throw new Error("平台回傳的同步游標不完整");
+      applySyncEvents(page.events || []);
+      eventCount += (page.events || []).length;
+      // 資料已經套用到記憶體快取，現在才確認本頁的 nextCursor。
+      S.syncCursor = { epoch: page.epoch, cursor: page.nextCursor };
+      store.set("syncCursor", S.syncCursor);
+      noteTransportSuccess();
+      if (!page.hasMore) {
+        if (S.syncAudit.failureAt) {
+          traceSync("sync-reconnect", { durationMs: Date.now() - S.syncAudit.failureAt, events: eventCount, failures: S.syncAudit.failures || 0 });
+          queueSyncObservation(`sync-reconnect events=${eventCount}`);
+        }
+        if (S.syncAudit.foregroundAt) traceSync("sync-foreground", { durationMs: Date.now() - S.syncAudit.foregroundAt, events: eventCount });
+        S.syncAudit.failureAt = null; S.syncAudit.failures = 0; S.syncAudit.foregroundAt = null;
+        traceSync("sync-caught-up", { durationMs: Date.now() - startedAt, events: eventCount });
+        queueSyncObservation(`sync-caught-up events=${eventCount}`);
+        await reconcileSync(); await flushSyncObservations();
+        break;
+      }
+    }
+  })().catch((e) => {
+    S.syncAudit.failureAt ||= Date.now(); S.syncAudit.failures = Number(S.syncAudit.failures || 0) + 1;
+    traceSync("sync-failed", { count: S.syncAudit.failures, status: e?.status || 0, code: e?.code || "unknown" });
+    queueSyncObservation(`sync-failed count=${S.syncAudit.failures}`);
+    noteTransportFailure(e);
+  }).finally(() => { S.syncRequest = null; });
+  return S.syncRequest;
 }
 async function refreshProjects(force = false) {
   if (!force && Date.now() - projectsRefreshAt < 3_000) return projectsRefreshRequest;
@@ -210,9 +413,13 @@ function showNotifications() {
   $("#notify-dialog").showModal();
 }
 $("#notify-btn").addEventListener("click", showNotifications);
-function renderList() {
-  const list = $("#list"); list.innerHTML = "";
-  $("#conv-list-mode").classList.toggle("hidden", S.tab === "projects");
+function renderList(force = false) {
+  const list = $("#list");
+  if (!force && S.tab === "conversations" && listInteracting) { listRenderPending = true; return; }
+  listRenderPending = false;
+  const scrollTop = list.scrollTop; list.innerHTML = "";
+  $("#conv-list-mode").classList.toggle("hidden", S.tab === "projects" || S.convSort === "busy");
+  $("#conv-sort-mode").classList.toggle("hidden", S.tab === "projects");
   const f = S.filter;
   if (S.tab === "projects") {
     const items = S.projects.filter((p) => !f || (p.name + (p.note || "")).toLowerCase().includes(f));
@@ -229,8 +436,9 @@ function renderList() {
   }
   const items = S.conversations.filter((c) => !f || [c.title, c.rawTitle, c.hubId, c.id].some((value) => String(value || "").toLowerCase().includes(f)));
   // 「最近」只看使用者本人最後傳訊；AI 工作和 Agent／平台轉交不可讓對話往前排。
-  const recent = [...items].sort((a, b) => (b.lastUserMessageAt || "").localeCompare(a.lastUserMessageAt || ""));
+  const recent = [...items].sort((a, b) => (b.lastUserMessageAt || "").localeCompare(a.lastUserMessageAt || "") || String(a.id).localeCompare(String(b.id)));
   document.querySelectorAll("#conv-list-mode button").forEach((b) => b.classList.toggle("active", b.dataset.mode === S.convListMode));
+  document.querySelectorAll("#conv-sort-mode button").forEach((b) => b.classList.toggle("active", b.dataset.sort === S.convSort));
   const contextMeter = (tokens) => {
     const value = Number(tokens); if (!Number.isFinite(value) || value < 0) return null;
     const band = value <= 80000 ? 1 : value <= 200000 ? 2 : value <= 400000 ? 3 : value <= 700000 ? 4 : 5;
@@ -254,7 +462,21 @@ function renderList() {
       c.model ? el("div", { class: "muted small" }, `模型 ${modelLabel(c)}`, c.modelTier ? el("b", { class: "tier tier-" + c.modelTier }, `・${c.modelTier}`) : null) : null,
       contextMeter(c.contextTokens)));
   };
-  if (S.convListMode === "group") {
+  if (S.convSort === "busy") {
+    const isWorking = (c) => executionState(c) === "working";
+    const completionAt = (c) => Date.parse(c.executionState?.at || "");
+    const now = Date.now(), withinThirtyMinutes = (c) => {
+      const at = completionAt(c); return Number.isFinite(at) && now - at >= 0 && now - at <= 30 * 60 * 1000;
+    };
+    const working = recent.filter(isWorking);
+    const justFinished = items.filter((c) => !isWorking(c) && withinThirtyMinutes(c)).sort((a, b) => completionAt(b) - completionAt(a) || String(a.id).localeCompare(String(b.id)));
+    const used = new Set([...working, ...justFinished].map((c) => c.id));
+    const rest = recent.filter((c) => !used.has(c.id));
+    [["執行中", working], ["剛忙完", justFinished], ["其他對話", rest]].forEach(([title, rows]) => {
+      if (!rows.length) return;
+      list.append(el("div", { class: "group" }, `${title}（${rows.length}）`)); rows.forEach(appendConversation);
+    });
+  } else if (S.convListMode === "group") {
     const ungrouped = "未分組";
     const groups = [...new Set([...S.groups, ...recent.map((c) => c.group || ungrouped)])];
     groups.sort((a, b) => (a === ungrouped) - (b === ungrouped) || ((S.groups.indexOf(a) + 1 || Number.MAX_SAFE_INTEGER) - (S.groups.indexOf(b) + 1 || Number.MAX_SAFE_INTEGER)) || a.localeCompare(b));
@@ -266,6 +488,7 @@ function renderList() {
     }
   } else recent.forEach(appendConversation);
   if (!S.conversations.length) list.append(el("div", { class: "muted pad" }, S.convLoaded ? "還沒有對話。按上面的「＋ 新對話」開始。" : "載入中…"));
+  list.scrollTop = scrollTop;
 }
 
 // ---------- 聊天 ----------
@@ -273,7 +496,35 @@ const conv = () => S.conversations.find((c) => c.id === S.open?.id);
 function showContent(which) {
   for (const id of ["empty", "chat", "project"]) $("#" + id).classList.toggle("hidden", id !== which);
   document.body.classList.toggle("detail-open", which !== "empty");
+  // 手機／瀏覽器的「返回」：開啟對話或專案時墊一層歷史，返回就只關掉詳情、不離開網頁
+  if (which !== "empty") { if (!history.state?.detail) history.pushState({ detail: 1 }, ""); }
+  else if (history.state?.detail && !closingByPopstate) { ignoreNextPop = true; history.back(); }
 }
+let closingByPopstate = false, ignoreNextPop = false;
+// 彈出視窗（新增、選單、通知、圖片檢視…）：開啟時墊一層歷史，返回鍵先關最上層的視窗
+const nativeShowModal = HTMLDialogElement.prototype.showModal;
+HTMLDialogElement.prototype.showModal = function () {
+  nativeShowModal.call(this);
+  if (this._histPushed) return;
+  this._histPushed = true;
+  history.pushState({ ...(history.state || {}), dlg: (history.state?.dlg || 0) + 1 }, "");
+  this.addEventListener("close", () => {
+    this._histPushed = false;
+    if (this._closedByPop) { this._closedByPop = false; return; }
+    if (history.state?.dlg) { ignoreNextPop = true; history.back(); }
+  }, { once: true });
+};
+window.addEventListener("popstate", () => {
+  if (ignoreNextPop) { ignoreNextPop = false; return; }
+  const openDialogs = [...document.querySelectorAll("dialog[open]")];
+  if (openDialogs.length) { const top = openDialogs.at(-1); top._closedByPop = true; top.close(); return; }
+  if (!document.body.classList.contains("detail-open")) return;
+  closingByPopstate = true;
+  try {
+    if (S.open?.type === "conv") backFromConversation();
+    else { S.open = null; showContent("empty"); renderList(); }
+  } finally { closingByPopstate = false; }
+});
 async function openConv(id, navigation = "clear") {
   const current = S.open?.type === "conv" ? S.open.id : null;
   if (navigation === "push") S.conversationBackStack = globalThis.LocalHubConversationLinks.pushHistory(S.conversationBackStack, current, id);
@@ -306,8 +557,14 @@ function renderChatHead() {
   } : null;
   $("#chat-state").textContent = `${PROVIDER[c.provider] || c.provider}${c.model ? `・${modelLabel(c)}` : ""}・${executionLabel(c)}`;
   $("#fresh-btn").classList.toggle("hidden", c.provider !== "claude");
+  $("#fresh-btn").disabled = isMaintenance();
   renderAdminButton();
   $("#model-btn").classList.toggle("hidden", !["antigravity", "codex", "claude"].includes(c.provider));
+  $("#model-btn").disabled = isMaintenance();
+  const effortButton = $("#effort-btn");
+  effortButton.classList.toggle("hidden", !(S.codexEffortV1 && c.provider === "codex"));
+  effortButton.disabled = isMaintenance();
+  effortButton.textContent = `用量：${c.reasoningEffort ? String(c.reasoningEffort).replace(/^./, (x) => x.toUpperCase()) : "預設"}`;
   $("#composer").classList.toggle("hidden", !!c.readOnly);
   $("#readonly").classList.toggle("hidden", !c.readOnly);
   renderChatProjectActions(c.id);
@@ -316,20 +573,37 @@ function renderChatHead() {
 }
 // 平台代按確認（2026-12-14 使用者）：對話卡在授權視窗時，這裡看畫面、按「代按確認」；按下後由平台操作，LLM 不介入
 let dialogView = null; // { id, data }
+function hasActionableDialog(d) {
+  return ["permission", "menu"].includes(d?.afterKind || d?.kind) && Array.isArray(d.options) && d.options.length > 0;
+}
+function rememberDialogView(id, data) {
+  if (hasActionableDialog(data)) dialogView = { id, data };
+  else dialogView = null;
+  return hasActionableDialog(data);
+}
 function renderChatDialog(c) {
   const box = $("#chat-dialog"); if (!box) return;
-  const show = c.provider === "claude" && (c.state === "waiting" || dialogView?.id === c.id);
+  const d = dialogView?.id === c.id ? dialogView.data : null;
+  const show = c.provider === "claude" && (c.state === "waiting" || hasActionableDialog(d));
   box.classList.toggle("hidden", !show); if (!show) { dialogView = null; return; }
   box.replaceChildren(el("div", {}, "這個對話停在等你確認的視窗。"));
-  const d = dialogView?.id === c.id ? dialogView.data : null;
-  const peek = async () => { try { const r = await api("GET", `/app/v1/conversations/${encodeURIComponent(c.id)}/dialog`); dialogView = { id: c.id, data: r.body }; } catch (e) { banner(e.message || "讀不到視窗"); } renderChatDialog(conv() || c); };
+  const peek = async () => {
+    try {
+      const r = await api("GET", `/app/v1/conversations/${encodeURIComponent(c.id)}/dialog`);
+      if (!rememberDialogView(c.id, r.body)) banner("對話已不需要代選。");
+    } catch (e) { banner(e.message || "讀不到視窗"); }
+    renderChatDialog(conv() || c);
+  };
   if (!d) { box.append(el("button", { onclick: peek }, "看對話框內容")); return; }
   box.append(el("pre", {}, d.screenAfter || d.screen || ""));
   if (d.pressed) box.append(el("div", { class: "muted small" }, d.stillWaiting ? "已代按，但畫面仍停在確認視窗，請再看一次。" : "已代按確認。"));
   else if (!(d.options || []).length) box.append(el("div", { class: "muted small" }, "這不是可代選的授權視窗，請自行在電腦或 claude attach 處理。"));
   if (!d.pressed) for (const o of d.options || []) box.append(el("button", { class: o.n === 1 ? "primary" : "", onclick: async () => {
     if (!confirm(`由平台代選「${o.n}. ${o.text}」？`)) return;
-    try { const r = await api("POST", `/app/v1/conversations/${encodeURIComponent(c.id)}/dialog/confirm`, { body: { n: o.n, text: o.text } }); dialogView = { id: c.id, data: r.body }; } catch (e) { banner(e.message || "代選失敗"); }
+    try {
+      const r = await api("POST", `/app/v1/conversations/${encodeURIComponent(c.id)}/dialog/confirm`, { body: { n: o.n, text: o.text } });
+      if (!rememberDialogView(c.id, r.body)) banner(r.body?.pressed ? "已代選，對話繼續執行。" : "平台沒有按下選項。");
+    } catch (e) { banner(e.code === "GATE_TIMEOUT" ? "請求逾時，可能已按成功，請先重看" : (e.message || "代選失敗")); }
     renderChatDialog(conv() || c);
   } }, `${o.n}. ${o.text}`));
   box.append(el("button", { onclick: peek }, "重新讀取"));
@@ -353,6 +627,34 @@ $("#model-btn").addEventListener("click", async () => {
     if (current) select.value = current.id;
     const close = () => { dlg.close(); dlg.remove(); };
     dlg.append(el("div", { class: "file-head" }, el("b", {}, `切換 ${PROVIDER[c.provider]} 模型`), el("button", { onclick: close }, "取消")), el("div", { class: "file-body" }, el("div", { class: "muted small" }, `目前：${currentLabel}`), select, el("button", { class: "primary", onclick: async () => { if (!select.value) return banner("請先明確選擇要切換的新模型"); try { await api("POST", `/app/v1/conversations/${encodeURIComponent(c.id)}/model`, { body: { model: select.value } }); c.model = select.value || null; renderChatHead(); close(); banner(c.provider === "claude" ? "已切換（正在工作的話會等做完再切；下一則訊息會用新模型重新讀上下文）" : "模型已切換，下一則訊息起生效"); } catch (e) { banner(e.message); } } }, "套用")));
+    document.body.append(dlg); dlg.showModal();
+  } catch (e) { banner(e.message); }
+});
+$("#effort-btn").addEventListener("click", async () => {
+  const c = conv(); if (!c || c.provider !== "codex" || !S.codexEffortV1) return;
+  try {
+    const models = await loadProviderModels("codex");
+    const model = models.find((m) => m.id === c.model);
+    const efforts = Array.isArray(model?.efforts) ? model.efforts.filter((value) => typeof value === "string" && value) : [];
+    if (!efforts.length) return banner("這個模型沒有提供可切換的推理強度。");
+    const dlg = el("dialog", { class: "file-dialog" });
+    const select = el("select", {}, ...efforts.map((effort) => el("option", { value: effort }, effort.replace(/^./, (x) => x.toUpperCase()))));
+    if (c.reasoningEffort && efforts.includes(c.reasoningEffort)) select.value = c.reasoningEffort;
+    const close = () => { dlg.close(); dlg.remove(); };
+    dlg.append(
+      el("div", { class: "file-head" }, el("b", {}, "切換推理強度"), el("button", { onclick: close }, "關閉")),
+      el("div", { class: "file-body" },
+        el("div", { class: "muted small" }, "推理強度會影響額度消耗；只套用這個對話，下一回合起生效。"),
+        select,
+        el("button", { class: "primary", onclick: async () => {
+          try {
+            const r = await api("POST", `/app/v1/conversations/${encodeURIComponent(c.id)}/reasoning-effort`, { body: { effort: select.value } });
+            c.reasoningEffort = r.body?.reasoningEffort || select.value;
+            renderChatHead(); close(); banner("推理強度已更新，下一回合起生效。");
+          } catch (e) { banner(e.status === 409 ? "桌面 Codex App 正在使用這個對話，請等它結束後再試" : e.message); }
+        } }, "套用"),
+      ),
+    );
     document.body.append(dlg); dlg.showModal();
   } catch (e) { banner(e.message); }
 });
@@ -439,29 +741,28 @@ async function answerConversationQuestion(id, answer) {
 }
 async function loadNewer(id, scroll = false) {
   const m = S.msgs.get(id); if (!m) return;
-  const last = m.items.at(-1)?.seq;
+  // sync 可能先放入最新一筆；尚未完整載入時仍從第一頁抓，不能直接以它當 after。
+  const last = m.loaded ? m.items.at(-1)?.seq : null;
   try {
     const r = await api("GET", `/app/v1/conversations/${encodeURIComponent(id)}/messages?limit=80${last != null ? `&after=${last}` : ""}`);
     const fresh = r.body.items || [];
     if (!m.loaded) m.hasOlder = !!r.body.hasMore && last == null;
     m.loaded = true;
-    // 已載入的 item 可能補上 final／deliveryState：用 seq 覆蓋
-    const bySeq = new Map(m.items.map((x) => [x.seq, x]));
-    for (const it of fresh) bySeq.set(it.seq, it);
-    m.items = [...bySeq.values()].sort((a, b) => a.seq - b.seq);
+    // 同 seq 會補上 final／deliveryState；revision 較舊的並行回應不可倒灌。
+    m.items = mergeMessageItems(m.items, fresh);
     // 已出現在紀錄裡的送出中訊息就拿掉
     const seen = new Set(m.items.map((x) => x.relayMessageId).filter(Boolean));
     if (prunePending(seen)) savePending();
-    setOffline(false);
+    noteTransportSuccess();
     if (fresh.length && S.open?.type === "conv" && S.open.id === id) loadQuestions(id, true);
     if (S.open?.id === id && (fresh.length || scroll)) renderMessages(scroll || nearBottom());
-  } catch (e) { if (!(e instanceof HubError)) setOffline(true); }
+  } catch (e) { noteTransportFailure(e); }
 }
 async function loadOlder() {
   const id = S.open?.id; const m = S.msgs.get(id); if (!m?.items.length) return;
   const box = $("#messages"); const h = box.scrollHeight;
   const r = await api("GET", `/app/v1/conversations/${encodeURIComponent(id)}/messages?limit=80&before=${m.items[0].seq}`);
-  m.items = [...(r.body.items || []), ...m.items]; m.hasOlder = !!r.body.hasMore;
+  m.items = mergeMessageItems(m.items, r.body.items || []); m.hasOlder = !!r.body.hasMore;
   renderMessages(false); box.scrollTop = box.scrollHeight - h;
 }
 const nearBottom = () => { const b = $("#messages"); return b.scrollHeight - b.scrollTop - b.clientHeight < 120; };
@@ -792,6 +1093,7 @@ function renderAttachments() {
 }
 async function send() {
   const id = S.open?.id; if (!id) return;
+  if (isMaintenance()) return banner("平台維修中，草稿已保留；恢復後再送出");
   const text = $("#input").value.trim();
   if (!text && !S.attachments.length) return;
   if (text.length > 4000) return banner("訊息最多 4000 字");
@@ -803,10 +1105,11 @@ async function send() {
 }
 async function submit(p) {
   if (p.sending) return;
+  if (isMaintenance()) { p.error = "平台維修中，未送出；請恢復後手動重送"; p.noAutoRetry = true; savePending(); renderMessages(false); return; }
   // 重新整理後只剩檔名、檔案內容已不在：不能拿空殼上傳
   if ((p.files || []).some((a) => !a.fileId && !(a.file instanceof Blob))) { p.state = "failed"; p.error = "附件內容已遺失，請重新選取附件再送"; p.files = []; p.text = p.text || `附件：${(p.fileNames || []).join("、")}`; p.lostFiles = true; renderMessages(true); return; }
   if (p.lostFiles) return;
-  p.sending = true; p.state = "local"; p.error = null; renderMessages(true);
+  p.sending = true; p.state = "local"; p.error = null; p.noAutoRetry = false; renderMessages(true);
   try {
     const fileIds = [];
     for (const a of p.files || []) {
@@ -822,10 +1125,13 @@ async function submit(p) {
     savePending();
     loadNewer(p.convId);
   } catch (e) {
-    // 502／503／504＝平台一時忙碌或重啟中（例如 platform-busy-retry），不是永久失敗：保留成「尚未送出」，稍後自動重送
-    const busy = e instanceof HubError && [502, 503, 504].includes(e.status);
+    // CORE_TIMEOUT 可能已將寫入送到核心，契約禁止自動重送；須由使用者明確按「重送」。
+    noteTransportFailure(e);
+    const protectedWrite = e instanceof HubError && ["CORE_TIMEOUT", "PLATFORM_MAINTENANCE"].includes(e.code);
+    const busy = e instanceof HubError && [502, 503, 504].includes(e.status) && !protectedWrite;
     const failed = e instanceof HubError && !busy;
-    p.state = failed ? "failed" : "local"; p.error = failed ? e.message : busy ? "平台忙碌中，稍後自動重送" : "暫時連不上平台，可以按重送";
+    p.state = failed ? "failed" : "local"; p.noAutoRetry = protectedWrite;
+    p.error = protectedWrite ? "平台回應不確定，為避免重複送出請手動重送" : failed ? e.message : busy ? "平台忙碌中，稍後自動重送" : "暫時連不上平台，可以按重送";
   }
   p.sending = false;
   renderMessages(true);
@@ -875,7 +1181,7 @@ async function pollPending() {
       if (openId && openBefore !== pendingSignature(openId) && S.open?.id === openId) renderMessages(false);
     }
     // 確認平台沒收到、而且上一輪已明確失敗時，才用同一個 ID 重送；不會製造重複訊息。
-    for (const p of live) if (!p.messageId && p.error && p.state === "local") submit(p);
+    for (const p of live) if (!p.messageId && p.error && p.state === "local" && !p.noAutoRetry) submit(p);
   } catch {}
 }
 $("#fresh-btn").addEventListener("click", async () => {
@@ -1039,6 +1345,33 @@ $("#menu-btn").addEventListener("click", async () => {
 });
 $("#unpair-btn")?.addEventListener("click", () => { if (!confirm("移除這台裝置的配對？之後要重新輸入配對碼。")) return; store.del("token"); $("#menu-dialog").close(); showPair(); });
 
+// App 本身無法開啟時，網頁版仍能用同一個裝置權杖取回已發布 APK。
+// 先取 blob 才能帶 Authorization 標頭；下載連結不會把權杖寫進網址或紀錄。
+$("#download-android-update")?.addEventListener("click", async () => {
+  const button = $("#download-android-update");
+  const hint = button?.querySelector("span");
+  if (!button || !hint) return;
+  button.disabled = true;
+  const old = hint.textContent;
+  hint.textContent = "正在檢查可用版本…";
+  try {
+    const info = (await api("GET", "/app/v1/app-update")).body;
+    hint.textContent = `正在下載 ${info.versionName}…`;
+    const apk = await blobOf("/app/v1/app-update/apk");
+    const url = URL.createObjectURL(apk);
+    const a = el("a", { href: url, download: `local-hub-${info.versionName}.apk` });
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    hint.textContent = `${info.versionName} 已開始下載`;
+  } catch (e) {
+    hint.textContent = `下載失敗：${e.message || e}`;
+  } finally {
+    button.disabled = false;
+    setTimeout(() => { if (!button.disabled) hint.textContent = old; }, 12_000);
+  }
+});
+$("#maintenance-open")?.addEventListener("click", showMaintenanceConsole);
+
 // 點視窗外面就關掉（使用者）。建立新對話那個除外，免得打到一半的字不見。
 let pressedOutside = false;
 const outside = (e) => {
@@ -1057,19 +1390,94 @@ document.addEventListener("click", (e) => {
 // ---------- 其他 ----------
 let bannerTimer = null;
 function banner(text) { const b = $("#banner"); b.textContent = text; b.classList.remove("hidden"); clearTimeout(bannerTimer); bannerTimer = setTimeout(() => b.classList.add("hidden"), 6000); }
-function setOffline(off) { document.body.classList.toggle("offline", off); if (S.open?.type === "conv") { const c = conv(); $("#chat-state").textContent = off ? "連不上平台，重試中" : c ? `${PROVIDER[c.provider] || c.provider}・${executionLabel(c)}` : ""; } }
+function transportText() {
+  const t = S.transport;
+  if (t.code === "PLATFORM_MAINTENANCE") return "平台維修中；訊息草稿已保留，送出暫停。";
+  if (t.code === "CORE_TIMEOUT") return `平台忙碌中，請稍候${t.downSeconds != null ? `（已等 ${t.downSeconds} 秒）` : ""}；寫入不會自動重送。`;
+  if (t.code === "CORE_UNREACHABLE") return "閘道暫時連不上平台核心，正在嘗試復原。";
+  return "連不上平台，重試中。";
+}
+function isMaintenance() { return S.transport.code === "PLATFORM_MAINTENANCE"; }
+function renderTransport() {
+  const box = $("#transport-banner"); if (!box) return;
+  const t = S.transport;
+  const visible = ["PLATFORM_MAINTENANCE", "CORE_TIMEOUT", "CORE_UNREACHABLE"].includes(t.code);
+  box.classList.toggle("hidden", !visible); box.classList.toggle("maintenance", t.code === "PLATFORM_MAINTENANCE");
+  if (visible) {
+    box.replaceChildren(el("span", { class: "transport-copy" }, transportText()), el("button", { class: "link", onclick: showMaintenanceConsole }, isMaintenance() ? "維修控制台" : "查看平台狀態"));
+  }
+  const disabled = isMaintenance();
+  $("#send-btn")?.toggleAttribute("disabled", disabled);
+  $("#file-input")?.toggleAttribute("disabled", disabled);
+  if (S.open?.type === "conv") {
+    const c = conv();
+    $("#chat-state").textContent = disabled ? "平台維修中" : document.body.classList.contains("offline") ? "連不上平台，重試中" : c ? `${PROVIDER[c.provider] || c.provider}・${executionLabel(c)}` : "";
+  }
+}
+function noteTransportFailure(e) {
+  if (!(e instanceof HubError)) { setOffline(true); return; }
+  if (["PLATFORM_MAINTENANCE", "CORE_TIMEOUT", "CORE_UNREACHABLE"].includes(e.code)) {
+    S.transport = { state: e.code === "PLATFORM_MAINTENANCE" ? "maintenance" : "connecting", code: e.code, detail: e.detail, downSeconds: e.downSeconds };
+    document.body.classList.remove("offline"); renderTransport(); return;
+  }
+  if (e.status === 0) setOffline(true);
+}
+function noteTransportSuccess() {
+  document.body.classList.remove("offline");
+  if (S.transport.code) S.transport = { state: "ok", code: null, detail: null };
+  renderTransport();
+}
+function setOffline(off) { document.body.classList.toggle("offline", off); if (off) S.transport = { state: "offline", code: null, detail: null }; renderTransport(); }
+
+async function showMaintenanceConsole() {
+  const dlg = $("#maintenance-dialog"), body = $("#maintenance-detail");
+  body.textContent = "讀取中…"; if (!dlg.open) dlg.showModal();
+  try {
+    const status = (await api("GET", "/maint/status")).body || {};
+    const core = status.core || {}, gate = status.gate || {}, repairer = status.repairer || {}, busy = status.busy || {};
+    const rows = [
+      `Gate：${gate.upstream?.state || "未知"}`,
+      `核心：${core.state || "未知"}${core.downSeconds != null ? `（${core.downSeconds} 秒）` : ""}`,
+      busy.busy ? "平台忙碌中，請稍候" : null,
+      busy.lowMemory ? `電腦記憶體偏低${busy.freeMemoryMB != null ? `（剩約 ${busy.freeMemoryMB} MB）` : ""}` : null,
+      core.failKind ? `核心狀態：${core.failKind}` : null,
+      `檢查時間：${status.checkedAt || "未知"}`,
+      `修復對話：${repairer.name || "未設定"}`,
+      repairer.cooldownUntil ? `冷卻至：${repairer.cooldownUntil}` : null,
+    ].filter(Boolean);
+    body.replaceChildren(el("div", { class: "pre" }, rows.join("\n")));
+    // 僅 Gate 權威回覆維修中才提供叫醒；忙碌或低記憶體時不能誤判成壞掉。
+    if (isMaintenance() && repairer.name && !repairer.cooldownUntil) body.append(el("button", { class: "primary", onclick: async () => {
+      if (!confirm("要叫醒平台修復對話嗎？它可能使用 AI 額度。")) return;
+      try { const r = await api("POST", "/maint/wake-repairer", { body: {}, headers: { "x-requested-with": "local-hub" } }); banner(r.body?.woken ? "已要求叫醒修復對話" : "修復對話目前無法叫醒"); showMaintenanceConsole(); }
+      catch (e) { body.append(el("div", { class: "error small" }, e.message)); }
+    } }, "叫醒修復對話"));
+  } catch (e) { body.textContent = `維修狀態暫時讀不到：${e.message || e}`; }
+}
 
 let timers = [];
 function start() {
   $("#pair").classList.add("hidden"); $("#main").classList.remove("hidden");
   // Read only this page's origin.  We intentionally do not make cross-origin
   // requests or copy a token to another platform.
-  api("GET", "/app/v1/info").then((r) => rememberPlatform(r.body || {})).catch(() => renderPlatforms());
+  api("GET", "/app/v1/info").then((r) => {
+    rememberPlatform(r.body || {});
+    S.syncV1 = r.body?.syncV1 === true;
+    S.codexEffortV1 = r.body?.codexEffortV1 === true;
+    if (S.syncV1) syncOnce();
+  }).catch(() => renderPlatforms());
   setTab(S.tab);
   refreshConversations(); refreshProjects(); refreshNotifications(); refreshSteward();
   timers.forEach(clearInterval);
   timers = [
-    setInterval(() => { if (!document.hidden) refreshConversations(); }, 6000),
+    setInterval(() => {
+      if (document.hidden) return;
+      if (S.syncV1) {
+        syncOnce();
+        // 同步事件不含群組與記憶體警示；低頻校正即可，不再每幾秒全量重畫。
+        if (Date.now() - S.lastConversationRefreshAt >= 60_000) refreshConversations();
+      } else refreshConversations();
+    }, 2500),
     setInterval(() => { if (!document.hidden) refreshNotifications(); }, 8000),
     setInterval(() => { if (!document.hidden && S.open?.type === "conv") loadNewer(S.open.id); }, 4000),
     setInterval(() => { if (!document.hidden && S.open?.type === "conv") loadQuestions(S.open.id); }, 10000),
@@ -1077,9 +1485,9 @@ function start() {
     setInterval(() => { if (!document.hidden && S.tab === "projects") refreshProjects(); }, 30000),
   ];
   // 重新整理前沒送完的：用同一個 clientMessageId 重送（平台會去重）
-  for (const p of S.pending) if (p.state === "local" && !p.messageId && !(p.files || []).length) submit(p);
+  for (const p of S.pending) if (p.state === "local" && !p.noAutoRetry && !p.messageId && !(p.files || []).length) submit(p);
 }
-document.addEventListener("visibilitychange", () => { if (!document.hidden && store.get("token")) { refreshConversations(); refreshNotifications(); if (S.open?.type === "conv") { loadNewer(S.open.id); loadQuestions(S.open.id, true); } } });
+document.addEventListener("visibilitychange", () => { if (!document.hidden && store.get("token")) { S.syncAudit.foregroundAt = Date.now(); persistSyncAudit(); if (S.syncV1) syncOnce(); else refreshConversations(); refreshNotifications(); if (S.open?.type === "conv") { loadNewer(S.open.id); loadQuestions(S.open.id, true); } } });
 // 電腦上的「開啟平台」捷徑把一次性配對碼放在網址 # 後面（不會送到伺服器），這裡自動配對
 let autoPair = location.hash.match(/^#pair=([A-Za-z0-9-]+)$/)?.[1];
 if (autoPair) history.replaceState(null, "", location.pathname);

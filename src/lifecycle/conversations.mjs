@@ -14,6 +14,9 @@ import { spawn, execFile } from "node:child_process";
 import { processTable, treeOf, freezePids, thawPids } from "./proc.mjs";
 import { summarize, repliesSince } from "./transcript.mjs";
 import { chooseNewConversation } from "./resume-dialog.mjs";
+import { recentTurns } from "./recent-turns.mjs";
+import { createCtxSummary, renderSummary } from "../app/ctx-summary.mjs";
+import { DatabaseSync } from "node:sqlite";
 import { memoryVerdict, recentLowMemory } from "./decide.mjs";
 import { claudeModelFromFlags } from "../model-tier.mjs";
 import { claudeAttachSend } from "../relay/deliver.mjs";
@@ -24,7 +27,7 @@ import { findClaude, claudeHomeDir, codexHomeDir, workRoot, sharedDir, startDocP
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const claudeConfigDir = claudeHomeDir();
 
-export function createConversations({ dataDir, logsDir, configPath, enqueuePlatformMessage }) {
+export function createConversations({ dataDir, logsDir, configPath, enqueuePlatformMessage, spawnClaude = spawn, findClaudeExe = findClaude }) {
   const statePath = path.join(dataDir, "conversations.json");
   const logPath = path.join(logsDir, "lifecycle.log");
   let thawChain = Promise.resolve(); // 一次只解凍一個
@@ -40,15 +43,19 @@ export function createConversations({ dataDir, logsDir, configPath, enqueuePlatf
   const config = () => readJson(configPath, {});
 
   let exeCache = null;
+  const findExe = () => claudeExe();
   function claudeExe() {
     if (exeCache) return Promise.resolve(exeCache);
-    return findClaude().then((exe) => (exeCache = exe));
+    return findClaudeExe().then((exe) => (exeCache = exe));
   }
   function run(args, cwd, timeoutMs = 60000) {
     return new Promise(async (resolve) => {
-      const exe = await claudeExe();
+      const exe = await findExe();
       if (!exe) return resolve({ code: -1, out: "找不到 claude.exe" });
-      const child = spawn(exe, args, { windowsHide: true, cwd: cwd || os.homedir() });
+      // Claude Code 自動更新時執行檔換到一半，spawn 會同步丟錯（spawn UNKNOWN）；不接住的話這個 Promise 永遠不結束，對話清單就整個卡死（2026-12-17 #3428）
+      let child;
+      try { child = spawnClaude(exe, args, { windowsHide: true, cwd: cwd || os.homedir() }); }
+      catch (e) { exeCache = null; return resolve({ code: -1, out: e.message }); }
       let out = ""; child.stdout.on("data", (c) => (out += c)); child.stderr.on("data", (c) => (out += c));
       const t = setTimeout(() => child.kill(), timeoutMs);
       child.on("close", (code) => { clearTimeout(t); resolve({ code, out: out.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "").replace(/\s+/g, " ").trim() }); });
@@ -197,6 +204,50 @@ export function createConversations({ dataDir, logsDir, configPath, enqueuePlatf
       (userText ? `讀完後處理使用者的訊息${userMessageId ? `（local-hub #${userMessageId}）` : ""}：「${userText}」` : `讀完後回覆「已接手」，用一句話說明目前在做什麼，並附上舊紀錄網址 ${link}。`);
   }
 
+  // 備援：接回舊對話失敗（resume 失敗、Resume 畫面處理失敗、90 秒未就緒）時，改開一個全新的對話接續（2026-12-18 使用者：
+  // 「至少不要讓突然死掉的對話無法用新對話接續」）。不需要 attach：新對話的第一則訊息直接放在啟動參數裡，
+  // 內容 = 平常的開工訊息（讀工作紀錄）＋最近的原文（由程式從時間軸取，不靠舊對話）。舊的工作先 stop，名稱由新的接手。
+  function recentTurnsFor(name) {
+    let db;
+    try { db = new DatabaseSync(path.join(dataDir, "app.sqlite"), { readOnly: true }); return recentTurns(db, `claude:${name}`); }
+    catch { return { text: "", count: 0 }; }
+    finally { try { db?.close(); } catch {} }
+  }
+  // 備援開新對話時附上脈絡摘要（影子模式產的；有才附，沒有就只靠工作紀錄與最近原文）
+  function summaryTextFor(name) {
+    let db;
+    try { db = new DatabaseSync(path.join(dataDir, "app.sqlite")); return renderSummary(createCtxSummary({ db }).get(`claude:${name}`)); }
+    catch { return ""; }
+    finally { try { db?.close(); } catch {} }
+  }
+  async function startFresh(c, { requestedBy, userText, userMessageId, reason }) {
+    log(`「${c.name}」接回舊對話失敗（${reason}），改開全新對話接續`);
+    const oldJob = c.jobId;
+    if (oldJob) { const s = await run(["stop", oldJob]); log(`備援前先停掉舊工作 ${oldJob}：${s.out.slice(0, 120)}`); }
+    const flags = [];
+    const src = Array.isArray(c.respawnFlags) ? c.respawnFlags : [];
+    for (let i = 0; i < src.length; i++) {
+      if (src[i] === "--name" || src[i] === "--resume") { i++; continue; }
+      flags.push(src[i]);
+    }
+    const turns = recentTurnsFor(c.name);
+    const summaryText = summaryTextFor(c.name);
+    const opening = openingMessage(c, userText, userMessageId) +
+      (summaryText ? ` 【平台保管的脈絡摘要（程式產生，可能不完整；與工作紀錄衝突時以工作紀錄和原文為準）】${summaryText}` : "") +
+      (turns.text ? ` 【舊對話最近的原文（${turns.count} 則，seq ${turns.fromSeq}～${turns.toSeq}；舊對話無法接回，所以直接帶給你）】${turns.text}` : "") +
+      " 【接手說明】你是替換上來的新對話：舊對話突然無法接回，請以上面的工作紀錄與最近原文為準，不確定的細節用 local-hub search 或時間軸回查，不要憑印象。";
+    const prompt = opening.replace(/\s*[\r\n]+\s*/g, " ⏎ ");
+    const r = await run(["--bg", "--name", c.name, ...flags, prompt], c.cwd, 90000);
+    log(`備援 claude --bg 輸出：code=${r.code} ${r.out.slice(0, 300)}`);
+    const jobId = (r.out.match(/backgrounded\s*·\s*([0-9a-f]{8})/) || [])[1] || null;
+    if (r.code !== 0 || !jobId) return { result: "failed", reason: `備援開新對話也失敗：${r.out.slice(0, 200)}` };
+    let sid = null;
+    for (let i = 0; i < 10 && !sid; i++) { await sleep(2000); const now = await agents(); const row = now?.find((x) => x.id === jobId); if (row?.sessionId) sid = row.sessionId; }
+    const st = loadState(); const cc = find(st, c.name);
+    if (cc) { cc.jobId = jobId; cc.jobSessionId = sid || null; if (sid) adoptSession(cc, sid, "叫醒失敗後備援開新對話"); cc.respawnFlags = jobFlags(jobId) || cc.respawnFlags; cc.reviveFailures = 0; saveState(st); }
+    return { result: "new-conversation", viaFallback: true, jobId, sessionId: sid, recentTurns: turns.count, reason };
+  }
+
   // 叫醒。回傳 { result, ... }；result：already-awake／thawed／resumed／new-conversation／deferred-memory／failed
   async function wake(idOrName, opts = {}) {
     const name = find(loadState(), idOrName)?.name || String(idOrName);
@@ -229,7 +280,7 @@ export function createConversations({ dataDir, logsDir, configPath, enqueuePlatf
     log(`「${c.name}」叫醒（${requestedBy}）：在 ${c.cwd} 執行 claude --bg --resume ${resumeId}（工作原本的對話）；目前對話上下文約 ${info.contextTokens || "?"} tokens，最後活動 ${info.lastActivityAt || "?"}`);
     const r = await run(["--bg", "--resume", resumeId], c.cwd);
     log(`resume 輸出：code=${r.code} ${r.out.slice(0, 300)}`);
-    if (r.code !== 0 || /started a copy|fork/i.test(r.out)) return { result: "failed", reason: `resume 失敗：${r.out.slice(0, 200)}` };
+    if (r.code !== 0 || /started a copy|fork/i.test(r.out)) return await startFresh(c, { requestedBy, userText, userMessageId, reason: `resume 失敗：${r.out.slice(0, 80)}` });
     const jobId = c.jobId || resumeId.slice(0, 8);
     // 規則（v0.6／v0.7）：只有出現 Resume 畫面才開新對話；沒出現（小對話或暫存還有效）就直接接續。
     // freshOnWake=true 時，沒出現 Resume 畫面也送 /clear（預設關）。
@@ -253,7 +304,7 @@ export function createConversations({ dataDir, logsDir, configPath, enqueuePlatf
         const exe = await claudeExe();
         dialog = await chooseNewConversation(exe, row.id);
         log(`Resume 畫面處理：${dialog.ok ? "已選新對話" : "未完成"}；${dialog.steps.join("；")}${dialog.reason ? `；${dialog.reason}` : ""}`);
-        if (!dialog.ok) return { result: "failed", reason: `Resume 畫面無法處理（${dialog.reason}），請人工處理`, dialog };
+        if (!dialog.ok) return await startFresh(c, { requestedBy, userText, userMessageId, reason: `Resume 畫面無法處理：${dialog.reason}` });
         continue;
       }
       if (row.waitingFor && row.waitingFor !== "dialog open") return { result: "failed", reason: `叫醒後在等待：${row.waitingFor}` };
@@ -282,7 +333,7 @@ export function createConversations({ dataDir, logsDir, configPath, enqueuePlatf
         Object.assign(c, cc);
       }
     }
-    if (!ok) return { result: "failed", reason: "觀察 90 秒後仍未就緒" };
+    if (!ok) return await startFresh(c, { requestedBy, userText, userMessageId, reason: "觀察 90 秒後仍未就緒" });
     // 檢查啟動設定有沒有保留（遠端控制、--add-dir 等）
     const flagsNow = jobFlags(c.jobId);
     const missing = (c.respawnFlags || []).filter((x) => x.startsWith("--") && !(flagsNow || []).includes(x));
@@ -609,9 +660,11 @@ export function createConversations({ dataDir, logsDir, configPath, enqueuePlatf
     const table = await processTable();
     return Object.values(state.conversations).map((c) => {
       const workingSetMB = c.pid && table ? treeOf(c.pid, table).reduce((sum, p) => sum + (p.ws || 0), 0) : c.frozen?.beforeMB || null;
+      // 上下文大小：只有名冊（managed）且在執行的對話會在巡檢時更新；其他對話（使用者 看到有的有條、有的沒有）直接從逐字稿補
+      const info = c.contextTokens == null || !c.lastActivityAt ? summarize(c.sessionId) : null;
       return ({ id: `claude:${c.name}`, name: c.name, platform: "claude", sessionId: c.sessionId, sessionHistory: c.sessionHistory, jobId: c.jobId,
       state: c.frozen ? "frozen" : c.pid ? (c.waitingFor ? "waiting" : c.status === "busy" ? "busy" : "idle") : "sleeping", model: c.model || claudeModelFromFlags(c.respawnFlags) || null,
-      waitingFor: c.waitingFor, lastActivityAt: c.lastActivityAt || summarize(c.sessionId).lastActivityAt, contextTokens: c.contextTokens, workingSetMB, frozenAt: c.frozen?.at || null });
+      waitingFor: c.waitingFor, lastActivityAt: c.lastActivityAt || info?.lastActivityAt, contextTokens: c.contextTokens ?? info?.contextTokens ?? null, workingSetMB, frozenAt: c.frozen?.at || null });
     });
   }
 

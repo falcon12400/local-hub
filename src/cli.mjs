@@ -1,5 +1,5 @@
 // local-hub 指令：
-//   node src/cli.mjs start        確保伺服器在背景執行
+//   node src/cli.mjs start [--from 來源] [--force]  開平台（唯一入口）：正常就不動、有人在開就回報後結束；--force 會結束卡死的平台再開，要先問使用者
 //   node src/cli.mjs status       看接回功能的狀態
 //   node src/cli.mjs check        請伺服器立即檢查一次
 //   node src/cli.mjs dry-run      在本程序試跑一次（只判斷、不接回、不改狀態）
@@ -21,6 +21,7 @@
 //   node src/cli.mjs progress attach <專案> --file "絕對路徑.jsonl" [--title "…"] | list [<專案>] | detach <來源 id>
 //   node src/cli.mjs job run <對話> --cwd <絕對資料夾> -- <程式> [參數…]  由平台執行並追蹤長工作
 //   node src/cli.mjs job list [--owner <對話>] [--active] | show <id> | stop <id> | waiting <id> --reason "…" | heartbeat <id> [--note "…"] | note <id> --text "…" | complete <id> [--status completed|failed] [--summary "…"]
+//   node src/cli.mjs search "<關鍵字>" [--days 7]  搜尋所有對話的近期紀錄（找「是哪個對話做的」）
 //   node src/cli.mjs publish-apk [說明]              把剛建好的 debug APK 發布給手機 App 的「檢查更新」
 //   node src/cli.mjs open                        在這台電腦打開網頁版（自動配對）
 //   node src/cli.mjs pair                        產生手機 App 配對碼（一次性，10 分鐘有效）
@@ -28,7 +29,8 @@
 //   node src/cli.mjs revoke <deviceId>           撤銷手機（權杖立即失效）
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { ensureRunning, api } from "./launch-lib.mjs";
+import { api } from "./launch-lib.mjs";
+import { launch } from "./launcher.mjs";
 import { createKeeper } from "./lifecycle/keeper.mjs";
 import { createProjectProgress } from "./app/project-progress.mjs";
 
@@ -36,7 +38,12 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const cmd = process.argv[2] || "status";
 const out = (x) => console.log(JSON.stringify(x, null, 2));
 
-if (cmd === "start") out(await ensureRunning(root));
+if (cmd === "start") {
+  const fi = process.argv.indexOf("--from");
+  const r = await launch(root, { from: fi > 0 ? process.argv[fi + 1] : "未註明", force: process.argv.includes("--force"), say: (s) => console.error(`… ${s}`) });
+  out(r);
+  if (!r.ok && !r.inProgress) process.exitCode = 1;
+}
 else if (cmd === "status") out(await api("GET", "/api/lifecycle"));
 else if (cmd === "check") out(await api("POST", "/api/lifecycle/check"));
 else if (cmd === "reset-halt") out(await api("POST", "/api/lifecycle/reset-halt"));
@@ -55,6 +62,15 @@ else if (cmd === "dry-run") {
   const from = fi > 0 ? process.argv[fi + 1] : "cli";
   const si = process.argv.indexOf("--from-id");
   const sourceConversation = si > 0 ? process.argv[si + 1] : undefined;
+  // 送訊內文檢查（2026-12-17）：--from 寫在內文前面會送出「--from」；內文的引號被 shell 拆開會只送出前半段。兩種都直接報錯，不送。
+  if (cmd === "send") {
+    const rest = process.argv.slice(4);
+    const extra = rest.slice(1).filter((a, i, all) => !["--from", "--from-id"].includes(a) && !["--from", "--from-id"].includes(all[i - 1]));
+    if (!rest[0] || /^--from(-id)?$/.test(rest[0]) || extra.length) {
+      out({ error: `沒有送出：${extra.length ? "內文被拆成多個參數（多半是內文裡有引號），請把引號拿掉或改用「」後重送" : "內文要緊接在對象後面"}。用法：send <對象> "<內文>" [--from <名稱>] [--from-id <id>]` });
+      process.exit(1);
+    }
+  }
   try {
     if (cmd === "ids") out(await (await fetch(`${base}/ids`)).json());
     else if (cmd === "relink") out(await (await fetch(`${base}/ids/relink`, { method: "POST", headers: H, body: JSON.stringify({ id: name, target: process.argv[4] }) })).json());
@@ -167,6 +183,33 @@ else if (cmd === "dry-run") {
     const r = await fetch("http://127.0.0.1:8702/api/v1/tasks/ephemeral", { method: "POST", headers: { "content-type": "application/json", "x-requested-with": "local-hub", "x-relay-key": key }, body: JSON.stringify(body) });
     out(await r.json()); if (!r.ok) process.exitCode = 1;
   } catch (e) { out({ error: `無法連線 local-hub：${e.message}` }); process.exitCode = 1; }
+} else if (cmd === "followup") {
+  // followup add --owner <對話> --at <ISO 時間，例如 2026-12-19T23:47:00+08:00> --text "要回頭確認什麼" [--from <你>]；followup list [pending|done|all]；followup done <編號> --note "結論與證據"；followup cancel <編號>
+  const arg = (k) => { const i = process.argv.indexOf(k); return i > 0 ? process.argv[i + 1] : undefined; };
+  const H = { "content-type": "application/json", "x-requested-with": "local-hub" };
+  const base = "http://127.0.0.1:8702/api/app/followups";
+  const sub = process.argv[3];
+  try {
+    if (sub === "add") out(await (await fetch(base, { method: "POST", headers: H, body: JSON.stringify({ owner: arg("--owner"), dueAt: arg("--at"), text: arg("--text"), by: arg("--from") }) })).json());
+    else if (sub === "list") out(await (await fetch(`${base}?status=${encodeURIComponent(process.argv[4] || "pending")}`, { headers: H })).json());
+    else if (sub === "done" || sub === "cancel") out(await (await fetch(`${base}/${process.argv[4]}/${sub}`, { method: "POST", headers: H, body: JSON.stringify({ note: arg("--note") }) })).json());
+    else { console.error("用法：followup add --owner <對話> --at <ISO 時間> --text <內容> | list [pending|done|all] | done <編號> --note <結論> | cancel <編號>"); process.exitCode = 2; }
+  } catch (e) { out({ error: `無法連線 local-hub：${e.message}` }); process.exitCode = 1; }
+} else if (cmd === "search") {
+  const args = process.argv.slice(3); let days = 7;
+  const di = args.indexOf("--days"); if (di >= 0) { days = Number(args[di + 1]) || 7; args.splice(di, 2); }
+  const q = args.join(" ").trim();
+  if (!q) { console.error('用法：search "<關鍵字 關鍵字>" [--days 7]'); process.exit(2); }
+  let r, j;
+  try { r = await fetch(`http://127.0.0.1:${process.env.PORT || 8702}/api/app/search?${new URLSearchParams({ q, days: String(days) })}`); j = await r.json(); }
+  catch (e) { console.error(`連不到 local-hub：${e.message}`); process.exit(1); }
+  if (!r.ok) { console.error(j.error || `HTTP ${r.status}`); process.exit(1); }
+  if (!j.items.length) console.log(`最近 ${j.days} 天沒有對話同時提到：${j.terms.join("、")}（可減少關鍵字，或加 --days 30）`);
+  const tw = (iso) => new Date(iso).toLocaleString("zh-TW", { timeZone: "Asia/Taipei", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
+  for (const c of j.items) {
+    console.log(`■ ${c.title || c.conversation}  ${c.hubId || ""}  [${c.conversation}]  符合 ${c.matches} 則`);
+    for (const h of c.hits) console.log(`   ${tw(h.at)}  ${h.role}  #${h.seq}  ${h.snippet}`);
+  }
 } else if (cmd === "publish-apk") {
   const fs = await import("node:fs"); const crypto = await import("node:crypto");
   const out1 = path.join(root, "android-app", "app", "build", "outputs", "apk", "debug");

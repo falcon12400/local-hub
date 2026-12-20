@@ -5,12 +5,16 @@ import { claudeHomeDir } from "../platform.mjs";
 
 const claudeConfigDir = claudeHomeDir();
 
+// 找到的路徑記起來：對話清單每次輪詢都會問，逐一掃所有專案資料夾會霸占事件迴圈（CPU 取樣）
+const found = new Map();
 export function transcriptPath(sessionId) {
+  const hit = found.get(sessionId);
+  if (hit && fs.existsSync(hit)) return hit;
   const root = path.join(claudeConfigDir, "projects");
   try {
     for (const d of fs.readdirSync(root)) {
       const f = path.join(root, d, `${sessionId}.jsonl`);
-      if (fs.existsSync(f)) return f;
+      if (fs.existsSync(f)) { found.set(sessionId, f); return f; }
     }
   } catch {}
   return null;
@@ -36,19 +40,32 @@ const textOf = (e) => {
 };
 const hasToolUse = (e) => Array.isArray(e.message?.content) && e.message.content.some((x) => x.type === "tool_use");
 
+// 主對話的精簡內容，檔案沒變就用上次解析的結果。以前每次輪詢都把每個對話重讀 2 MB、整份 JSON 解析，
+// 一次霸占事件迴圈好幾秒，手機就收到 503（2026-12-17 使用者）。只留文字與用量，不留工具輸出，省記憶體。
+const parsed = new Map();
+function mainOf(file) {
+  const st = fs.statSync(file), hit = parsed.get(file);
+  if (hit && hit.size === st.size && hit.mtimeMs === st.mtimeMs) { parsed.delete(file); parsed.set(file, hit); return hit; }
+  const main = tailEntries(file).filter(isMain).map((e) => ({ type: e.type, timestamp: e.timestamp, text: textOf(e), toolUse: hasToolUse(e), usage: e.type === "assistant" ? e.message?.usage || null : null }));
+  const v = { size: st.size, mtimeMs: st.mtimeMs, mtime: st.mtime.toISOString(), main };
+  parsed.delete(file); parsed.set(file, v);
+  if (parsed.size > 48) parsed.delete(parsed.keys().next().value);
+  return v;
+}
+
 // 摘要資訊：最後活動時間（主對話的 user／assistant）、上下文 tokens 估計（最後一次 usage）、最後一回合是否已結束
 export function summarize(sessionId) {
   const file = transcriptPath(sessionId);
   if (!file) return { file: null };
-  const entries = tailEntries(file);
-  const main = entries.filter(isMain);
+  let t;
+  try { t = mainOf(file); } catch { return { file: null }; }
+  const main = t.main;
   const last = main.at(-1);
-  const lastAssistant = [...main].reverse().find((e) => e.type === "assistant" && e.message?.usage);
-  const u = lastAssistant?.message?.usage || {};
+  const u = main.findLast((e) => e.usage)?.usage || {};
   const contextTokens = (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.output_tokens || 0);
   // 回合結束：最後一筆主對話是助理的文字回覆、沒有呼叫工具
-  const turnEnded = Boolean(last && last.type === "assistant" && !hasToolUse(last) && textOf(last).trim());
-  return { file, lastActivityAt: last?.timestamp || null, contextTokens, turnEnded, mtime: fs.statSync(file).mtime.toISOString() };
+  const turnEnded = Boolean(last && last.type === "assistant" && !last.toolUse && last.text.trim());
+  return { file, lastActivityAt: last?.timestamp || null, contextTokens, turnEnded, mtime: t.mtime };
 }
 
 // sinceIso 之後，助理的文字回覆（排除子代理）。回合結束的才標記 final。
@@ -56,14 +73,16 @@ export function repliesSince(sessionId, sinceIso) {
   const file = transcriptPath(sessionId);
   if (!file) return [];
   const since = Date.parse(sinceIso || 0);
-  const main = tailEntries(file).filter(isMain).filter((e) => Date.parse(e.timestamp) > since);
+  let all;
+  try { all = mainOf(file).main; } catch { return []; }
+  const main = all.filter((e) => Date.parse(e.timestamp) > since);
   const out = [];
   main.forEach((e, i) => {
     if (e.type !== "assistant") return;
-    const t = textOf(e).trim();
+    const t = e.text.trim();
     if (!t) return;
     const next = main[i + 1];
-    out.push({ at: e.timestamp, text: t, final: !hasToolUse(e) && (!next || next.type === "user") });
+    out.push({ at: e.timestamp, text: t, final: !e.toolUse && (!next || next.type === "user") });
   });
   return out;
 }

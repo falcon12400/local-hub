@@ -15,7 +15,9 @@ import { DatabaseSync } from "node:sqlite";
 import QRCode from "qrcode";
 import { plainRollout } from "../codex/rollout-file.mjs";
 import { createTimeline, sessionFiles, rolloutFiles, agyFiles } from "./timeline.mjs";
-import { agyCatalog, agyBusy } from "../agy/adapter.mjs";
+import { createSyncFeed } from "./sync-feed.mjs";
+import { searchConversations } from "./search.mjs";
+import { agyCatalog, agyBusy, agyCanonical, setAgyRecoveryHooks } from "../agy/adapter.mjs";
 import { codexActiveTurns } from "../codex/adapter.mjs";
 import { agyQuota, startAgyQuotaLoop } from "../agy/quota.mjs";
 import { agyImageUsage } from "../agy/images.mjs";
@@ -26,7 +28,14 @@ import { createMentions, toolPathsOf, SENSITIVE } from "./mentions.mjs";
 import { createMemory } from "./memory.mjs";
 import { createNotifications } from "./notifications.mjs";
 import { createResponseWatch } from "./response-watch.mjs";
-import { createQuotaNotice } from "./quota-notice.mjs";
+import { createRootCauseCheck, gitSubjects } from "./root-cause-check.mjs";
+import { createQuotaNotice, codexExhausted, claudeExhausted, agyExhausted, normalizeClaudeQuota } from "./quota-notice.mjs";
+import { createQuotaResume } from "./quota-resume.mjs";
+import { createCtxSummary } from "./ctx-summary.mjs";
+import { createCtxSummarizer } from "./ctx-summarizer.mjs";
+import { createFollowups, createFollowupScanner } from "./followups.mjs";
+import { stripQuoted as stripQuotedReply } from "./reply-codes.mjs";
+import { pruneDiagnostics } from "../host-context.mjs";
 import { rateLimits } from "../codex/adapter.mjs";
 import { createConvIds } from "../conv-ids.mjs";
 import { createAliases } from "./aliases.mjs";
@@ -87,7 +96,7 @@ export function isExecRollout(file, cache = new Map()) {
   return exec;
 }
 
-export function createAppApi({ dataDir, apiV1, conversations, convState, jobs = null, now = () => Date.now(), codexRateLimits = rateLimits, memFreeMB = availableMemoryMB }) {
+export function createAppApi({ dataDir, apiV1, conversations, convState, jobs = null, now = () => Date.now(), codexRateLimits = rateLimits, memFreeMB = availableMemoryMB, hostContext = null }) {
   const configFile = path.join(dataDir, "app-config.json");
   function config() {
     let c = {};
@@ -117,7 +126,7 @@ export function createAppApi({ dataDir, apiV1, conversations, convState, jobs = 
   }
 
   const db = new DatabaseSync(path.join(dataDir, "app.sqlite"));
-  db.exec(`PRAGMA journal_mode = WAL;
+  db.exec(`PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;
 CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, name TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, login TEXT,
   created_at TEXT NOT NULL, last_seen_at TEXT, revoked_at TEXT);
 CREATE TABLE IF NOT EXISTS app_uploads (file_id TEXT PRIMARY KEY, device_id TEXT NOT NULL, conv_id TEXT NOT NULL, name TEXT, size INTEGER, created_at TEXT NOT NULL);
@@ -168,10 +177,16 @@ CREATE INDEX IF NOT EXISTS media_artifacts_conv ON media_artifacts (conv_id, cre
         network: { transports, validated: Boolean(body.network?.validated), metered: Boolean(body.network?.metered) },
       },
       checks, events,
+      trigger: diagnosticText(body.trigger, 40) || null, // manual｜auto-network（App 偵測到網路異常自動存的）
     };
+    try {
+      const stamps = events.map((x) => x.atMs).filter(Number.isFinite);
+      report.host = hostContext?.({ fromMs: stamps.length ? Math.min(...stamps) : null, toMs: stamps.length ? Math.max(...stamps) : null }) ?? null;
+    } catch {}
     fs.mkdirSync(diagnosticDir, { recursive: true });
     const file = path.join(diagnosticDir, `${receivedAt.replace(/[:.]/g, "-")}-${id}.json`);
     fs.writeFileSync(`${file}.tmp`, JSON.stringify(report, null, 2)); fs.renameSync(`${file}.tmp`, file);
+    pruneDiagnostics(diagnosticDir);
     return { id, receivedAt };
   }
 
@@ -261,6 +276,21 @@ CREATE INDEX IF NOT EXISTS media_artifacts_conv ON media_artifacts (conv_id, cre
   }
   const timeline = createTimeline({ db, convSessions });
   // Antigravity 送訊失敗：紀錄裡不會有，插一則狀態讓手機看得到（使用者）
+  // Antigravity 對話自動換新（使用者）：換完或換不成都通知使用者；交接時帶上所屬專案的記憶檔
+  setAgyRecoveryHooks({
+    notify: ({ entryId, ok, preventive, detail }) => {
+      const conversationId = `agy:${entryId}`;
+      const who = agyTitles()[entryId] || agyCatalog().find((t) => t.id === entryId)?.title || "Antigravity 對話";
+      notifications.add(ok
+        ? { conversationId, title: "本機整合平台", type: "done", source: "agy-succession", status: "已完成", summary: `「${who}」${preventive ? "快滿了" : "壞掉了"}，已自動換成新對話接著做，你照常用就好` }
+        : { conversationId, title: "本機整合平台", type: "attention", source: "agy-succession", status: "需要使用者處理", summary: `「${who}」要換新對話但沒換成：${String(detail || "原因不明").slice(0, 120)}` });
+    },
+    memoryFile: (entryId) => {
+      const pr = projects.load().find((x) => (x.conversations || []).includes(`agy:${entryId}`));
+      const f = pr ? memory.projectFile(pr) : null;
+      return f && fs.existsSync(f) ? f : null;
+    },
+  });
   apiV1.setAgyFailHook?.((convId, msgId, detail) => { try { timeline.addStatus(convId, `f:${msgId}`, `#${msgId} 沒有送達：`, detail); } catch {} });
   const mentions = createMentions({ timeline, claudeFiles: (convId) => (convId.startsWith("claude:") ? sessionFiles(convState()[convId.slice(7)]).map((x) => x.file) : []) });
   const known = (convId) => convId.startsWith("agy:") ? (config().agyEnabled !== false && agyCatalog().some((t) => t.id === convId.slice(4))) : convId.startsWith("codex:") ? codexIds().includes(convId.slice(6)) : Boolean(convState()[convId.replace(/^claude:/, "")]);
@@ -309,7 +339,7 @@ CREATE INDEX IF NOT EXISTS media_artifacts_conv ON media_artifacts (conv_id, cre
     return f;
   }
   async function publishArtifact(input) {
-    const convId = String(input.conversation || input.convId || "");
+    const convId = agyCanonical(String(input.conversation || input.convId || ""));
     if (!known(convId)) return { code: 404, error: "沒有這個對話" };
     const f = realFile(String(input.path || ""), { anyType: true });
     if (f.error) return { code: 400, error: f.error };
@@ -346,7 +376,7 @@ CREATE INDEX IF NOT EXISTS media_artifacts_conv ON media_artifacts (conv_id, cre
   function executionState(c) {
     const platformRun = c.id.startsWith("agy:") ? agyBusy(c.id.slice(4)) : c.id.startsWith("codex:") ? codexActiveTurns().some((t) => `codex:${t.threadId}` === c.id) : false;
     if (c.state === "busy" || platformRun) return { state: "working", evidence: platformRun ? "platform-run" : "busy", at: iso() };
-    const job = jobs?.active?.().find((x) => x.owner === c.id);
+    const job = jobs?.active?.().find((x) => agyCanonical(x.owner) === c.id);
     if (job) return { state: "working", evidence: "managed-job", jobId: job.id, title: job.title, jobState: job.state, waitingReason: job.waitingReason || null, at: job.updatedAt || job.startedAt || iso() };
     const reply = executionFromReply(timeline.lastFinal(c.id), { inProgressVerified: false });
     const turn = c.id.startsWith("codex:") ? timeline.codexTurnState(c.id) : null;
@@ -365,9 +395,18 @@ CREATE INDEX IF NOT EXISTS media_artifacts_conv ON media_artifacts (conv_id, cre
   const recentlyActiveIds = () => [...codexCatalog().map((t) => ({ id: `codex:${t.id}`, at: t.lastActivityAt })), ...(config().agyEnabled === false ? [] : agyCatalog().map((t) => ({ id: `agy:${t.id}`, at: t.lastActivityAt })))]
     .filter((x) => x.at && Date.now() - Date.parse(x.at) < 120000).map((x) => x.id);
   const withUser = (x) => { touch(x.id); return { ...x, lastUserMessageAt: timeline.lastUserAt(x.id), executionState: twoState(executionState(x)) }; };
-  async function listConversations() {
-    return (await listConversations0()).map(withUser);
+  // 清單組一次要 1 秒以上，而 App 與網頁每幾秒輪詢一次：同時進來的請求共用同一次計算，結果沿用 1.5 秒，避免越疊越慢（使用者）
+  let listCache = { at: 0, p: null };
+  function listConversations() {
+    // 還在算的那一次超過 60 秒就當它不會回來了，重算（2026-12-17 #3428：一次卡死讓之後每個請求都 503）
+    if (listCache.p && (listCache.at === 0 ? Date.now() - listCache.started < 60000 : Date.now() - listCache.at < listTtlMs)) return listCache.p;
+    const entry = { at: 0, started: Date.now(), p: null };
+    entry.p = listConversations0().then((items) => { const out = items.map(withUser); entry.at = Date.now(); return out; });
+    entry.p.catch(() => { if (listCache === entry) listCache = { at: 0, p: null }; });
+    listCache = entry;
+    return entry.p;
   }
+  const listTtlMs = process.env.LOCAL_HUB_TEST ? 0 : 1500;
   async function listConversations0() {
     const claude = (await claudeList()).map((c) => ({ id: c.id, provider: "claude", title: c.name, model: c.model || null, state: c.state, waitingFor: c.waitingFor || null, lastActivityAt: c.lastActivityAt || null, lastSeq: timeline.lastSeq(c.id), contextTokens: c.contextTokens ?? null }));
     const codex = codexCatalog().map((t) => { const id = `codex:${t.id}`; return { id, provider: "codex", title: t.title, model: apiV1.codexModelOf?.(t.id) || null, state: "idle", lastActivityAt: t.lastActivityAt, lastSeq: timeline.lastSeq(id), contextTokens: null }; });
@@ -378,7 +417,7 @@ CREATE INDEX IF NOT EXISTS media_artifacts_conv ON media_artifacts (conv_id, cre
       const text = fs.readFileSync(path.join(codexHomeDir(), "config.toml"), "utf8");
       return { model: /^model\s*=\s*"([^"]+)"/m.exec(text)?.[1] || null, reasoningEffort: /^model_reasoning_effort\s*=\s*"([^"]+)"/m.exec(text)?.[1] || null };
     } catch { return { model: null, reasoningEffort: null }; } })();
-    return [...claude, ...codex.map((c) => ({ ...c, model: c.model || codexDefaults.model, reasoningEffort: codexDefaults.reasoningEffort })), ...agy].map((c) => aliases.apply({ ...c, modelTier: modelTier(c.model), hubId: convIds.idOf(c.id) }));
+    return [...claude, ...codex.map((c) => ({ ...c, model: c.model || codexDefaults.model, reasoningEffort: apiV1.codexEffortOf?.(c.id) || codexDefaults.reasoningEffort })), ...agy].map((c) => aliases.apply({ ...c, modelTier: modelTier(c.model), hubId: convIds.idOf(c.id) }));
   }
 
   // ---- 額度 ----
@@ -408,7 +447,7 @@ CREATE INDEX IF NOT EXISTS media_artifacts_conv ON media_artifacts (conv_id, cre
         codex = r?.error ? { error: r.error } : rl ? { plan: rl.planType || null, fiveHour: win(rl.primary), weekly: win(rl.secondary), fullResetAvailable, limitReached: Boolean(rl.rateLimitReachedType) } : null;
       } catch (e) { codex = { error: e.message }; }
       let claude = null;
-      try { claude = JSON.parse(fs.readFileSync(path.join(dataDir, "claude-quota.json"), "utf8")); } catch {}
+      try { claude = normalizeClaudeQuota(JSON.parse(fs.readFileSync(path.join(dataDir, "claude-quota.json"), "utf8"))); } catch {}
       // Antigravity：背景每 5 分鐘讀一次（/usage），這裡只拿快取
       // 生圖（Nano Banana）：Google 不公開剩幾張，從 Antigravity 紀錄推算用量與用完後的恢復時間
       const antigravity = config().agyEnabled === false ? null : { ...(agyQuota() || {}), images: agyImageUsage({ windowEnd: agyQuota()?.groups?.find((g) => g.id === "GEMINI MODELS")?.fiveHour?.resetsAt || null, historyFile: path.join(dataDir, "agy-image-history.json") }) };
@@ -493,13 +532,41 @@ CREATE INDEX IF NOT EXISTS media_artifacts_conv ON media_artifacts (conv_id, cre
   }
   if (!process.env.LOCAL_HUB_TEST) { setTimeout(() => quotaResumeTick().catch(() => {}), 30000); setInterval(() => quotaResumeTick().catch(() => {}), 30000); }
   // 通知／未讀（使用者；Codex #732）：忙→閒偵測每 20 秒一次；摘要取最後一則 AI 回覆開頭
+  // 根因檢核（試行，app-config 的 rootCauseCheck：{ conversations, until }）
+  const rootCause = createRootCauseCheck({
+    db, now, config: () => config().rootCauseCheck, subjects: gitSubjects(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..")),
+    remind: (id, text) => remindConv(id, text), log: (m) => console.log(`[${iso()}] [根因檢核] ${m}`),
+  });
   const notifications = createNotifications({
     db, now,
     titleOf: (id) => aliases.displayNameOf(id) || id.replace(/^claude:/, ""),
     lastUserAt: (id) => timeline.lastUserAt(id),
-    isWorkActive: (id) => (id.startsWith("agy:") && agyBusy(id.slice(4))) || (id.startsWith("codex:") && codexActiveTurns().some((t) => `codex:${t.threadId}` === id)) || Boolean(jobs?.active?.().some((job) => job.owner === id)),
+    isWorkActive: (id) => (id.startsWith("agy:") && agyBusy(id.slice(4))) || (id.startsWith("codex:") && codexActiveTurns().some((t) => `codex:${t.threadId}` === id)) || Boolean(jobs?.active?.().some((job) => agyCanonical(job.owner) === id)),
     lastReply: (id) => { try { const it = timeline.page(id, { limit: 20 }).items.reverse().find((x) => x.role === "assistant" && x.kind === "text" && x.text); return it ? { full: it.text, summary: it.text.replace(/^.*[🏁📝].*$/gmu, "").replace(/\s+/g, " ").trim().slice(0, 80) } : null; } catch { return null; } },
   });
+  // 增量同步（使用者，契約 docs/APP-SYNC-V1.md）：/sync 只查 sqlite，讀紀錄檔由背景 tick 做
+  function relayStatusRows(openIds) {
+    const file = path.join(dataDir, "relay.sqlite");
+    if (!fs.existsSync(file)) return [];
+    const rdb = new DatabaseSync(file, { readOnly: true });
+    try {
+      const ids = openIds.filter(Number.isInteger).slice(0, 500);
+      return rdb.prepare(`SELECT id, status FROM messages WHERE id > (SELECT COALESCE(MAX(id), 0) - 500 FROM messages)${ids.length ? ` OR id IN (${ids.join(",")})` : ""}`).all();
+    } finally { rdb.close(); }
+  }
+  const syncFeed = createSyncFeed({
+    db, timeline, listConversations, relayRows: relayStatusRows,
+    decorate: (convId, raw) => {
+      const it = raw.text?.includes("local-hub://") ? { ...raw, text: fixClaudeLinks(raw.text, convState(), convIds.resolve) } : raw;
+      if (!it.relayMessageId) return it;
+      const st = status(convId, it.relayMessageId);
+      return { ...it, deliveryState: st.state, replySeq: st.replySeq };
+    },
+  });
+  if (!process.env.LOCAL_HUB_TEST) {
+    setInterval(() => syncFeed.tick().catch((e) => console.log(`[${iso()}] [同步] ${e.message}`)), 2000).unref();
+    setInterval(() => { try { syncFeed.prune(); } catch {} }, 3600000).unref();
+  }
   let scanning = false;
   async function notifyTick() {
     try {
@@ -515,11 +582,19 @@ CREATE INDEX IF NOT EXISTS media_artifacts_conv ON media_artifacts (conv_id, cre
         for (const id of recent) { try { await timeline.refresh(id); } catch {} }
         await notifications.scanReplies({ ids: recent, page: (id, o) => timeline.page(id, o), lastSeq: (id) => timeline.lastSeq(id), remind: remindConv });
       } finally { scanning = false; }
+      try {
+        for (const id of config().rootCauseCheck?.conversations || []) await timeline.refresh(id).catch(() => {});
+        await rootCause.check();
+      } catch (e) { console.log(`[${iso()}] [根因檢核] ${e.message}`); }
       await forwardAskReplies();
       lastAll = all;
       await watchAsks(all);
       await responseWatch.check(all.map((c) => ({ id: c.id, state: c.state, waitingFor: c.waitingFor || null, lastActivityAt: c.lastActivityAt || null, busy: isBusyNow(c) })));
       await review.review();
+      await quotaResume.check(all);
+      ctxCheckpointAll(all);
+      try { followupScanner.scan(all.filter((c) => c.lastActivityAt && Date.now() - Date.parse(c.lastActivityAt) < 2 * 86400e3).map((c) => c.id)); followups.tick(); } catch (e) { console.log(`[${iso()}] [追蹤] ${e.message}`); }
+      ctxSummarizer.tick(all).catch((e) => console.log(`[${iso()}] [摘要] ${e.message}`)); // 影子模式：不等、不擋主流程
     } catch {}
   }
   if (!process.env.LOCAL_HUB_TEST) setInterval(notifyTick, 20000);
@@ -591,12 +666,18 @@ ${body}`, "local-hub 代轉回覆"); }
       if (!r.ok) { row.error = String(r.error).slice(0, 200); save(); return { ok: false }; }
       const cls = classifyScreen({ lines: r.lines, box: r.box });
       row.kind = cls.kind; row.actionable = cls.actionable ? 1 : 0; row.excerpt = cls.excerpt; save();
+      rememberDialog(targetConv, cls.kind, r.lines.filter((l) => l.trim()).slice(-14).join("\n"), dialogOptions(r.lines));
       return { ok: true, ...cls };
     } catch (e) { row.error = String(e.message).slice(0, 200); try { save(); } catch {} return { ok: false }; }
     finally { peeking = false; }
   }
   // 平台代按確認（2026-12-14 使用者）：使用者在手機／網頁按按鈕 → 平台 attach 看畫面，
   // 只有「授權視窗且游標停在第 1 個選項 Yes」才送一個 Enter；LLM 全程不介入；不送 Esc／Ctrl+C；其餘畫面只回報不按。
+  // 對話框短期快照（Codex #3709、使用者）：讀到授權視窗／選單就記下 2 分鐘；之後對話已處理完，
+  // GET /dialog 仍可回 recentSnapshot（只供閱讀，不能再按），讓使用者來不及按時看得到剛剛的選項。
+  const SNAP_MS = 120_000, dialogSnaps = new Map();
+  const rememberDialog = (conv, kind, screen, options) => { if (kind === "permission" || kind === "menu") dialogSnaps.set(conv, { at: iso(), ms: Date.now(), kind, screen, options }); };
+  const recentDialog = (conv) => { const s = dialogSnaps.get(conv); if (!s) return null; if (Date.now() - s.ms > SNAP_MS) { dialogSnaps.delete(conv); return null; } return { at: s.at, kind: s.kind, screen: s.screen, options: s.options, readOnly: true, note: "這是剛剛偵測到的對話框，對話已經往下走，不能再按" }; };
   async function dialogFor(targetConv, press, choice = null) {
     if (press && choice != null) { const n = Number(choice?.n); if (!Number.isInteger(n) || n < 1 || n > 9 || !String(choice?.text || "").trim()) return { code: 400, error: "請帶 { n, text }（選項編號與文字）" }; }
     if (peeking) return { code: 409, error: "平台正在讀另一個視窗，請數秒後再試" };
@@ -613,6 +694,8 @@ ${body}`, "local-hub 代轉回覆"); }
       const cls = classifyScreen({ lines: r.lines, box: r.box });
       const view = (lines) => lines.filter((l) => l.trim()).slice(-14).join("\n");
       const out = { code: 200, kind: cls.kind, label: cls.label, canConfirm: canConfirmScreen(r.lines), options: dialogOptions(r.lines), screen: view(r.lines), pressed: !!r.pressed };
+      rememberDialog(targetConv, cls.kind, out.screen, out.options);
+      if (cls.kind !== "permission" && cls.kind !== "menu") { const snap = recentDialog(targetConv); if (snap) out.recentSnapshot = snap; }
       if (r.pressed) { const a = classifyScreen({ lines: r.after || [], box: r.box }); out.afterKind = a.kind; out.screenAfter = view(r.after || []); out.stillWaiting = a.kind === "permission"; }
       db.prepare("INSERT INTO screen_peek_log (at, conv, msg_id, waited_min, target_state, reason, skipped, ok, ms, kind, actionable, excerpt, error) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)").run(iso(), targetConv, null, null, c.state || null, press ? "使用者按代按確認" : "使用者查看對話框", null, 1, r.ms, cls.kind, cls.actionable ? 1 : 0, cls.excerpt, r.pressed ? "已按確認" : null);
       return out;
@@ -670,6 +753,33 @@ ${body}`, "local-hub 代轉回覆"); }
     notifyUser: (conversationId, summary) => notifications.add({ conversationId, summary: summary.slice(0, 200), title: "本機整合平台", type: "attention", source: "response-watch", status: "需要使用者處理" }),
     tell: (id, text) => { try { apiV1.sendMessage(/^(claude|codex|agy):/.test(id) ? id : convOfName(id), { from: "local-hub", origin: "platform", wake: "auto", text }); } catch {} },
   });
+  // 對話脈絡摘要第一期：零成本救援快照＋摘要資料與讀取（不呼叫模型；docs/CTX-SUMMARY.md）
+  const ctxSummary = createCtxSummary({ db });
+  const ctxSummarizer = createCtxSummarizer({ db, store: ctxSummary, submit: (b, o) => apiV1.ephemeralSubmit(b, o), config: () => config().ctxSummary || {}, stateFile: path.join(dataDir, "ctx-summarizer.json"), log: (m) => console.log(`[${iso()}] ${m}`) });
+  const followups = createFollowups({
+    db,
+    tell: (id, text) => apiV1.sendMessage(/^(claude|codex|agy):/.test(id) ? id : convOfName(id), { from: "local-hub", origin: "platform", wake: "auto", text }),
+    notifyUser: (conversationId, summary) => notifications.add({ conversationId, summary: summary.slice(0, 200), title: "本機整合平台", type: "attention", source: "followup", status: "需要使用者處理" }),
+    log: (m) => console.log(`[${iso()}] ${m}`),
+  });
+  const followupScanner = createFollowupScanner({ db, followups, stripQuoted: stripQuotedReply, log: (m) => console.log(`[${iso()}] ${m}`) });
+  let ctxCheckAt = 0;
+  const ctxCheckpointAll = (all) => {
+    if (Date.now() - ctxCheckAt < 60_000) return; ctxCheckAt = Date.now();
+    const since = Date.now() - 7 * 86400e3;
+    for (const c of all) { if (!c.lastActivityAt || Date.parse(c.lastActivityAt) < since) continue; try { ctxSummary.checkpoint(c.id); } catch {} }
+  };
+  // 額度恢復後叫醒被中斷的對話（使用者）
+  const quotaResume = createQuotaResume({
+    db, stateFile: path.join(dataDir, "quota-resume.json"),
+    exhaustedFor: async (provider) => {
+      if (provider === "claude") { let q = null; try { q = JSON.parse(fs.readFileSync(path.join(dataDir, "claude-quota.json"), "utf8")); } catch {} return Boolean(claudeExhausted(q)); }
+      if (provider === "codex") { const l = await Promise.race([rateLimits(), new Promise((r) => setTimeout(r, 8000, null))]); if (!l) throw new Error("codex 額度查詢逾時"); return Boolean(codexExhausted(l)); }
+      const q = agyQuota(); return Boolean(agyExhausted(q, "gemini") || agyExhausted(q, "claude"));
+    },
+    tell: (id, text) => { try { apiV1.sendMessage(id, { from: "local-hub", origin: "platform", wake: "auto", text }); } catch {} },
+    log: (m) => console.log(`[${iso()}] ${m}`),
+  });
   // 指定或建立對話總管：安裝引導呼叫（使用者：安裝過程中由使用者決定，平台不自己偷建）
   async function setSteward({ id = null, create = false } = {}) {
     // 已經建過就直接指定那一個，不重複建
@@ -696,7 +806,7 @@ ${body}`, "local-hub 代轉回覆"); }
     const fwd = db.prepare("SELECT 1 FROM reply_forwards WHERE msg_id = ?");
     for (const m of apiV1.pendingAsks(new Date(Date.now() - 6 * 3600000).toISOString())) {
       const askerConv = askerOf(m), targetConv = m.target;
-      if (!/^(claude|codex|agy):/.test(targetConv) || askerConv === targetConv || fwd.get(m.id)) continue;
+      if (!/^(claude|codex|agy):/.test(targetConv) || askerConv === targetConv || askerConv === "claude:cli" || fwd.get(m.id)) continue; // 從 cli 發的詢問沒有對話可以提醒
       const entry = convIds.list().find((e) => e.target === targetConv);
       const names = [...new Set([targetConv, targetConv.replace(/^claude:/, ""), ...(entry ? [entry.id, ...entry.names] : [])])];
       if (apiV1.sentAfter(names, askerConv, m.delivered_at)) continue; // 已用 send 回覆
@@ -762,12 +872,15 @@ ${body}`, "local-hub 代轉回覆"); }
   const pairFails = []; // 配對失敗次數（全域限速，防猜碼）
   const sendTimes = new Map(); // deviceId → [時間]
 
+  const lastSeenWritten = new Map(); // deviceId → 上次寫入「最後上線」的時間
   function deviceOf(req) {
     const m = String(req.headers.authorization || "").match(/^Bearer\s+([A-Za-z0-9_-]{20,})$/);
     if (!m) return null;
     const d = db.prepare("SELECT * FROM devices WHERE token_hash = ?").get(sha(m[1]));
     if (!d || d.revoked_at) return null;
-    db.prepare("UPDATE devices SET last_seen_at = ? WHERE id = ?").run(iso(), d.id);
+    // 每個請求都寫一次資料庫（硬碟上要等寫入完成）會霸占事件迴圈（CPU 取樣：deviceOf←run 約 0.7 秒／20 秒）。「最後上線」一分鐘更新一次就夠。
+    const t = Date.now();
+    if (t - (lastSeenWritten.get(d.id) || 0) >= 60_000) { lastSeenWritten.set(d.id, t); db.prepare("UPDATE devices SET last_seen_at = ? WHERE id = ?").run(iso(), d.id); }
     return d;
   }
 
@@ -793,7 +906,7 @@ ${body}`, "local-hub 代轉回覆"); }
       if (req.method === "GET" && p.startsWith("/web/")) return serveWeb(res, p.slice(5) || "index.html");
       if (!p.startsWith("/app/v1/")) return err(res, 404, "not-found", "沒有這個路徑");
 
-      if (req.method === "GET" && p === "/app/v1/info") return send(res, 200, { apiVersion: 1, serverTime: iso(), minAppVersion: 1, serverId: serverId(), serverName: serverName() });
+      if (req.method === "GET" && p === "/app/v1/info") return send(res, 200, { apiVersion: 1, serverTime: iso(), minAppVersion: 1, serverId: serverId(), serverName: serverName(), syncV1: true, codexEffortV1: true });
 
       if (req.method === "POST" && p === "/app/v1/pair") {
         const recent = pairFails.filter((t) => now() - t < 10 * 60000);
@@ -832,8 +945,10 @@ ${body}`, "local-hub 代轉回覆"); }
       } }
       // 模型選擇：Claude 新對話建立時選，既有對話用 /conversations/claude:<名稱>/model（閒置時打 /model）；Codex／Antigravity 可切既有對話。
       { const mm = decodeURIComponent(p).match(/^\/app\/v1\/conversations\/(codex:[0-9a-f-]{36})\/model$/); if (mm && (req.method === "POST" || req.method === "PUT")) { const b = await readBody(req); const r = await apiV1.switchCodexModel(mm[1], b.model); return r.code === 200 ? send(res, 200, r.body) : err(res, r.code, "model", r.body.error); } }
+      { const sm = decodeURIComponent(p).match(/^\/app\/v1\/conversations\/((?:claude|codex|agy):[^/]+)\/summary$/); if (sm && req.method === "GET") { try { ctxSummary.checkpoint(sm[1]); } catch {} return send(res, 200, ctxSummary.bundle(sm[1])); } }
       { const dm = decodeURIComponent(p).match(/^\/app\/v1\/conversations\/(claude:[^/]+)\/dialog(\/confirm)?$/);
         if (dm && ((req.method === "GET" && !dm[2]) || (req.method === "POST" && dm[2]))) { const b = dm[2] ? await readBody(req).catch(() => ({})) : {}; const r = await dialogFor(dm[1], !!dm[2], b?.n != null ? { n: b.n, text: b.text } : null); const { code, ...body } = r; return send(res, code, body); } }
+      { const mm = decodeURIComponent(p).match(/^\/app\/v1\/conversations\/(codex:[0-9a-f-]{36})\/reasoning-effort$/); if (mm && (req.method === "POST" || req.method === "PUT")) { const b = await readBody(req); const r = await apiV1.switchCodexEffort(mm[1], b.effort); return r.code === 200 ? send(res, 200, r.body) : err(res, r.code, "reasoning-effort", r.body.error); } }
       if (req.method === "GET" && p === "/app/v1/codex/models") return send(res, 200, { items: apiV1.codexModels ? await apiV1.codexModels() : [] });
       if (req.method === "GET" && p === "/app/v1/claude/models") return send(res, 200, { items: conversations.claudeModels?.() || [] });
       // 新 Antigravity 對話可選的模型（使用者）：[{ id, name }]；不帶 model 就用 agy 預設
@@ -901,6 +1016,12 @@ ${body}`, "local-hub 代轉回覆"); }
           ...(download ? { "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(path.basename(f.file))}` } : {}) });
         fs.createReadStream(f.file).pipe(res); return;
       } }
+
+      if (req.method === "GET" && p === "/app/v1/sync") {
+        const a = url.searchParams.get("after"), after = a == null || a === "" ? null : Number(a);
+        if (after != null && !(Number.isInteger(after) && after >= 0)) return err(res, 400, "cursor", "cursor 格式錯誤");
+        return send(res, 200, await syncFeed.pull({ epoch: url.searchParams.get("epoch"), after, limit: url.searchParams.get("limit") }));
+      }
 
       if (req.method === "GET" && p === "/app/v1/conversations") {
         const g = loadGroups(), cg = codexGroups();
@@ -1323,6 +1444,21 @@ ${body}`, "local-hub 代轉回覆"); }
     const im = url.pathname.match(/^\/api\/app\/stuck-incidents\/(\d+)$/);
     if (req.method === "POST" && im) { const r = review.closeIncident(Number(im[1]), await readLocalBody(req)); sendLocal(res, r.error ? (r.code || 400) : 200, r); return true; }
     // 活動時間軸：GET /api/app/activity?conv=<對話>&since=1h|ISO&type=state|message|ask-finding|peek|restart&limit=200；GET /api/app/activity/summary?since=24h
+    // 待追蹤事項：POST /api/app/followups {owner,dueAt,text,by}；GET /api/app/followups?status=pending|done|all；POST /api/app/followups/<id>/done {note}、/cancel
+    if (url.pathname === "/api/app/followups" && req.method === "GET") return send(res, 200, { items: followups.list(url.searchParams.get("status") || "pending") });
+    if (url.pathname === "/api/app/followups" && req.method === "POST") { const b = await readBody(req); const r = followups.add({ owner: b.owner, dueAt: b.dueAt, text: b.text, by: b.by }); return send(res, r.ok ? 200 : 400, r); }
+    { const fm = url.pathname.match(/^\/api\/app\/followups\/(\d+)\/(done|cancel)$/); if (fm && req.method === "POST") { const b = await readBody(req); const r = fm[2] === "done" ? followups.done(Number(fm[1]), b.note) : followups.cancel(Number(fm[1]), b.note || "取消"); return send(res, r.ok ? 200 : 400, r); } }
+    // 摘要影子模式：POST /api/app/ctx-summary/tick 立刻跑一次（測試用）；GET /api/app/ctx-summary?id=<對話> 看摘要與狀態
+    if (req.method === "POST" && url.pathname === "/api/app/ctx-summary/tick") { const r = await ctxSummarizer.tick(lastAll || [], { force: true }); return send(res, 200, r || { skipped: "沒有符合條件的對話" }); }
+    if (req.method === "GET" && url.pathname === "/api/app/ctx-summary") { const id = url.searchParams.get("id") || ""; return send(res, 200, { ...ctxSummary.bundle(id), history: ctxSummary.history(id), state: ctxSummarizer.state() }); }
+    // 跨對話搜尋近期紀錄：GET /api/app/search?q=<關鍵字 空白分隔>&days=7（先把索引補到最新，最多等 8 秒）
+    if (req.method === "GET" && url.pathname === "/api/app/search") {
+      await Promise.race([syncFeed.tick({ force: true }).catch(() => {}), new Promise((r) => setTimeout(r, 8000).unref())]);
+      const r = searchConversations(db, { q: url.searchParams.get("q"), days: url.searchParams.get("days") || 7 });
+      if (r.error) { sendLocal(res, 400, r); return true; }
+      const titles = new Map((await listConversations().catch(() => [])).map((c) => [c.id, c]));
+      sendLocal(res, 200, { ...r, items: r.items.map((c) => ({ title: titles.get(c.conversation)?.title || null, hubId: convIds.idOf(c.conversation) || null, ...c })) }); return true;
+    }
     if (req.method === "GET" && url.pathname === "/api/app/activity") { const q = url.searchParams; sendLocal(res, 200, { items: activity.query({ conv: q.get("conv") || undefined, since: q.get("since") || "1h", type: q.get("type") || undefined, limit: q.get("limit") || 200 }) }); return true; }
     if (req.method === "GET" && url.pathname === "/api/app/activity/summary") { sendLocal(res, 200, activity.summary({ since: url.searchParams.get("since") || "24h" })); return true; }
     if (req.method === "GET" && url.pathname === "/api/app/screen-peek/summary") { sendLocal(res, 200, peekSummary(Number(url.searchParams.get("days")) || 7)); return true; }
@@ -1356,8 +1492,8 @@ ${body}`, "local-hub 代轉回覆"); }
     sendLocal(res, 404, { error: "not found" }); return true;
   }
 
-  function listen({ port = Number(process.env.APP_INTERNAL_PORT ?? config().port), onListening = () => {}, onError = () => {} } = {}) {
-    const server = http.createServer(handle);
+  function listen({ port = Number(process.env.APP_INTERNAL_PORT ?? config().port), onListening = () => {}, onError = () => {}, onRequest = null } = {}) {
+    const server = http.createServer((req, res) => { try { onRequest?.(req, res); } catch {} return handle(req, res); });
     server.on("error", (e) => {
       console.error(`[${iso()}] app-api listener 失敗（port ${port}）：${e.message}`);
       onError(e);

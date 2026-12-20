@@ -17,7 +17,9 @@ import { codexSend } from "../codex/adapter.mjs";
 
 const TARGET_RE = /^(claude|codex):[A-Za-z0-9-]{8,80}$/;
 // 內文不可出現的開頭樣式（只有平台自己加的才有效）
-const FORGED_RE = /\[\s*(agent-relay|local-hub)\s*#|【\s*(程式代轉|使用者本人)/;
+// 比對前先 NFKC（全形→半形）並移除零寬字元與所有空白，不然插一個 U+200B、全形括號或全形空白就能繞過（平台測試 #3269）。
+const FORGED_PATTERN = /\[(agent-relay|local-hub)#|[【[〔](程式代轉|使用者本人)/i;
+const FORGED_RE = { test: (s) => FORGED_PATTERN.test(String(s ?? "").normalize("NFKC").replace(/[\p{Cf}\p{Mn}\s]/gu, "")) };
 
 // 標頭的來源名稱：有別名就用別名；寄件者自己寫的名稱不同時附註「寄件者自稱」（純函式，供測試）
 export function frameSource(source, sourceConv, displayName = () => null) {
@@ -58,7 +60,7 @@ export function createRelay({ dataDir, onLog = () => {}, hooks = {}, deps = {}, 
   const targetName = (t) => { const x = config.allowedTargets.find((y) => (typeof y === "string" ? y : y.target) === t); return typeof x === "object" ? x.name : null; };
 
   const db = new DatabaseSync(path.join(dataDir, "relay.sqlite"));
-  db.exec(`PRAGMA journal_mode = WAL;
+  db.exec(`PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;
 CREATE TABLE IF NOT EXISTS messages (
   id INTEGER PRIMARY KEY, created_at TEXT NOT NULL, source TEXT NOT NULL, target TEXT NOT NULL,
   text TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'queued', attempts INTEGER NOT NULL DEFAULT 0,
@@ -165,12 +167,16 @@ CREATE TABLE IF NOT EXISTS messages (
       appendLog(m.id, `叫醒：${JSON.stringify(w).slice(0, 400)}`);
       if (w.result === "new-conversation" && m.origin === "user") return update(m.id, { status: "delivered", delivered_at: now(), detail: `已叫醒（開新對話），訊息併入開工訊息 #${w.openingMessageId}` });
       if (w.result === "deferred-memory") return later(m, 300, "waiting", `記憶體不足，暫不叫醒：${w.reason}`);
+      // 目標不存在時叫醒會一直回「不在管理名單」，走不到下面的 24 小時檢查（使用者 追問時發現）
+      if (!mine.length && waitedMs(m) > 24 * 3600 * 1000 && /不在管理名單/.test(String(w.reason || ""))) return update(m.id, { status: "failed", detail: "清單中找不到這個對話（不在管理名單），已等超過 24 小時，不再重試" });
       if (!["resumed", "new-conversation", "already-awake", "thawed"].includes(w.result)) return later(m, 300, "waiting", `叫醒失敗：${w.reason || w.result}`);
       if (hooks.resolve) id = hooks.resolve(id) || id;
       return later(m, 5, "waiting", `已叫醒（${w.result}），稍後送出`);
     }
     if (!alive.length) {
       if (waitedMs(m) > config.offlineGiveUpHours * 3600000) return update(m.id, { status: "failed", detail: `對話一直沒有在執行（超過 ${config.offlineGiveUpHours} 小時），放棄` });
+      // 目標根本不存在（打錯名稱、cli 等不是對話的來源）：以前會永遠等下去，超過一天就轉失敗（平台測試 #3276）
+      if (!mine.length && waitedMs(m) > 24 * 3600 * 1000) return update(m.id, { status: "failed", detail: "清單中找不到這個對話，已等超過 24 小時，不再重試" });
       return later(m, 120, "waiting", mine.length ? "對話目前沒在執行（可能閒置被回收），等它醒來" : "清單中找不到這個對話，等它出現");
     }
     // 停在「Resume this conversation?」選單（waitingFor = dialog open）：2026-11-24 #158 本對話排隊 20 分鐘的原因。
@@ -249,6 +255,7 @@ CREATE TABLE IF NOT EXISTS messages (
       const target = String(b.to || ""), source = String(b.from || "").trim().slice(0, 80), text = String(b.text || "").trim();
       if (!TARGET_RE.test(target)) { send(res, 400, { error: "to 必須是 claude:<sessionId> 或 codex:<threadId>" }); return true; }
       if (!source) { send(res, 400, { error: "需要 from（呼叫端名稱）" }); return true; }
+      if (/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(source)) { send(res, 400, { error: "來源（from）不可含換行或控制字元" }); return true; }
       if (!text) { send(res, 400, { error: "需要 text" }); return true; }
       if (text.length > 2000) { send(res, 400, { error: "text 最多 2000 字" }); return true; }
       if (FORGED_RE.test(text) || FORGED_RE.test(source)) { send(res, 400, { error: "內文或來源不可包含平台開頭的格式（[local-hub #…]、【程式代轉…】等）" }); return true; }

@@ -18,8 +18,13 @@ import { createHistory } from "./history.mjs";
 import { createAppApi } from "./app/app-api.mjs";
 import { createRestartGuard } from "./restart-guard.mjs";
 import { createJobRunner } from "./jobs/runner.mjs";
+import { createPerfWatch } from "./perf-watch.mjs";
+import { collectHostContext } from "./host-context.mjs";
 import { agyBusyIds } from "./agy/adapter.mjs";
 import { codexActiveTurns } from "./codex/adapter.mjs";
+
+// 平台可能是被某個 AI 對話啟動的；它的身分不能傳給平台開出去的其他對話（使用者）
+for (const k of ["CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "LOCAL_HUB_AGY_ID"]) delete process.env[k];
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const dataDir = process.env.HUB_DATA || path.join(projectRoot, "data");
@@ -31,6 +36,7 @@ const APP_INTERNAL_PORT = Number(process.env.APP_INTERNAL_PORT ?? 8707);
 const APP_GATEWAY_PORT = Number(process.env.APP_GATEWAY_PORT ?? 8706);
 const startedAt = new Date().toISOString();
 
+const perf = createPerfWatch({ logsDir });
 const configPath = path.join(dataDir, "lifecycle-config.json");
 const readJson = (f) => { try { return JSON.parse(fs.readFileSync(f, "utf8").replace(/^﻿/, "")); } catch { return null; } };
 const keeper = createKeeper({ dataDir, logsDir, configPath });
@@ -50,7 +56,7 @@ hooks.resolveDialog = (k, opts) => conversations.resolveDialog(k, opts);
 const apiV1 = createApiV1({ dataDir, logsDir, relay, conversations });
 const history = createHistory({ convState });
 const jobs = createJobRunner({ dataDir, logsDir });
-const appApi = createAppApi({ dataDir, apiV1, conversations, convState, jobs });
+const appApi = createAppApi({ dataDir, apiV1, conversations, convState, jobs, hostContext: (w) => collectHostContext({ logsDir, dataDir, perf, ...w }) });
 // A job completion is sent to its owning agent, not directly to the user. The
 // notification marker is persisted before a later scan can send it again.
 function notifyFinishedJobs() {
@@ -117,12 +123,14 @@ function startAppGateway() {
 }
 
 const server = http.createServer(async (req, res) => {
+  perf.track(req, res, "hub");
   try {
   if (!allowedHosts.has(String(req.headers.host || "").toLowerCase())) return send(res, 421, { error: "host not allowed" });
   const url = new URL(req.url, `http://${HOST}:${PORT}`);
   // 寫入一律要 X-Requested-With（防網頁跨站請求）；agent-relay 是為了相容審片網頁的舊呼叫方式
   if (req.method !== "GET" && req.method !== "HEAD" && !["local-hub", "agent-relay"].includes(req.headers["x-requested-with"])) return send(res, 403, { error: "missing X-Requested-With" });
   if (req.method === "GET" && url.pathname === "/api/health") return send(res, 200, { ok: true, module: "local-hub", pid: process.pid, startedAt, queue: relay.queueCount() });
+  if (req.method === "GET" && url.pathname === "/api/perf") return send(res, 200, perf.summary());
   if (req.method === "GET" && url.pathname === "/api/lifecycle") return send(res, 200, { ...keeper.summary(), nextCheckAt, config: readJson(configPath), conversations: convState() });
   if (req.method === "GET" && url.pathname === "/api/restart/preflight") return send(res, 200, guard.preflight());
   if (req.method === "GET" && url.pathname === "/api/restart/handoff") return send(res, 200, guard.handoff());
@@ -204,6 +212,7 @@ server.listen(PORT, HOST, () => {
     port: APP_INTERNAL_PORT,
     onListening: startAppGateway,
     onError: () => process.exit(1),
+    onRequest: (req, res) => perf.track(req, res, "app"),
   }); // App core stays private behind the ingress process.
 });
 

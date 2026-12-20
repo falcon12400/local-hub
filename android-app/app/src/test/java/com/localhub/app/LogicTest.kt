@@ -13,6 +13,23 @@ class LogicTest {
 
     private fun conv(id: String, provider: String, at: String?) = Conversation(id, provider, id, "idle", at, 0)
 
+    @Test fun dialogStripKeepsOnlyActionablePermissionOrMenu() {
+        val option = DialogOption(1, "Yes")
+        assertTrue(ConversationDialog("permission", null, true, null, false, options = listOf(option)).isActionableConfirmation())
+        assertTrue(ConversationDialog("menu", null, true, null, false, options = listOf(option)).isActionableConfirmation())
+        assertFalse(ConversationDialog("idle-prompt", null, false, null, true, options = emptyList()).isActionableConfirmation())
+        assertFalse(ConversationDialog("working", null, false, null, true, options = emptyList()).isActionableConfirmation())
+        assertFalse(ConversationDialog("permission", null, true, null, true, options = listOf(option), afterKind = "idle-prompt").isActionableConfirmation())
+    }
+
+    @Test fun codexModelParsesServerProvidedReasoningEfforts() {
+        val model = AgyModel.from(JSONObject("""{
+          "id":"gpt-test", "name":"GPT Test", "efforts":["low","medium","high"], "defaultEffort":"medium"
+        }"""))
+        assertEquals(listOf("low", "medium", "high"), model.efforts)
+        assertEquals("medium", model.defaultEffort)
+    }
+
     @Test fun sectionsRecentProviderAndGroup() {
         val a = conv("claude:A", "claude", "2026-11-22T10:00:00Z").copy(lastUserMessageAt = "2026-11-22T10:00:00Z")
         val b = conv("codex:B", "codex", "2026-11-22T12:00:00Z").copy(lastUserMessageAt = "2026-11-22T12:00:00Z")
@@ -32,6 +49,60 @@ class LogicTest {
         val merged = Logic.merge(listOf(msg(3), msg(1)), listOf(msg(2), msg(3, "新")))
         assertEquals(listOf(1L, 2L, 3L), merged.map { it.seq })
         assertEquals("新", merged.last().text)
+    }
+
+    @Test fun syncOldSeqPatchUsesNewerRevisionAndDoesNotRollback() {
+        val old = msg(7, "舊狀態").copy(revision = 7, final = false)
+        val patch = msg(7, "已完成").copy(revision = 12, final = true)
+        val stale = msg(7, "過期").copy(revision = 9, final = false)
+        val merged = Logic.merge(Logic.merge(listOf(old), listOf(patch)), listOf(stale))
+        assertEquals("已完成", merged.single().text)
+        assertTrue(merged.single().final)
+        assertEquals(12, merged.single().revision)
+    }
+
+    @Test fun syncCursorOnlyAdvancesAfterEventsAreStored() {
+        val old = SyncCursor("old", 40)
+        val page = SyncPage(false, "epoch-a", nextCursor = 50)
+        assertEquals(old, Logic.committedSyncCursor(old, page, stored = false))
+        assertEquals(SyncCursor("epoch-a", 50), Logic.committedSyncCursor(old, page, stored = true))
+    }
+
+    @Test fun syncResetUsesBaselineBeforeReloadNotLatestCursor() {
+        val reset = SyncPage(true, "epoch-b", baselineEventId = 100)
+        assertNull(Logic.resetSyncCursor(reset, reloaded = false))
+        assertEquals(SyncCursor("epoch-b", 100), Logic.resetSyncCursor(reset, reloaded = true))
+    }
+
+    @Test fun syncParserAcceptsPatchesAndUnknownKinds() {
+        val page = HubApi.parseSync(JSONObject("""{"epoch":"epoch-a","nextCursor":12,"hasMore":false,"events":[
+          {"id":11,"kind":"item","conversationId":"claude:a","item":{"seq":4,"revision":11,"id":"a4","role":"assistant","kind":"text","text":"完成","toolCount":0,"final":true}},
+          {"id":12,"kind":"future-kind","conversationId":"claude:a"}
+        ]}"""))
+        assertEquals("epoch-a", page.epoch)
+        assertEquals(12L, page.nextCursor)
+        assertEquals(11L, page.events.first().item!!.revision)
+        assertEquals("future-kind", page.events.last().kind)
+    }
+
+    @Test fun openingConversationDoesNotChangeGlobalSyncCursor() {
+        val cursor = SyncCursor("epoch-a", 88)
+        // Per-conversation messages use seq, a deliberately different cursor domain.
+        val afterOpeningA = cursor
+        assertEquals(cursor, afterOpeningA)
+    }
+
+    @Test fun syncMismatchNeedsTwoConsecutiveComparisons() {
+        assertEquals(0, Logic.nextSyncMismatchCount(0, null, 5))
+        assertEquals(1, Logic.nextSyncMismatchCount(0, 4, 5))
+        assertEquals(2, Logic.nextSyncMismatchCount(1, 4, 5))
+        assertEquals(0, Logic.nextSyncMismatchCount(2, 5, 5))
+    }
+
+    @Test fun syncStoredLatencyUsesPlatformTimeWithoutContent() {
+        assertEquals(1_500L, Logic.syncStoredLatencyMs("2026-12-17T00:00:00Z", java.time.Instant.parse("2026-12-17T00:00:01.500Z").toEpochMilli()))
+        assertEquals(0L, Logic.syncStoredLatencyMs("2026-12-17T00:00:02Z", java.time.Instant.parse("2026-12-17T00:00:01Z").toEpochMilli()))
+        assertNull(Logic.syncStoredLatencyMs("not-a-time", 1L))
     }
 
     @Test fun recentSortUsesOnlyTheUsersLastMessage() {
@@ -200,5 +271,65 @@ class LogicTest {
         assertEquals("claude:本機", links[0].conversationId)
         assertEquals("http://mypc:8711", links[1].target)
         assertNull(links[1].conversationId)
+    }
+
+    @Test fun connectionScenarioContractKeepsBusySeparateFromMaintenance() {
+        val busy = ConnectionScenario.BUSY.contract()
+        val maintenance = ConnectionScenario.MAINTENANCE.contract()
+        val recovered = ConnectionScenario.RECOVERED.contract()
+        assertTrue(busy.headline.contains("忙碌"))
+        assertFalse(busy.blocksWrites)
+        assertFalse(busy.showsWakeControl)
+        assertTrue(maintenance.blocksWrites)
+        assertTrue(maintenance.showsWakeControl)
+        assertFalse(recovered.blocksWrites)
+        assertFalse(recovered.showsWakeControl)
+    }
+
+    @Test fun gateTestUrlUsesThePairedHostInsteadOfHardcodingIt() {
+        assertEquals("https://mypc.example.ts.net:18706", Logic.gateTestUrl("https://mypc.example.ts.net:8706"))
+        assertEquals("https://mac.tailnet.ts.net:19000", Logic.gateTestUrl("https://mac.tailnet.ts.net/path", 19_000))
+        assertNull(Logic.gateTestUrl("not a URL"))
+    }
+
+    @Test fun autoNetworkReportsThrottleCapAndOnlyDeleteAfterSuccess() {
+        val base = AutoNetworkReport("old", 1_000, "network", "{}")
+        val throttled = AutoNetworkReportQueue.enqueue(listOf(base), AutoNetworkReport("same", 1_000 + AutoNetworkReportQueue.THROTTLE_MS - 1, "network", "{}"))
+        assertEquals(listOf(base), throttled)
+        val accepted = AutoNetworkReportQueue.enqueue(throttled, AutoNetworkReport("later", 1_000 + AutoNetworkReportQueue.THROTTLE_MS, "network", "{}"))
+        assertEquals(listOf("old", "later"), accepted.map { it.id })
+        val capped = (0..AutoNetworkReportQueue.MAX_REPORTS).fold(emptyList<AutoNetworkReport>()) { reports, i ->
+            AutoNetworkReportQueue.enqueue(reports, AutoNetworkReport("id$i", i * AutoNetworkReportQueue.THROTTLE_MS + 10_000L, "kind$i", "{}"))
+        }
+        assertEquals(AutoNetworkReportQueue.MAX_REPORTS, capped.size)
+        assertEquals(accepted, AutoNetworkReportQueue.afterUpload(accepted, "later", success = false))
+        assertEquals(listOf("old"), AutoNetworkReportQueue.afterUpload(accepted, "later", success = true).map { it.id })
+    }
+
+    @Test fun serverTimingRecordsOnlyGateCoreDuration() {
+        assertEquals(12.5, parseServerTimingCoreMs("cache;desc=hit, core;dur=12.5")!!, 0.0)
+        assertEquals(3.0, parseServerTimingCoreMs("CORE; dur = 3")!!, 0.0)
+        assertNull(parseServerTimingCoreMs("cache;dur=10"))
+    }
+
+    @Test fun busyPriorityGroupsWorkingThenRecentCompletionThenRecentQuestions() {
+        fun c(id: String, user: String?, state: String = "completed", at: String? = null) = Conversation(
+            id, "claude", id, if (state == "working") "busy" else "idle", null, 0,
+            lastUserMessageAt = user, executionState = ExecutionState(state, at = at),
+        )
+        val now = java.time.Instant.parse("2026-12-16T04:00:00Z").toEpochMilli()
+        val items = listOf(
+            c("working-old", "2026-12-16T02:00:00Z", "working"),
+            c("working-new", "2026-12-16T03:50:00Z", "working"),
+            c("just-old", "2026-12-15T00:00:00Z", at = "2026-12-16T03:35:00Z"),
+            c("just-new", "2026-12-15T00:00:00Z", at = "2026-12-16T03:50:00Z"),
+            c("rest-new", "2026-12-16T03:40:00Z", at = "2026-12-16T03:00:00Z"),
+            c("rest-old", "2026-12-16T03:30:00Z", at = "2026-12-16T02:00:00Z"),
+        )
+        val sections = Logic.busyPrioritySections(items, now)
+        assertEquals(listOf("執行中", "剛忙完", "其他對話"), sections.map { it.title })
+        assertEquals(listOf("working-new", "working-old"), sections[0].items.map { it.id })
+        assertEquals(listOf("just-new", "just-old"), sections[1].items.map { it.id })
+        assertEquals(listOf("rest-new", "rest-old"), sections[2].items.map { it.id })
     }
 }

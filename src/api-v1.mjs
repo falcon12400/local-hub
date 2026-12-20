@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { repliesSince as claudeReplies, summarize } from "./lifecycle/transcript.mjs";
-import { codexQueueHas, codexSend, codexRepliesSince, rateLimits, codexModels, codexSetModel } from "./codex/adapter.mjs";
+import { codexQueueHas, codexSend, codexRepliesSince, rateLimits, codexModels, codexSetModel, codexCheckEffort } from "./codex/adapter.mjs";
 
 import { createDecisions } from "./app/decisions.mjs";
 import { rolloutFiles } from "./app/timeline.mjs";
@@ -28,11 +28,23 @@ export function createApiV1({ dataDir, relay, conversations, logsDir = path.join
   const userKey = fs.readFileSync(userKeyFile, "utf8").trim();
   const filesIndex = path.join(dataDir, "files.json");
   const readJson = (f, d) => { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch { return d; } };
-  const writeJson = (f, data) => { fs.writeFileSync(f + ".tmp", JSON.stringify(data, null, 2)); fs.renameSync(f + ".tmp", f); };
+  // 「這個對話用什麼模型／強度」在組對話清單時每個對話各問一次：檔案沒變就不重讀重解析（使用者）。回傳值唯讀。
+  const jsonCache = new Map();
+  const readMap = (f) => {
+    let st; try { st = fs.statSync(f); } catch { jsonCache.delete(f); return {}; }
+    const hit = jsonCache.get(f);
+    if (hit && hit.at > Date.now() - 1000) return hit.data;
+    if (hit && hit.mtime === st.mtimeMs && hit.size === st.size) { hit.at = Date.now(); return hit.data; }
+    const data = readJson(f, {}); jsonCache.set(f, { at: Date.now(), mtime: st.mtimeMs, size: st.size, data }); return data;
+  };
+  const writeJson = (f, data) => { jsonCache.delete(f); writeJson0(f, data); };
+  const writeJson0 = (f, data) => { fs.writeFileSync(f + ".tmp", JSON.stringify(data, null, 2)); fs.renameSync(f + ".tmp", f); };
   // Codex app-server 可覆寫既有 thread 的模型；保留選擇供清單顯示，並讓平台後續送訊也沿用。
   const codexModelFile = path.join(dataDir, "codex-models.json");
-  const codexModelOf = (id) => readJson(codexModelFile, {})[String(id).replace(/^codex:/, "")] || null;
+  const codexModelOf = (id) => readMap(codexModelFile)[String(id).replace(/^codex:/, "")] || null;
   const setCodexModel = (id, model) => { const m = readJson(codexModelFile, {}); m[String(id).replace(/^codex:/, "")] = model; writeJson(codexModelFile, m); };
+  const codexEffortFile = path.join(dataDir, "codex-efforts.json");
+  const codexEffortOf = (id) => readMap(codexEffortFile)[String(id).replace(/^codex:/, "")] || null;
   const codexJobs = new Map(); // messageId → 狀態（Codex 送訊在背景跑）
   const userOk = (req) => { const k = String(req.headers["x-hub-user-key"] || ""); return k.length === userKey.length && crypto.timingSafeEqual(Buffer.from(k), Buffer.from(userKey)); };
 
@@ -43,6 +55,7 @@ export function createApiV1({ dataDir, relay, conversations, logsDir = path.join
     if (!source || !text) return { code: 400, body: { error: "需要 from 與 text" } };
     if (text.length > 4000) return { code: 400, body: { error: "text 最多 4000 字" } };
     if (relay.FORGED_RE.test(text) || relay.FORGED_RE.test(source)) return { code: 400, body: { error: "內文或來源不可包含平台開頭的格式" } };
+    if (/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(source)) return { code: 400, body: { error: "來源（from）不可含換行或控制字元" } };
     const idx = readJson(filesIndex, {});
     // 固定編號 hub:xxxxxxxx 與新舊名稱都換成目前的對話（2026-12-08 使用者）
     if (origin === "agent" || id.startsWith("hub:")) {
@@ -61,7 +74,7 @@ export function createApiV1({ dataDir, relay, conversations, logsDir = path.join
       // 狀態：sending／replied／queued／failed／unknown；回合中有被拒絕的核准請求 → approval-declined（要使用者處理）
       const st = (r) => ({ ...r, status: r.approvals?.length && (r.status === "replied" || r.status === "sending") ? "approval-declined" : r.status });
       codexSend(threadId, `${head}
-${text}`, { model: codexModelOf(threadId), onUpdate: (r) => codexJobs.set(msgId, st(r)) }).then((r) => codexJobs.set(msgId, st(r)));
+${text}`, { model: codexModelOf(threadId), effort: codexEffortOf(threadId), onUpdate: (r) => codexJobs.set(msgId, st(r)) }).then((r) => codexJobs.set(msgId, st(r)));
       return { code: 202, body: { messageId: msgId, via: "codex-adapter" } };
     }
     if (id.startsWith("agy:")) {
@@ -86,11 +99,11 @@ ${text}`, { model: codexModelOf(threadId), onUpdate: (r) => codexJobs.set(msgId,
   }
   // 建立新的 Antigravity 對話（2026-11-24 使用者）：第一則訊息就是建立；回傳 { code, body:{ id, messageId } }
   // 新 Antigravity 對話的平台說明：先讀共用入口與專案文件（2026-11-24 使用者；實測 agy 不加 --add-dir 也能讀桌面檔案）
-  const agyOnboarding = (project) => `（平台說明：這是使用者從手機 local-hub App 建立的 Antigravity 對話，之後的訊息都會接續這個對話。${startDocPath() ? `回答前請先讀共用入口 ${startDocPath()}（依任務決定要不要往下讀）` : "回答前先看清楚需求"}${project?.files?.length ? `，以及專案「${project.name}」的文件：${project.files.join("、")}` : ""}；不用摘要給使用者，直接處理上面的訊息。）`;
+  const agyOnboarding = (project) => `（平台說明：這是使用者從手機 local-hub App 建立的 Antigravity 對話，之後的訊息都會接續這個對話。${startDocPath() ? `回答前請先讀共用入口 ${startDocPath()}（依任務決定要不要往下讀）` : "回答前先看清楚需求"}${project?.files?.length ? `，以及專案「${project.name}」的文件：${project.files.join("、")}` : ""}；不要自己看圖（圖片載入超過約 24 MiB 會讓對話報廢），需要看圖用 node D:\\VSCode\\local-hub\\src\\cli.mjs ephemeral --image <路徑> 取得文字描述（技能 agy-no-image-viewing）；不用摘要給使用者，直接處理上面的訊息。）`;
   // 每個 Antigravity 對話用的模型（建立時選的；之後送訊沿用）：data/agy-models.json { "<conversationId>": "<modelId>" }
   const agyModelFile = path.join(dataDir, "agy-models.json");
-  const agyModelOf = (id) => readJson(agyModelFile, {})[id] || null;
-  const setAgyModel = (id, model) => { const m = readJson(agyModelFile, {}); m[id] = model; fs.writeFileSync(agyModelFile + ".tmp", JSON.stringify(m, null, 2)); fs.renameSync(agyModelFile + ".tmp", agyModelFile); };
+  const agyModelOf = (id) => readMap(agyModelFile)[id] || null;
+  const setAgyModel = (id, model) => { const m = readJson(agyModelFile, {}); m[id] = model; writeJson(agyModelFile, m); };
   // Antigravity 送訊失敗（額度用完等）時通知 App 時間軸（app-api 設定）
   let agyFailHook = null;
   async function createAgy({ from, text, origin = "user", project = null, model = null, title = null }) {
@@ -332,7 +345,7 @@ ${text}`, { model: codexModelOf(threadId), onUpdate: (r) => codexJobs.set(msgId,
     if (!agySendable(id)) return { code: 404, body: { error: "沒有這個 Antigravity 對話（或只能看）" } };
     if (model) { const ms = await agyModels(); if (ms.length && !ms.some((x) => x.id === model)) return { code: 400, body: { error: `沒有這個 Antigravity 模型：${model}` } }; }
     const m = readJson(agyModelFile, {}); if (model) m[id] = model; else delete m[id];
-    fs.writeFileSync(agyModelFile + ".tmp", JSON.stringify(m, null, 2)); fs.renameSync(agyModelFile + ".tmp", agyModelFile);
+    writeJson(agyModelFile, m);
     return { code: 200, body: { id: `agy:${id}`, model: model || null } };
   }
   async function switchCodexModel(id, model) {
@@ -340,7 +353,17 @@ ${text}`, { model: codexModelOf(threadId), onUpdate: (r) => codexJobs.set(msgId,
     const r = await codexSetModel(id, model);
     if (!r.ok) return { code: r.code, body: { error: r.error } };
     setCodexModel(id, r.model);
+    // 換到不支援目前強度的模型：清掉記住的強度，免得之後每次送訊都失敗
+    { const all = readJson(codexEffortFile, {}), ok = (await codexModels().catch(() => [])).find((x) => x.id === r.model)?.efforts;
+      if (all[id] && ok?.length && !ok.includes(all[id])) { delete all[id]; writeJson(codexEffortFile, all); } }
     return { code: 200, body: { id: `codex:${id}`, model: r.model } };
   }
-  return { userMessagesBetween: (a, b, t) => relay.userMessagesBetween(a, b, t), laneBusy: (t) => relay.laneBusy(t), isDraining: () => relay.isDraining(), activityRows: (c, p) => relay.activityRows(c, p), maxMessageId: () => relay.maxMessageId(), pendingAsks: (s) => relay.pendingAsks(s), sentAfter: (n, t, a) => relay.sentAfter(n, t, a), browserRunning: () => browser.running(), handle, sendMessage, createAgy, switchAgyModel, switchCodexModel, stopConversation, setAgyFailHook: (fn) => { agyFailHook = fn; }, agyModels, agyModelOf, codexModels, codexModelOf, codexState, expedite: (id) => relay.expedite(id), cancel: (id) => relay.cancel(id), retry: (id) => relay.retry(id), messageStatus, saveUpload, inboxDir };
+  async function switchCodexEffort(id, effort) {
+    id = String(id || "").replace(/^codex:/, ""); effort = String(effort || "").trim();
+    const r = await codexCheckEffort(id, effort, codexModelOf(id));
+    if (!r.ok) return { code: r.code, body: { error: r.error } };
+    const all = readJson(codexEffortFile, {}); all[id] = effort; writeJson(codexEffortFile, all);
+    return { code: 200, body: { id: `codex:${id}`, reasoningEffort: effort, applies: "next-turn" } };
+  }
+  return { ephemeralSubmit: (b, o) => ephemeral.submit(b, o), switchCodexEffort, codexEffortOf, userMessagesBetween: (a, b, t) => relay.userMessagesBetween(a, b, t), laneBusy: (t) => relay.laneBusy(t), isDraining: () => relay.isDraining(), activityRows: (c, p) => relay.activityRows(c, p), maxMessageId: () => relay.maxMessageId(), pendingAsks: (s) => relay.pendingAsks(s), sentAfter: (n, t, a) => relay.sentAfter(n, t, a), browserRunning: () => browser.running(), handle, sendMessage, createAgy, switchAgyModel, switchCodexModel, stopConversation, setAgyFailHook: (fn) => { agyFailHook = fn; }, agyModels, agyModelOf, codexModels, codexModelOf, codexState, expedite: (id) => relay.expedite(id), cancel: (id) => relay.cancel(id), retry: (id) => relay.retry(id), messageStatus, saveUpload, inboxDir };
 }

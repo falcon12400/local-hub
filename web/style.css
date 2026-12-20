@@ -99,6 +99,9 @@ textarea { resize: vertical; }
 .chat-project-actions button { padding: 4px 7px; font-size: 12px; white-space: nowrap; }
 .back { display: none; }
 .banner { background: var(--chip); padding: 8px 14px; font-size: 13.5px; }
+.transport-banner { display: flex; align-items: center; gap: 10px; background: var(--warn-bg); padding: 8px 14px; font-size: 13.5px; border-bottom: 1px solid var(--line); }
+.transport-banner .transport-copy { flex: 1; }
+.transport-banner.maintenance { color: var(--red); }
 .chat-dialog { background: color-mix(in srgb, #e0a800 18%, var(--panel)); border-bottom: 1px solid var(--line); padding: 8px 14px; }
 .chat-dialog pre { white-space: pre-wrap; word-break: break-all; max-height: 220px; overflow: auto; margin: 6px 0; font-size: 12px; background: var(--panel); padding: 6px; border-radius: 6px; }
 .chat-dialog button { margin-right: 8px; }

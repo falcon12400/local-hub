@@ -11,7 +11,12 @@ const jsonError = (res, code, error) => {
   res.end(JSON.stringify({ error }));
 };
 
-export function createAppGateway({ internalPort = 8707, timeoutMs = 5_000, log = () => {} } = {}) {
+// 代選授權視窗要先 attach 對話讀畫面（2～4 秒，平台卡頓時更久），按下去之後才回應；5 秒就放棄會讓「已按成功」顯示成失敗，
+// 使用者再按第二次時對話已經往下走（2026-12-18 使用者）。這類請求多等一些。
+const SLOW_ROUTE = /^\/app\/v1\/conversations\/[^/?]+\/dialog(\/confirm)?(\?|$)/;
+export const SLOW_ROUTE_MS = 25_000;
+
+export function createAppGateway({ internalPort = 8707, timeoutMs = 5_000, slowRouteMs = SLOW_ROUTE_MS, log = () => {} } = {}) {
   return http.createServer((req, res) => {
     const headers = { ...req.headers, host: `127.0.0.1:${internalPort}` };
     delete headers.connection;
@@ -22,7 +27,7 @@ export function createAppGateway({ internalPort = 8707, timeoutMs = 5_000, log =
       log(`app gateway ${req.method} ${req.url}: ${error}`);
       jsonError(res, 503, "platform-busy-retry");
     };
-    const upstream = http.request({ host: "127.0.0.1", port: internalPort, method: req.method, path: req.url, headers, timeout: timeoutMs }, (upstreamRes) => {
+    const upstream = http.request({ host: "127.0.0.1", port: internalPort, method: req.method, path: req.url, headers, timeout: SLOW_ROUTE.test(req.url) ? Math.max(timeoutMs, slowRouteMs) : timeoutMs }, (upstreamRes) => {
       if (finished) { upstreamRes.resume(); return; }
       finished = true;
       res.writeHead(upstreamRes.statusCode || 502, upstreamRes.headers);

@@ -4,14 +4,43 @@ import org.json.JSONObject
 
 /** 純邏輯（有單元測試）：合併分頁、解析配對輸入。 */
 object Logic {
-    /** 依 seq 合併、去重、排序（新拿到的同 seq 項目蓋掉舊的，例如 deliveryState 更新） */
+    /** Gate 測試入口與平台同主機、獨立連接埠；不要把任何使用者主機名稱寫進 App。 */
+    const val GATE_TEST_PORT = 18_706
+
+    /** 只取目前已配對平台的主機名稱，避免沿用它的 App API 連接埠或路徑。 */
+    fun gateTestUrl(platformBaseUrl: String, port: Int = GATE_TEST_PORT): String? = try {
+        val host = java.net.URI(platformBaseUrl.trim()).host?.takeIf { it.isNotBlank() }
+        host?.let { "https://$it:$port" }
+    } catch (_: Exception) { null }
+
+    /** 依 seq 合併、去重、排序；同 seq 僅接受較新 revision，避免並行拉取倒灌舊狀態。 */
     fun merge(existing: List<Message>, incoming: List<Message>): List<Message> {
         if (incoming.isEmpty()) return existing
         val map = LinkedHashMap<Long, Message>(existing.size + incoming.size)
         for (m in existing) map[m.seq] = m
-        for (m in incoming) map[m.seq] = m
+        for (m in incoming) {
+            val old = map[m.seq]
+            if (old == null || m.revision >= old.revision) map[m.seq] = m
+        }
         return map.values.sortedBy { it.seq }
     }
+
+    /** 同步 cursor 只在資料已成功套用後才可前進。 */
+    fun committedSyncCursor(previous: SyncCursor?, page: SyncPage, stored: Boolean): SyncCursor? =
+        if (!stored || page.resetRequired || page.nextCursor == null) previous else SyncCursor(page.epoch, page.nextCursor)
+
+    /** reset 的 cursor 必須是重抓開始前的 baseline，不可用重抓完成時的最新號碼。 */
+    fun resetSyncCursor(page: SyncPage, reloaded: Boolean): SyncCursor? =
+        if (!page.resetRequired || !reloaded || page.baselineEventId == null) null else SyncCursor(page.epoch, page.baselineEventId)
+
+    /** A missed-event alarm needs two consecutive comparisons, so one stale index read is harmless. */
+    fun nextSyncMismatchCount(previous: Int, localSeq: Long?, platformSeq: Long): Int =
+        if (localSeq == null || localSeq == platformSeq) 0 else previous + 1
+
+    /** Timeline `at` is platform time; this measures until this client stored the event, not render time. */
+    fun syncStoredLatencyMs(platformAt: String?, storedAtMs: Long): Long? = try {
+        platformAt?.let { (storedAtMs - java.time.Instant.parse(it).toEpochMilli()).coerceAtLeast(0) }
+    } catch (_: Exception) { null }
 
     /** 手機記憶體有限：每個對話最多保留 limit 則（保留最新的） */
     fun trim(list: List<Message>, limit: Int = 600): List<Message> = if (list.size <= limit) list else list.takeLast(limit)
@@ -54,6 +83,8 @@ object Logic {
 
     /** 對話清單的顯示方式 */
     enum class ListMode(val label: String) { RECENT("最近交辦"), PROVIDER("依 AI"), GROUP("分組") }
+    /** 清單排序完全是本機偏好；BUSY_FIRST 固定顯示三個工作狀態區段。 */
+    enum class ConversationSort(val label: String) { RECENT("最近問的"), BUSY_FIRST("忙碌優先") }
     data class Section(val title: String?, val items: List<Conversation>)
     const val UNGROUPED = "未分組"
 
@@ -62,7 +93,24 @@ object Logic {
         try { c.lastUserMessageAt?.let { java.time.Instant.parse(it).toEpochMilli() } ?: Long.MIN_VALUE } catch (_: Exception) { Long.MIN_VALUE }
 
     /** 使用者最近交辦的在前；從未由使用者交辦的放最後。 */
-    fun byRecent(items: List<Conversation>): List<Conversation> = items.sortedByDescending { activityKey(it) }
+    fun byRecent(items: List<Conversation>): List<Conversation> = items.sortedWith(compareByDescending<Conversation> { activityKey(it) }.thenBy { it.id })
+
+    private fun isWorking(c: Conversation): Boolean = c.executionState?.state == "working" || c.state == "busy" || c.state == "waking"
+    private fun finishedAtMs(c: Conversation): Long? = try { c.executionState?.at?.let(java.time.Instant::parse)?.toEpochMilli() } catch (_: Exception) { null }
+
+    /**
+     * 忙碌優先：工作中的先列、30 分鐘內剛結束的其次、其餘沿用本人最後提問排序。
+     * 同一群一律以不可變的時間再以 id 決定順序，輪詢資料即使換順序也不會讓卡片跳動。
+     */
+    fun busyPrioritySections(items: List<Conversation>, nowMs: Long = System.currentTimeMillis()): List<Section> {
+        val working = items.filter(::isWorking).let(::byRecent)
+        val justFinished = items.filter { !isWorking(it) && finishedAtMs(it)?.let { at -> nowMs - at in 0..30 * 60 * 1_000L } == true }
+            .sortedWith(compareByDescending<Conversation> { finishedAtMs(it) }.thenBy { it.id })
+        val used = (working + justFinished).map { it.id }.toSet()
+        val rest = byRecent(items.filterNot { it.id in used })
+        return listOf("執行中" to working, "剛忙完" to justFinished, "其他對話" to rest)
+            .filter { it.second.isNotEmpty() }.map { Section(it.first, it.second) }
+    }
 
     /** Coarse context-load band: provider windows differ, so do not present this as a percentage. */
     fun contextLoadBand(tokens: Long?): Int? = tokens?.let {

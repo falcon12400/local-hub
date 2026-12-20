@@ -24,14 +24,19 @@ export function agyExhausted(quota, model, now = Date.now()) {
   return g ? latest([g.fiveHour, g.weekly].filter((w) => w && w.remainingPercent === 0 && notYetReset(w.resetsAt, now))) : null;
 }
 
-export function createQuotaNotice({ codexLimits, claudeQuota, agyQuota, agyModelOf = () => null, timeoutMs = 8000 }) {
+export function createQuotaNotice({ codexLimits, claudeQuota, agyQuota, agyModelOf = () => null, timeoutMs = 8000, now = () => Date.now() }) {
+  // Codex 查額度逾時／失敗時（平台卡頓、大對話占住 app-server），沿用上一次「用完」的結果直到它預計恢復，
+  // 否則會把額度用完誤判成「對方空閒沒回覆」（2026-12-18 改善提案 7382，同 7345／7347）。
+  let lastCodexHit = null;
   return async function noticeFor(target) {
     try {
       let who, hit;
       if (target.startsWith("codex:")) {
         let timer;
         const limits = await Promise.race([codexLimits(), new Promise((resolve) => { timer = setTimeout(resolve, timeoutMs, null); })]).finally(() => clearTimeout(timer));
-        who = "Codex"; hit = codexExhausted(limits);
+        who = "Codex";
+        if (limits) { hit = codexExhausted(limits, now()); lastCodexHit = hit; }
+        else if (lastCodexHit && (lastCodexHit.resetsAt == null || notYetReset(lastCodexHit.resetsAt, now()))) hit = lastCodexHit; // 查不到：沿用上次的用完狀態
       } else if (target.startsWith("agy:")) {
         who = "Antigravity"; hit = agyExhausted(agyQuota(), agyModelOf(target.slice(4)));
       } else { who = "Claude"; hit = claudeExhausted(claudeQuota()); }
@@ -40,4 +45,14 @@ export function createQuotaNotice({ codexLimits, claudeQuota, agyQuota, agyModel
       return `⚠ 對方（${who}）額度已用完，${at ? `預計 ${at}（台灣時間）恢復` : "恢復時間未知"}。現在不會有回覆，請不要等；恢復後仍沒回覆再送一次。`;
     } catch { return null; }
   };
+}
+
+// 狀態列沒有帶 5 小時視窗（新視窗還沒開始）或視窗已過期時，額度其實是「沒用」，不該顯示成沒資料（使用者 額度中心「短：—」）。
+export function normalizeClaudeQuota(q, now = Date.now()) {
+  if (!q) return q;
+  const fresh = (w) => w && w.usedPercent != null && !(w.resetsAt && Date.parse(w.resetsAt) <= now);
+  const out = { ...q };
+  if (!fresh(q.fiveHour)) out.fiveHour = { usedPercent: 0, resetsAt: null };
+  if (q.weekly && q.weekly.resetsAt && Date.parse(q.weekly.resetsAt) <= now) out.weekly = { usedPercent: 0, resetsAt: null };
+  return out;
 }

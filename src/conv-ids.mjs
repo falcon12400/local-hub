@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { createAliases } from "./app/aliases.mjs";
-import { agyCatalog } from "./agy/adapter.mjs";
+import { agyCatalog, agyCanonical } from "./agy/adapter.mjs";
 import { codexHomeDir } from "./platform.mjs";
 
 const norm = (s) => String(s || "").replace(/\s+/g, "").toLowerCase();
@@ -29,8 +29,18 @@ export function createConvIds({ dataDir, codexHome = codexHomeDir(), agyList = a
     return out;
   }
 
-  function load() { const j = readJson(file); return j?.ids ? j : { version: 1, ids: {} }; }
-  function save(j) { fs.writeFileSync(`${file}.tmp`, JSON.stringify(j, null, 2)); fs.renameSync(`${file}.tmp`, file); }
+  // 對話清單每次要替每個對話查編號：以前每個對話都重讀並解析整個檔（還可能掃一堆檔案），清單一次就卡住事件迴圈（perf.log 取樣找到的元兇）。
+  // 現在：檔案沒變（mtime＋大小）就用記憶體快取；查不到編號的對話 30 秒內不重複整體掃描。
+  let cache = null; // { key, j }
+  const keyOf = () => { try { const st = fs.statSync(file); return `${st.mtimeMs}:${st.size}`; } catch { return "none"; } };
+  function load() {
+    const key = keyOf();
+    if (cache && cache.key === key) return cache.j;
+    const j0 = readJson(file); const j = j0?.ids ? j0 : { version: 1, ids: {} };
+    cache = { key, j }; return j;
+  }
+  function save(j) { fs.writeFileSync(`${file}.tmp`, JSON.stringify(j, null, 2)); fs.renameSync(`${file}.tmp`, file); cache = { key: keyOf(), j }; }
+  const missUntil = new Map(); // target -> 下次才允許整體掃描的時間
   const owner = (j, target) => Object.keys(j.ids).find((k) => j.ids[k].target === target) || Object.keys(j.ids).find((k) => j.ids[k].former?.includes(target)) || null;
   function newId(j) { let id; do { id = crypto.randomBytes(4).toString("hex"); } while (j.ids[id]); return id; }
 
@@ -53,7 +63,7 @@ export function createConvIds({ dataDir, codexHome = codexHomeDir(), agyList = a
   // ref：hub:xxxxxxxx、8 碼、claude:／codex:／agy: 的 id、或任何目前／舊名稱。回傳目前的 target；找不到或不只一個回 null
   function resolve(ref) {
     const j = sync();
-    const text = String(ref || "").trim();
+    const text = agyCanonical(String(ref || "").trim());
     const hex = text.match(/^(?:hub:|claude:)?([0-9a-f]{8})$/i)?.[1]?.toLowerCase();
     if (hex && j.ids[hex]) return j.ids[hex].target;
     const byTarget = owner(j, text);
@@ -69,7 +79,12 @@ export function createConvIds({ dataDir, codexHome = codexHomeDir(), agyList = a
     return null;
   }
 
-  const idOf = (target) => { const j = load(); const id = owner(j, target) || owner(sync([target]), target); return id ? `hub:${id}` : null; };
+  const idOf = (target) => {
+    target = agyCanonical(target);
+    const j = load(); let id = owner(j, target);
+    if (!id && Date.now() >= (missUntil.get(target) || 0)) { id = owner(sync([target]), target); if (!id) missUntil.set(target, Date.now() + 30_000); }
+    return id ? `hub:${id}` : null;
+  };
   const list = () => Object.entries(sync().ids).map(([id, e]) => { const d = aliases.displayNameOf(e.target); return { id: `hub:${id}`, target: e.target, ...(d ? { displayName: d } : {}), names: e.names }; }); // displayName＝平台上現在的名稱（改過名才有）
 
   // 讓編號改指向接手的對話
