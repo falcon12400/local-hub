@@ -13,7 +13,8 @@ QUIET=0; [ -f work/quiet ] && QUIET=1; rm -f work/quiet
 OLD="$(lsof -t -nP -iTCP:8702 -sTCP:LISTEN 2>/dev/null)"
 if [ -n "${OLD}" ]; then kill ${=OLD}; sleep 2; fi
 # setsid 讓平台脫離這個終端機視窗，關掉視窗不影響平台
-perl -MPOSIX -e 'fork and exit; setsid; exec @ARGV' sh -c 'exec node src/server.mjs > logs/server.out 2>&1 < /dev/null'
+# 啟動器照 current.json 選版本（更新器換過版也照用），平台以獨立工作階段執行，關掉視窗不影響
+node src/cli.mjs start --from start.command > /dev/null
 sleep 6
 
 if ! curl -s -m 5 http://127.0.0.1:8702/api/health >/dev/null; then

@@ -128,6 +128,9 @@ appApi.setPlatformOps({
 if (!process.env.LOCAL_HUB_TEST) setInterval(() => { try { pluginHost.tick(); } catch (e) { console.error(`[外掛] ${e.message}`); } }, 10_000).unref();
 const setupPage = createSetupPage({ root: projectRoot, plugins, admin: { setSteward: (b) => appApi.setSteward(b), listConversations: () => appApi.listConversations() } });
 
+// Mac：舊版開機自動啟動直接跑 server.mjs，換成走啟動器（才會照 current.json 選版本）
+if (process.platform === "darwin" && !process.env.LOCAL_HUB_TEST) import("../scripts/setup.mjs").then((m) => { if (m.refreshAutostart?.()) console.log(`[${new Date().toISOString()}] 已更新開機自動啟動：改走啟動器`); }).catch((e) => console.error(`開機自動啟動檢查失敗：${e.message}`));
+
 let appGateway = null;
 function startAppGateway() {
   appGateway = spawn(process.execPath, [path.join(projectRoot, "src", "app-gateway.mjs")], {

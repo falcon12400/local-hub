@@ -31,19 +31,35 @@ function serverRequestReply(method) {
   return { error: { code: -32000, message: "local-hub 不代替使用者處理這個請求" } };
 }
 
+export const BIG_LINE = 512 * 1024;
+export function lineSplitter(onLine) {
+  let parts = [];
+  return (chunk) => {
+    let s = String(chunk), i;
+    while ((i = s.indexOf("\n")) >= 0) {
+      parts.push(s.slice(0, i));
+      const line = parts.length === 1 ? parts[0] : parts.join("");
+      parts = []; s = s.slice(i + 1);
+      onLine(line);
+    }
+    if (s) parts.push(s);
+  };
+}
+
 export function openAppServer({ onNotification = () => {}, onServerRequest = () => {} } = {}) {
   const exe = findCodexExe();
   if (!exe) throw new Error("找不到 codex.exe");
   const child = spawn(exe, ["app-server"], { env: { ...process.env, CODEX_HOME }, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
-  let buf = "", nextId = 1;
+  let nextId = 1;
   const pending = new Map();
-  child.stdout.on("data", (d) => {
-    buf += d;
-    let i;
-    while ((i = buf.indexOf("\n")) >= 0) {
-      const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
-      if (!line) continue;
-      let m; try { m = JSON.parse(line); } catch { continue; }
+  // 逐行切：只在新進來的區塊找換行（舊寫法每塊都從頭 indexOf 整個緩衝，幾 MB 的一行會變成平方時間，
+  // 2026-12-21 停頓取樣第一名就是這裡）
+  const splitter = lineSplitter((line) => {
+      line = line.trim();
+      if (!line) return;
+      // 很大的回應（thread/resume 會帶回整段對話，可達幾十 MB）：平台只看有沒有錯，不整段解析，免得卡住整個平台
+      if (line.length > BIG_LINE) { const head = line.slice(0, 300), id = head.match(/"id"\s*:\s*(\d+)/); if (id && !/"method"\s*:/.test(head) && /"result"\s*:/.test(head) && pending.has(Number(id[1]))) { pending.get(Number(id[1]))({ id: Number(id[1]), result: { skippedBytes: line.length } }); pending.delete(Number(id[1])); return; } }
+      let m; try { m = JSON.parse(line); } catch { return; }
       if (m.id != null && pending.has(m.id) && !m.method) { pending.get(m.id)(m); pending.delete(m.id); }
       else if (m.method) {
         // 伺服器反過來要求核准或輸入：平台不代替使用者核准。依各請求的格式拒絕，並通知呼叫端（記為需要使用者處理）。
@@ -54,8 +70,9 @@ export function openAppServer({ onNotification = () => {}, onServerRequest = () 
           onServerRequest(m, reply);
         } else onNotification(m);
       }
-    }
   });
+  child.stdout.setEncoding("utf8"); // 多位元組字元跨區塊時不會被切壞
+  child.stdout.on("data", (d) => splitter(d));
   child.stderr.on("data", () => {});
   const call = (method, params, ms = 30000) => new Promise((resolve) => {
     const id = nextId++;

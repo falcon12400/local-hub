@@ -101,6 +101,8 @@ export function installStatusLine({ root = ROOT, home = os.homedir() } = {}) {
 
 const xml = (s) => String(s).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 export function launchAgentPlist({ root = ROOT, home = os.homedir(), node = process.execPath, env = process.env } = {}) {
+  // 平台家目錄（不是 versions/<id>）：開機時跑家目錄的 cli start，由啟動器照 current.json 選版本（更新器換過版也照用）
+  root = homePaths(root).home;
   const vars = {
     PATH: [path.posix.join(home, ".local/bin"), path.dirname(node), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(":"),
     HUB_WORK_ROOT: env.HUB_WORK_ROOT || path.join(root, "work"),
@@ -111,7 +113,7 @@ export function launchAgentPlist({ root = ROOT, home = os.homedir(), node = proc
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>Label</key><string>${LABEL}</string>
-  <key>ProgramArguments</key><array><string>${xml(node)}</string><string>${xml(path.join(root, "src", "server.mjs"))}</string></array>
+  <key>ProgramArguments</key><array><string>${xml(node)}</string><string>${xml(path.join(root, "src", "cli.mjs"))}</string><string>start</string><string>--from</string><string>launchd</string></array>
   <key>WorkingDirectory</key><string>${xml(root)}</string>
   <key>EnvironmentVariables</key><dict>
 ${Object.entries(vars).map(([k, v]) => `    <key>${k}</key><string>${xml(v)}</string>`).join("\n")}
@@ -122,6 +124,17 @@ ${Object.entries(vars).map(([k, v]) => `    <key>${k}</key><string>${xml(v)}</st
   <key>StandardErrorPath</key><string>${xml(log)}</string>
 </dict></plist>
 `;
+}
+
+// 舊版的開機自動啟動直接跑 server.mjs，不會照 current.json 選版本：平台啟動時若發現就換成新寫法（只改本工具裝的那一個檔）
+export function refreshAutostart({ root = ROOT, home = os.homedir() } = {}) {
+  if (process.platform !== "darwin") return false;
+  const file = loadManifest(root).autostart;
+  if (!file || !fs.existsSync(file)) return false;
+  const want = launchAgentPlist({ root, home });
+  if (fs.readFileSync(file, "utf8") === want) return false;
+  writeFile(file, want);
+  return true;
 }
 
 export function autostart(on, { root = ROOT, home = os.homedir() } = {}) {

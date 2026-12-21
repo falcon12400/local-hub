@@ -46,6 +46,7 @@ test("Mac 自動啟動設定檔：帶工作資料夾與 PATH，特殊字元有�
   assert.ok(plist.includes("<key>RunAtLoad</key><true/>"));
   assert.ok(plist.includes("hub &amp; co"));
   assert.ok(plist.includes("HUB_WORK_ROOT"));
+  assert.ok(plist.includes("<string>start</string>") && !plist.includes("server.mjs"), "開機走啟動器（照 current.json 選版本），不直接跑 server.mjs");
   assert.ok(plist.includes("/Users/a/.local/bin:/opt/homebrew/bin"));
 });
 
