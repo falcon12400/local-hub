@@ -289,3 +289,11 @@ test("steps：連結在新分頁開啟時，網址與連結相同才接手；使
   const n = await steps({ children: kids, cli: cli(["https://mine.example/私人"]) }, [{ action: "click", uid: "1_1" }, { action: "snapshot" }]);
   assert.ok(!n.calls.some((c) => / 7$/.test(c)));
 });
+
+test("CLI 錯誤：陣列格式就是失敗，不能當成完成；座標點擊沒開時說明原因（#4734）", async () => {
+  const { cliError } = await import("../src/browser/service.mjs");
+  assert.equal(cliError({ message: "Successfully clicked" }), null); assert.equal(cliError({ pages: [] }), null);
+  assert.match(cliError([{ type: "text", text: "Tool click_at requires experimental feature --experimentalVision and is currently disabled." }]), /座標點擊沒有開啟/);
+  assert.equal(cliError([{ type: "text", text: "Element uid 1_2 not found" }]), "Element uid 1_2 not found");
+  assert.ok(cliError([])); assert.ok(cliError({ isError: true }));
+});

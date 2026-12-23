@@ -62,6 +62,15 @@ export function parseDaemonStatus(text) {
   let args = []; try { args = m ? JSON.parse(m[1]) : []; } catch {}
   return { running: true, args };
 }
+// CLI 回覆 → 錯誤文字或 null。工具出錯時 CLI 一樣結束碼 0，只把內容印成陣列 [{type:"text",text}]（成功才是物件），
+// 沒認出來就會把失敗報成完成（2026-12-23 #4734：座標點擊功能沒開，卻回 done）
+export function cliError(p) {
+  if (Array.isArray(p)) {
+    const t = p.map((x) => x?.text || "").filter(Boolean).join(" ") || JSON.stringify(p);
+    return /experimentalVision/.test(t) ? "座標點擊沒有開啟（瀏覽器連線啟動時要加 --experimentalVision）；請改用 uid 或 target，或請使用者開啟" : t.slice(0, 300);
+  }
+  return p?.isError || p?.error ? JSON.stringify(p).slice(0, 300) : null;
+}
 const isAutoConnect = (args) => args.some((a) => /^--(auto-?connect|browser-?url)/i.test(String(a)));
 
 const cliEnv = (dir) => (dir ? { ...process.env, TMP: dir, TEMP: dir, TMPDIR: dir } : process.env);
@@ -102,7 +111,7 @@ export function createBrowserService({ dataDir, logsDir, runCli, runScript, runS
   runCli ??= async (args, timeout = 70000) => {
     const { stdout } = await execFileP(process.execPath, [cfg().cli, ...args, "--output-format", "json"], { timeout, maxBuffer: 8 * 1024 * 1024, windowsHide: true, env: cliEnv(cfg().cliTempDir) });
     let p; try { p = JSON.parse(stdout.trim()); } catch { throw new Error(`DevTools 回覆無法解析：${stdout.slice(0, 200)}`); }
-    if (p.isError || p.error) throw new Error(`DevTools 操作失敗：${JSON.stringify(p).slice(0, 300)}`);
+    const bad = cliError(p); if (bad) throw new Error(`DevTools 操作失敗：${bad}`);
     return p;
   };
   runScript ??= (args, timeout, script) => new Promise((resolve) => {
