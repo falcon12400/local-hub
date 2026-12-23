@@ -16,7 +16,7 @@ const mk = (over = {}) => {
     if (args[0] === "list_pages") return { pages: pages.map((p) => (p.id === 2 && blankFor > 0 ? (blankFor--, { ...p, url: "about:blank" }) : { ...p })) };
     if (args[0] === "new_page") { pages.push({ id: 2, url: args[1] }); return {}; }
     if (args[0] === "close_page") { pages = pages.filter((p) => String(p.id) !== args[1]); return {}; }
-    if (args[0] === "take_snapshot") return { snapshot: { url: over.snapUrl || "https://example.com/a", role: "root", children: [{ id: "1_1", role: "button", name: "OK" }] } };
+    if (args[0] === "take_snapshot") return { snapshot: { url: over.snapUrl || "https://example.com/a", role: "root", children: over.children || [{ id: "1_1", role: "button", name: "OK" }] } };
     return {};
   };
   // 各台電腦自己的安裝位置放設定檔（程式預設是空的）
@@ -224,4 +224,20 @@ test("steps：click 用 target 找到 uid 再按", async () => {
   await svc.idle();
   assert.equal(svc.get(r.body.jobId).status, "done");
   assert.ok(calls.some((c) => /^click \S+ 1_1$/.test(c)), calls.join("\n"));
+});
+
+test("steps：press 只能在搜尋框按 Enter；一般欄位、其他按鍵、有結帳按鈕的頁面都拒絕（#4673）", async () => {
+  const go = async (children, step) => { const m = mk({ children }); const r = m.svc.submit({ owner: "claude:x", domain: "example.com", steps: [{ action: "open", url: "https://example.com/a" }, step] }); if (r.code === 202) await m.svc.idle(); return { r, calls: m.calls, job: r.body.jobId && m.svc.get(r.body.jobId) }; };
+  const box = { id: "1_1", role: "combobox", name: "" }, press = { action: "press", key: "Enter", target: { role: "combobox", name: "" } };
+  const ok = await go([box], press);
+  assert.equal(ok.job.status, "done");
+  const i = ok.calls.indexOf("click 2 1_1"); assert.ok(i > 0 && ok.calls[i + 1] === "press_key 2 Enter", ok.calls.join("\n"));
+  const refused = [
+    await go([box, { id: "1_2", role: "button", name: "去結帳" }], press),
+    await go([{ id: "1_1", role: "textbox", name: "密碼" }], { ...press, target: { role: "textbox", name: "密碼" } }),
+    await go([{ id: "1_1", role: "textbox", name: "地址" }], { ...press, target: undefined, uid: "1_1" }),
+  ];
+  for (const x of refused) { assert.equal(x.job.status, "failed"); assert.ok(!x.calls.some((c) => /^(press_key|click)/.test(c)), x.calls.join("\n")); }
+  assert.equal((await go([box], { ...press, key: "Control+A" })).r.code, 400);
+  assert.equal((await go([box], { action: "press", key: "Enter" })).r.code, 400);
 });

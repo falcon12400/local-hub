@@ -37,7 +37,7 @@ const DEFAULTS = {
   igScrollNoProgressRounds: 2, // 連續沒有新項目的批次後停止
   igResumeKeepMinutes: 30, // 可恢復的 IG 分頁保留時間（受既有分頁配額限制）
 };
-const STEP_ACTIONS = new Set(["open", "snapshot", "click", "fill", "wait", "close"]);
+const STEP_ACTIONS = new Set(["open", "snapshot", "click", "fill", "press", "wait", "close"]);
 const PRESETS = new Set(["gemini-image", "gemini-image-prepare", "gemini-download-only", "chatgpt-image", "chatgpt-image-prepare", "chatgpt-download-only", "ig-saved-collection", "hf-gate-accept"]);
 // 預設工作類型的供應商設定：腳本、網域、預設網址與可接受的網址格式
 const PROVIDERS = {
@@ -65,6 +65,17 @@ export function findTarget(snapshot, target) {
 // 平台層的安全底線：不替使用者按購買、結帳、付款類按鈕（不論是誰送的工作）
 export const PURCHASE_RE = /直接購買|立即購買|立即結帳|去結帳|結帳|確認訂單|下訂單|送出訂單|付款|購買|buy\s*now|check\s*out|place\s*order|pay\b/i;
 const ADD_TO_CART_OK = /加入購物車|add\s*to\s*cart/i;
+const isPurchase = (name) => PURCHASE_RE.test(String(name || "")) && !ADD_TO_CART_OK.test(String(name || ""));
+// 按鍵只開「在搜尋框按 Enter」（2026-12-23 #4673）：一般表單的 Enter 等於送出，仍不開放；
+// 頁面上有購買／結帳／付款按鈕時也不按，避免 Enter 觸發它。回傳拒絕原因，可以按就回 null。
+export function pressRefusal(snapshot, uid) {
+  const all = flatten(snapshot), node = all.find((n) => n.id === uid);
+  if (!node) return "頁面上找不到要按 Enter 的欄位";
+  const search = ["searchbox", "combobox"].includes(node.role) || (node.role === "textbox" && /搜尋|搜索|search/i.test(String(node.name || "")));
+  if (!search) return `只能在搜尋框按 Enter（這個欄位是 ${node.role || "未知"}「${node.name || ""}」）`;
+  const buy = all.find((n) => n.role === "button" && isPurchase(n.name));
+  return buy ? `頁面上有購買／結帳／付款類按鈕（${buy.name}），不按 Enter` : null;
+}
 
 // chrome-devtools CLI 的 status 輸出 → { running, args }（status 不會自動起 daemon）
 export function parseDaemonStatus(text) {
@@ -230,7 +241,8 @@ export function createBrowserService({ dataDir, logsDir, runCli, runScript, runS
     for (const [i, s] of steps.entries()) {
       if (!s || !STEP_ACTIONS.has(s.action)) return { error: `第 ${i + 1} 步不允許的動作：${s?.action}（允許：${[...STEP_ACTIONS].join("、")}；送出表單／下載／上傳／evaluate_script 第一版不開放）` };
       if (s.action === "open" && !domainOk(s.url, domain)) return { error: `第 ${i + 1} 步網址不在白名單網域` };
-      if ((s.action === "click" || s.action === "fill") && !s.uid && !(s.target && (s.target.name != null || s.target.nameContains))) return { error: `第 ${i + 1} 步需要 uid 或 target（{ role, name } 或 { role, nameContains }）` };
+      if (["click", "fill", "press"].includes(s.action) && !s.uid && !(s.target && (s.target.name != null || s.target.nameContains))) return { error: `第 ${i + 1} 步需要 uid 或 target（{ role, name } 或 { role, nameContains }）` };
+      if (s.action === "press" && s.key !== "Enter") return { error: `第 ${i + 1} 步：press 只開放 key: "Enter"` };
       const label = String(s.target?.name ?? s.target?.nameContains ?? "");
       if (s.action === "click" && label && PURCHASE_RE.test(label) && !ADD_TO_CART_OK.test(label)) return { error: `第 ${i + 1} 步：平台不替使用者按購買／結帳／付款類按鈕（${label}）` };
     }
@@ -507,6 +519,12 @@ export function createBrowserService({ dataDir, logsDir, runCli, runScript, runS
         uid = t.uid; audit(job, "target", { i, uid, role: t.node.role, name: t.node.name });
       }
       if (s.action === "click") { const nm = String(flatten(snap.snapshot).find((n) => n.id === uid)?.name || ""); if (PURCHASE_RE.test(nm) && !ADD_TO_CART_OK.test(nm)) throw new Error(`第 ${i + 1} 步：平台不替使用者按購買／結帳／付款類按鈕（${nm}）`); }
+      if (s.action === "press") {
+        const no = pressRefusal(snap.snapshot, uid); if (no) throw new Error(`第 ${i + 1} 步：${no}`);
+        await runCli(["click", String(pageId), String(uid)]); // 先讓欄位取得焦點，Enter 才會送到它
+        await runCli(["press_key", String(pageId), "Enter"]);
+        continue;
+      }
       if (s.action === "click") await runCli(["click", String(pageId), String(uid)]);
       else if (s.action === "fill") await runCli(["fill", String(pageId), String(uid), String(s.value ?? "")]);
     }
