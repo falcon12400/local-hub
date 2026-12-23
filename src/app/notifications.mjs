@@ -94,43 +94,62 @@ CREATE TABLE IF NOT EXISTS notification_reads (device_id TEXT NOT NULL, notif_id
     }
     return out;
   }
-  // Codex／Antigravity：沒有可靠的忙／閒狀態，改看時間軸裡新出現的「回合結束（final）AI 回覆」。
-  // 有效的 🏁 控制碼才通知：已完成→done、需要使用者處理→attention、進行中→不通知；漏寫或寫錯→不通知，並對該對話送節流提醒。
+  // 三家共用：看時間軸裡新出現的「回合結束（final）AI 回覆」。
+  // 有效的 🏁 控制碼就通知：已完成→done、需要使用者處理→attention、進行中→不通知。
+  // 漏寫時照註冊表：suppressDone（🏁）先不通知、只提醒，等它補上才通知；其他（📝）照樣通知，只提醒。
+  // 補寫去重（2026-12-23 #4648）：只有「上一則已經通知過，而且這則只是在回平台的補寫提醒」才略過；
+  // 以前用「提醒後 15 分鐘內」判斷，會吃掉從沒通知過的完成。
   db.exec("CREATE TABLE IF NOT EXISTS notify_scan (conv_id TEXT PRIMARY KEY, cursor INTEGER NOT NULL, reminded_at TEXT)");
+  // notified：上一則 final 回覆是否已通知；held：漏寫 🏁 而沒通知的那則摘要；reminder_open：之後只收到補寫提醒、沒有別的訊息
+  { const have = new Set(db.prepare("PRAGMA table_info(notify_scan)").all().map((c) => c.name));
+    for (const [name, type] of [["notified", "INTEGER"], ["held", "TEXT"], ["reminder_open", "INTEGER"]]) if (!have.has(name)) db.exec(`ALTER TABLE notify_scan ADD COLUMN ${name} ${type}`); }
+  const REMINDER_RE = /^\s*【(回覆控制碼|執行狀態核對)】/;
+  const summaryOf = (text) => text.replace(/^.*[🏁📝].*$/gmu, "").replace(/\s+/g, " ").trim().slice(0, 80);
   async function scanReplies({ ids, page, lastSeq, remind = null, remindHours = 6 }) {
     const made = [];
     for (const id of ids) {
       const row = db.prepare("SELECT * FROM notify_scan WHERE conv_id = ?").get(id);
       if (!row) { db.prepare("INSERT INTO notify_scan (conv_id, cursor) VALUES (?, ?)").run(id, lastSeq(id) || 0); continue; } // 第一次看到：從最新開始，不回溯
       let after = row.cursor, bad = null;
+      let notified = !!row.notified, held = row.held || null, reminderOpen = !!row.reminder_open, other = false;
       for (let guard = 0; guard < 10; guard++) {
         const pg = page(id, { after, limit: 100 });
         for (const it of pg.items) {
           after = it.seq;
-          if (it.role !== "assistant" || it.kind !== "text" || !it.final || !it.text) continue;
-          const problems = checkReply(it.text, id);
-          if (problems.length) { // 漏寫或寫錯：安全預設，不當完成、不通知
-            const pol = missingPolicy(problems);
-            if (pol.suppressDone) suppressed.push({ id, at: iso(), seq: it.seq });
-            bad = pol.remind ? { it, problems } : null; continue;
+          if (it.role !== "assistant" && it.kind === "text") {
+            if (it.role === "platform" && REMINDER_RE.test(it.text || "")) { if (!other) reminderOpen = true; }
+            else { other = true; reminderOpen = false; } // 有真正的新訊息：下一則回覆不是單純補寫
+            continue;
           }
+          if (it.role !== "assistant" || it.kind !== "text" || !it.final || !it.text) continue;
+          const supplement = reminderOpen; reminderOpen = false; other = false;
+          const problems = checkReply(it.text, id);
           bad = null;
+          if (problems.length) {
+            const pol = missingPolicy(problems);
+            if (pol.remind) bad = { it, problems };
+            if (pol.suppressDone) { // 看不出做完沒：先不通知，留著摘要等它補上
+              suppressed.push({ id, at: iso(), seq: it.seq });
+              held = summaryOf(it.text) || held; notified = false; continue;
+            }
+          }
           const st = parseStatus(it.text);
           if (st === "running") {
+            notified = false; held = null;
             if (!isWorkActive(id)) bad = { it, unverifiedProgress: true };
             continue;
           }
           if (!st) continue;
-          const dt = Date.parse(it.at) - Date.parse(row.reminded_at || 0);
-          if (row.reminded_at && dt >= 0 && dt < 15 * 60000) continue; // 這是它補寫控制碼的回覆：不再通知一次
+          if (supplement && notified) continue; // 原本那則已經通知過，這則只是補寫：不再通知一次
+          const earlier = held; held = null; notified = true;
           const u = lastUserAt(id); if (!u || now() - Date.parse(u) > userWindowMs) continue;
-          const summary = it.text.replace(/^.*[🏁📝].*$/gmu, "").replace(/\s+/g, " ").trim().slice(0, 80) || (st === "attention" ? "需要你處理" : "做完一個工作，停下來了");
+          const summary = summaryOf(it.text) || (supplement && earlier) || (st === "attention" ? "需要你處理" : "做完一個工作，停下來了");
           const r = add({ conversationId: id, type: st === "attention" ? "attention" : "done", summary, title: titleOf(id) });
           if (r.id) made.push(r.id);
         }
         if (!pg.hasMore) break;
       }
-      db.prepare("UPDATE notify_scan SET cursor = ? WHERE conv_id = ?").run(after, id);
+      db.prepare("UPDATE notify_scan SET cursor = ?, notified = ?, held = ?, reminder_open = ? WHERE conv_id = ?").run(after, notified ? 1 : 0, held, reminderOpen ? 1 : 0, id);
       // 提醒：每個對話 remindHours 小時內最多一次（提醒本身是一則訊息，不遞迴）
       if (bad && remind && !(row.reminded_at && now() - Date.parse(row.reminded_at) < remindHours * 3600000)) {
         db.prepare("UPDATE notify_scan SET reminded_at = ? WHERE conv_id = ?").run(iso(), id);

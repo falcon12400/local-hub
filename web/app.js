@@ -1696,7 +1696,8 @@ $("#platform-admin-quick").addEventListener("click", openPlatformAdmin);
         if (document.hidden) break;
         const meta = await LocalHubMsgCache.metaOf(c.id);
         if (meta && Number(meta.maxSeq) >= Number(c.lastSeq || 0)) continue; // 已是最新，不用抓
-        const after = meta && Number(c.lastSeq || 0) - Number(meta.maxSeq) <= 50 ? meta.maxSeq : null;
+        // 往回重疊 20 則（和 loadNewer 一樣）：存的時候還沒定稿的回覆才會更新到
+        const after = meta && Number(c.lastSeq || 0) - Number(meta.maxSeq) <= 30 ? Math.max(0, Number(meta.maxSeq) - 20) : null;
         let r;
         try { r = await api("GET", `/app/v1/conversations/${encodeURIComponent(c.id)}/messages?limit=50${after != null ? `&after=${after}` : ""}`); }
         catch { break; } // 主機忙或連不上：這輪停止

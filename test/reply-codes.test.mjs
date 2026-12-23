@@ -45,7 +45,7 @@ test("通知：必填控制碼漏寫或寫錯時不發完成通知（不視為�
   assert.equal(n.list(dev).items[0].type, "done");
 });
 
-test("Codex／Antigravity：回覆驅動——有效控制碼才通知；漏寫不通知並節流提醒；補寫那則不再通知；Claude 記憶規則不受影響", async () => {
+test("Codex／Antigravity：回覆驅動——有效控制碼才通知；漏寫不通知並節流提醒；補寫後才通知；Claude 記憶規則不受影響", async () => {
   let t = Date.parse("2026-11-28T10:00:00Z");
   const items = { "codex:T": [], "agy:G": [] };
   const push = (id, text, final = true) => items[id].push({ seq: items[id].length + 1, role: "assistant", kind: "text", final, text, at: new Date(t).toISOString() });
@@ -65,9 +65,31 @@ test("Codex／Antigravity：回覆驅動——有效控制碼才通知；漏寫�
   t += 60000; push("codex:T", "再忘一次"); await scan();
   assert.equal(reminders.length, 1, "節流：6 小時內不再提醒"); assert.equal(n.list(dev).items.length, before);
   t += 60000; push("codex:T", "補上了\n🏁 執行：已完成"); await scan();
-  assert.equal(n.list(dev).items.length, before, "補寫提醒的那則不再通知");
+  assert.equal(n.list(dev).items.length, before + 1, "原本那則沒通知過，補寫後要通知（#4648）");
   t += 3600000; push("codex:T", "新的工作做完\n🏁 執行：已完成"); await scan();
-  assert.equal(n.list(dev).items.length, before + 1);
+  assert.equal(n.list(dev).items.length, before + 2);
+});
+
+test("不漏也不重複（#4648）：只漏 📝 照樣通知；已通知過的補寫不再通知；沒通知過的補上就通知；提醒後的新工作照常通知", async () => {
+  const items = [];
+  const push = (role, text) => items.push({ seq: items.length + 1, role, kind: "text", final: role === "assistant", text, at: "2026-12-23T02:00:00Z" });
+  const db = new DatabaseSync(":memory:");
+  db.exec("CREATE TABLE notify_scan (conv_id TEXT PRIMARY KEY, cursor INTEGER NOT NULL, reminded_at TEXT)"); // 舊資料庫要能升級
+  const make = () => createNotifications({ db, now: () => Date.parse("2026-12-23T02:01:00Z"), lastUserAt: () => "2026-12-23T01:59:00Z" });
+  let n = make();
+  const dev = { id: "d", created_at: "2026-11-28T00:00:00.000Z" };
+  const scan = async () => { await n.scanReplies({ ids: ["claude:A"], page: (_, o) => ({ items: items.filter((x) => x.seq > (o.after ?? 0)), hasMore: false }), lastSeq: () => items.length, remind: () => null }); return n.list(dev).items; };
+  const reminder = "【回覆控制碼】你剛才那則回覆最後缺少或寫錯控制碼。";
+  await scan();
+  push("user", "做這個"); push("assistant", "做好了甲\n🏁 執行：已完成");
+  let l = await scan(); assert.equal(l.length, 1, "只漏 📝：照樣通知"); assert.equal(l[0].summary, "做好了甲");
+  push("platform", reminder); await scan(); n = make(); // 提醒和補寫分兩次掃、中間平台重啟
+  push("assistant", "📝 記憶：無\n🏁 執行：已完成"); assert.equal((await scan()).length, 1, "已通知過：補寫不重複");
+  push("user", "再做"); push("assistant", "做好了乙\n📝 記憶：無"); assert.equal((await scan()).length, 1, "漏 🏁：先不通知");
+  push("platform", reminder); push("assistant", "📝 記憶：無\n🏁 執行：需要使用者處理");
+  l = await scan(); assert.equal(l.length, 2, "補上 🏁 才通知"); assert.equal(l[1].type, "attention"); assert.equal(l[1].summary, "做好了乙", "摘要用原本那則");
+  push("user", "還有丙"); push("platform", reminder); push("assistant", "丙好了\n📝 記憶：無\n🏁 執行：已完成");
+  assert.equal((await scan()).length, 3, "使用者有新訊息：不是補寫，要通知");
 });
 
 test("未知的主動通知狀態被拒絕並說明允許值", () => {
