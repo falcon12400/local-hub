@@ -161,12 +161,19 @@ async function main() {
   let notification = null;
   if (notifyConversation) {
     const key = fs.readFileSync(path.join(homePaths(root).data, "relay.key"), "utf8").trim();
-    const response = await fetch(`${baseUrl}/api/app/notifications`, {
-      method: "POST",
-      headers: { "content-type": "application/json", "x-requested-with": "local-hub", "x-relay-key": key },
-      body: JSON.stringify({ conversationId: notifyConversation, title: "本機整合平台", summary: "平台已完成安全重啟並恢復服務。", source: "restart-waiter", status: "已完成" }),
-    });
-    notification = response.ok ? await response.json() : { error: `HTTP ${response.status}` };
+    // 剛重啟時平台可能短暫卡住：通知送不出去就再試，仍不行也不算重啟失敗（2026-12-23 曾因此把成功的重啟報成失敗）
+    for (let k = 0; k < 3; k++) {
+      if (k) await sleep(3_000);
+      try {
+        const response = await fetch(`${baseUrl}/api/app/notifications`, {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-requested-with": "local-hub", "x-relay-key": key },
+          body: JSON.stringify({ conversationId: notifyConversation, title: "本機整合平台", summary: "平台已完成安全重啟並恢復服務。", source: "restart-waiter", status: "已完成" }),
+        });
+        notification = response.ok ? await response.json() : { error: `HTTP ${response.status}` };
+        break;
+      } catch (e) { notification = { error: e.message }; }
+    }
   }
   const updateNote = !update ? "" : update.ok ? `已換成新版 ${update.id}（上一版 ${update.prev ?? "家目錄程式"}）。` : `⚠️ 新版 ${update.failed} 健康檢查沒過，已自動退回 ${update.id ?? "家目錄程式"}，請查 logs/server.log。`;
   if (notifyApp) await appNotify(`平台已重啟完成（${clock()}）。${updateNote}`, "已完成");

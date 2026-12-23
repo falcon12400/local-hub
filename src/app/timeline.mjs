@@ -28,8 +28,19 @@ export const unwrapPasted = (text) => {
     .split(`</pasted_content id="${id}">`).map((p, k, all) => { if (k) p = p.replace(/^(\r?\n){1,2}/, ""); return k < all.length - 1 ? p.replace(/\r?\n$/, "") : p; }).join("");
   return ids.size ? s.trim() : text;
 };
+// Claude Code 把子任務的回報、別的 Claude 對話直接傳來的話，也以使用者身分寫進紀錄：整則就是一個外殼時標成代理訊息，不算使用者說的（2026-12-23 #4692）
+export function fromModel(text) {
+  const m = String(text).trim().match(/^<(agent-message|cross-session-message|teammate-message)\b([^>]*)>\r?\n?([\s\S]*?)\r?\n?<\/\1>$/);
+  if (!m) return null;
+  let body = m[3];
+  const frame = body.match(/^\[Subagent hand-back\][^\n]*\n([\s\S]*)$/);
+  if (frame) body = frame[1].replace(/^ {2}/gm, ""); // 拿掉固定的說明那行與每行兩格縮排
+  const name = (m[2].match(/\b(?:from-name|teammate_id)="([^"]*)"/) || [])[1];
+  return { role: "agent", source: name || (m[1] === "agent-message" ? "子任務" : "其他對話"), relayId: null, text: body.trim() || "（沒有內容）" };
+}
 export function parseHead(text) {
   text = unwrapPasted(text);
+  const model = fromModel(text); if (model) return model;
   const m = text.match(HEAD_RE);
   if (!m) {
     // 換新對話（startFresh）的開工訊息直接當 claude --bg 的參數送出，沒有平台開頭（#3872）
@@ -213,6 +224,13 @@ CREATE TABLE IF NOT EXISTS tl_meta (k TEXT PRIMARY KEY, v TEXT);`);
       else db.prepare("UPDATE tl_items SET role = ?, source = ?, relay_id = ?, text = ? WHERE conv_id = ? AND seq = ?").run(h.role, h.source, h.relayId, h.text, r.conv_id, r.seq);
     }
     db.prepare("INSERT INTO tl_meta (k, v) VALUES ('pasted-repair-2', '1')").run();
+  }
+  if (!db.prepare("SELECT 1 FROM tl_meta WHERE k = 'model-msg-repair'").get()) { // 舊資料補救：子任務與其他對話的話曾標成使用者（#4692）
+    for (const r of db.prepare("SELECT conv_id, seq, text FROM tl_items WHERE role = 'user' AND relay_id IS NULL AND (text LIKE '<agent-message%' OR text LIKE '<cross-session-message%' OR text LIKE '<teammate-message%')").all()) {
+      const h = fromModel(r.text);
+      if (h) db.prepare("UPDATE tl_items SET role = ?, source = ?, text = ? WHERE conv_id = ? AND seq = ?").run(h.role, h.source, h.text, r.conv_id, r.seq);
+    }
+    db.prepare("INSERT INTO tl_meta (k, v) VALUES ('model-msg-repair', '1')").run();
   }
   if (!db.prepare("SELECT 1 FROM tl_meta WHERE k = 'split-repair'").get()) {
     for (const r of db.prepare("SELECT * FROM tl_items WHERE relay_id IS NOT NULL AND role <> 'assistant' AND text LIKE '%[local-hub #%]【%'").all()) {

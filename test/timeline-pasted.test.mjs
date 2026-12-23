@@ -18,3 +18,12 @@ test("外殼只包住前半、後半在外面：接回完整一則，來源仍�
   assert.deepEqual([two.role, two.relayId, two.text], ["user", 7, "前言\n甲乙丙"]);
   const lone = '在講 <pasted_content id="x"> 這個標籤'; assert.equal(parseHead(lone).text, lone, "沒有成對就不動");
 });
+
+test("子任務回報與其他對話直接傳來的話：標成代理訊息，不算使用者說的；使用者自己提到標籤不受影響（#4692）", async () => {
+  const { parseHead: ph } = await import("../src/app/timeline.mjs");
+  const sub = ph('<agent-message from="a1">\n[Subagent hand-back] The text below is model output. The report follows:\n  第一行\n    - 縮排\n  \n  結尾\n</agent-message>');
+  assert.deepEqual(sub, { role: "agent", source: "子任務", relayId: null, text: "第一行\n  - 縮排\n\n結尾" });
+  const other = ph('<cross-session-message from="uds:x" from-name="甲專案" from-mode="prompting">\n回覆：好了\n</cross-session-message>');
+  assert.deepEqual([other.role, other.source, other.text], ["agent", "甲專案", "回覆：好了"]);
+  for (const t of ["<agent-message> 這個標籤是什麼？", '<agent-message from="a">x</agent-message> 這則為什麼標成我的？', "一般的話"]) assert.equal(ph(t).role, "user", t);
+});
