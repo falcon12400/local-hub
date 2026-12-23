@@ -3,14 +3,15 @@
 //   conversations\<id>.pb 是加密的，不讀）。標題取第一則使用者訊息。
 // - 送訊：agy --print <訊息> --conversation <id>（不互動、回覆印在 stdout）。同一個對話一次只送一則（排隊）。
 //   實測：從 Node spawn 中文正常、續接時模型記得之前的往來；從 Git Bash 傳參數會壞掉（不要經過 bash）。
-// - 新對話的工作資料夾：E:\Projects\HubInbox\agy（附件也放這裡）；可用 app-config 的 agyWorkdir 改。
+// - 新對話的工作資料夾：<工作根目錄>\HubInbox\agy（附件也放這裡）；可用 app-config 的 agyWorkdir 改。
 // - 只讀 Antigravity 的檔案，不改。
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import crypto from "node:crypto";
 import { spawn } from "node:child_process";
-import { agyExePath, workRoot } from "../platform.mjs";
+import { agyExePath, workRoot, sharedDir } from "../platform.mjs";
+import { hubCliPath } from "../paths.mjs";
 
 export const AGY_HOME = process.env.AGY_HOME || path.join(os.homedir(), ".gemini", "antigravity-cli");
 const exePath = agyExePath;
@@ -122,18 +123,23 @@ export function userRequestText(content) {
 
 let cache = { at: 0, list: [] };
 const headMemo = new Map(); // 檔案路徑 → { key: mtime:size, title, sub }；檔案沒變就不用再開檔讀開頭（CPU 取樣：agyCatalog←open 約 0.6 秒／20 秒）
+// 這次清單沒列出的對話與原因（排查忽隱忽現用，使用者 #4246）
+export const agySkipReasons = new Map();
 export function agyCatalog() {
   if (Date.now() - cache.at < 30000) return cache.list;
+  agySkipReasons.clear();
   const out = [];
   const seen = new Set();
   for (const root of ROOTS()) {
   let dirs = []; try { dirs = fs.readdirSync(path.join(root.dir, "brain")); } catch {}
   for (const id of dirs) {
     if (seen.has(id) || !/^[0-9a-f-]{36}$/.test(id)) continue;
-    if (Number(hiddenIds.get(id)) > Date.now()) continue;
+    if (Number(hiddenIds.get(id)) > Date.now()) { agySkipReasons.set(id, "已隱藏"); continue; }
     const f = fileIn(root.dir, id);
-    let st; try { st = fs.statSync(f); } catch { continue; }
-    if (!st.size) continue;
+    // agy 回合進行中會重寫紀錄檔，瞬間讀到不存在或 0 位元組：沿用上一次的項目，不要讓對話在清單裡忽隱忽現（使用者 #4233）
+    const prev = () => { const p = cache.list.find((x) => x.id === id); if (p) { seen.add(id); out.push(p); } };
+    let st; try { st = fs.statSync(f); } catch (e) { agySkipReasons.set(id, `讀不到檔案（${e.code || e.message}）`); prev(); continue; }
+    if (!st.size) { agySkipReasons.set(id, "檔案 0 位元組"); prev(); continue; }
     let title = null, sub = true;
     const memoKey = `${st.mtimeMs}:${st.size}`; const memo = headMemo.get(f);
     if (memo && memo.key === memoKey) { title = memo.title; sub = memo.sub; } else try {
@@ -142,9 +148,11 @@ export function agyCatalog() {
         try { const o = JSON.parse(line); if (o.type === "USER_INPUT") { sub = o.source !== "USER_EXPLICIT"; title = userRequestText(o.content).replace(/ ⏎ /g, "\n").replace(/^\[local-hub #\d+\]【[^】]*】\s*/, "").trim().split("\n")[0].slice(0, 40); break; } } catch {}
       }
     } catch {}
+    // 開頭還沒讀到第一則使用者訊息（檔案正被重寫）：不當成子代理藏起來，也不記住這次結果，沿用上一次的項目
+    if (title === null) { agySkipReasons.set(id, `開頭讀不到使用者訊息（${st.size} 位元組）`); headMemo.delete(f); prev(); continue; }
     headMemo.set(f, { key: memoKey, title, sub });
-    if (title && EPHEMERAL_TITLE.test(title)) continue; // 臨時推論對話不列
-    if (sub) continue; // 子代理（由另一個 Antigravity 對話派出去的）不列
+    if (title && EPHEMERAL_TITLE.test(title)) { agySkipReasons.set(id, "臨時推論對話"); continue; } // 臨時推論對話不列
+    if (sub) { agySkipReasons.set(id, "判定為子代理"); continue; } // 子代理（由另一個 Antigravity 對話派出去的）不列
     seen.add(id);
     out.push({ id, title: title || id.slice(0, 8), lastActivityAt: st.mtime.toISOString(), sendable: root.sendable });
   }
@@ -275,7 +283,7 @@ export function agyHandoffPrompt(entryId, oldId, text, nonce = "") {
 ----
 【平台自動交接 ${nonce}】你接手一個 Antigravity 對話（原本的對話已滿或無法繼續），使用者看到的還是同一個對話（id：agy:${entryId}）。上面是${text ? "剛才沒送到的訊息" : "平台給你的指示"}。
 先依序讀這些再動手：
-1. 長期記憶：${memory || "D:\\VSCode\\conversation-management\\專案與負責對話.md（找到你負責的專案與它的記憶）"}
+1. 長期記憶：${memory || path.join(sharedDir(), "專案與負責對話.md") + "（找到你負責的專案與它的記憶）"}
 2. 工作筆記（做到哪、還欠什麼）：${notes}${fs.existsSync(notes) ? "" : "（還沒有，請由你建立）"}
 3. 最近往來原文：${recent}
 4. 完整舊紀錄（很大，只在需要查細節時搜尋，不要整份讀）：${transcriptFile(oldId) || oldId}
@@ -283,7 +291,7 @@ export function agyHandoffPrompt(entryId, oldId, text, nonce = "") {
 - 直接接著做，做完照常回報，不必先問使用者要不要繼續。
 - 沒送到的訊息可能已經做了一半：先查檔案、git、受控工作，做過的不要重做。
 - 每完成一件事就更新工作筆記（目標、做到哪、還欠什麼、答應過使用者什麼，保持一頁內）。
-- 絕對不要把圖片載入對話（會再塞爆）。要看圖一律用 node D:\\VSCode\\local-hub\\src\\cli.mjs ephemeral --image <路徑>。`;
+- 絕對不要把圖片載入對話（會再塞爆）。要看圖一律用 node ${hubCliPath()} ephemeral --image <路徑>。`;
 }
 export async function agyRecover(entryId, deadId, text, opts, failure, { create = agyCreate, resend = agySend, now = Date.now } = {}) {
   if (resolveAgyId(entryId) !== deadId) return resend(entryId, text, opts); // 別則訊息已經換好了

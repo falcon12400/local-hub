@@ -35,7 +35,13 @@ data class Pending(
 /** A device-local delivery timeline. Times are deliberately kept on this phone: the last value is when this App first observed the reply. */
 data class ReplyTiming(val sentAtMs: Long, val platformAcceptedAtMs: Long? = null, val replyReceivedAtMs: Long? = null)
 
-data class ConvMessages(val items: List<Message> = emptyList(), val hasOlder: Boolean = false, val loaded: Boolean = false)
+data class ConvMessages(
+    val items: List<Message> = emptyList(),
+    val hasOlder: Boolean = false,
+    val loaded: Boolean = false,
+    /** The visible first page came from disk and must be reconciled before trusted as complete. */
+    val fromCache: Boolean = false,
+)
 
 /** App 更新的畫面狀態 */
 data class UpdateUi(val info: UpdateInfo? = null, val text: String = "", val progress: Float? = null, val busy: Boolean = false, val downloaded: Boolean = false)
@@ -203,6 +209,8 @@ data class UiState(
     val links: List<HubLink> = emptyList(),
     /** 設定頁（不常用的功能） */
     val settingsOpen: Boolean = false,
+    /** App-private message history available for offline-first conversation opening. */
+    val messageCacheStats: MessageCache.Stats = MessageCache.Stats(0, 0),
     /** Platform version, restart, and plugin administration page. */
     val platformOpen: Boolean = false,
     val platform: PlatformInfo? = null,
@@ -222,6 +230,7 @@ data class UiState(
 
 class HubViewModel(app: Application, private val savedState: SavedStateHandle) : AndroidViewModel(app) {
     private val store = SecureStore(app)
+    private val messageCache = MessageCache(app)
     private val draftPrefs = app.getSharedPreferences("drafts", android.content.Context.MODE_PRIVATE)
     private val _state = MutableStateFlow(UiState(
         pairing = store.load(),
@@ -252,6 +261,8 @@ class HubViewModel(app: Application, private val savedState: SavedStateHandle) :
     private var syncObservationQueuedAtMs = 0L
     private var syncForegroundAtMs: Long? = null
     private var lastForegroundHeartbeatAtMs = 0L
+    private var messagePrefetchJob: Job? = null
+    private var lastMessagePrefetchAtMs = 0L
     private var lastHttpCompletedAtMs = 0L
     private var conversationsRefreshJob: Job? = null
     private var projectsRefreshJob: Job? = null
@@ -263,6 +274,8 @@ class HubViewModel(app: Application, private val savedState: SavedStateHandle) :
     private val questionRefreshAt = mutableMapOf<String, Long>()
     private var outboxRecovered = false
     private var lastNotificationId: Long? = null
+    private var isForeground = false
+    private val notificationReadJobs = mutableMapOf<String, Job>()
     private var autoReportUploadJob: Job? = null
     private val autoReportLock = Any()
     private var autoNetworkReports = mutableListOf<AutoNetworkReport>()
@@ -956,7 +969,20 @@ class HubViewModel(app: Application, private val savedState: SavedStateHandle) :
         }
     }
 
-    fun openSettings(open: Boolean) = _state.update { it.copy(settingsOpen = open) }
+    fun openSettings(open: Boolean) {
+        _state.update { it.copy(settingsOpen = open) }
+        if (open) refreshMessageCacheStats()
+    }
+
+    private fun refreshMessageCacheStats() = viewModelScope.launch {
+        val stats = io { messageCache.stats() }
+        _state.update { it.copy(messageCacheStats = stats) }
+    }
+
+    fun clearMessageCache() = viewModelScope.launch {
+        io { messageCache.clearAll() }
+        _state.update { it.copy(messageCacheStats = MessageCache.Stats(0, 0), banner = "已清除本機訊息快取") }
+    }
 
     fun openPlatform(open: Boolean) {
         _state.update { it.copy(platformOpen = open, platformText = if (open) it.platformText else null) }
@@ -1311,9 +1337,15 @@ class HubViewModel(app: Application, private val savedState: SavedStateHandle) :
     }
 
     /** 將 sync 的內容套用到 UI 快取；只建立目前開啟對話的訊息快取，避免背景同步耗盡手機記憶體。 */
-    private fun applySyncEvents(events: List<SyncEvent>) {
+    private suspend fun applySyncEvents(events: List<SyncEvent>) {
         if (events.isEmpty()) return
         observeSyncEvents(events, System.currentTimeMillis())
+        val serverId = _state.value.pairing?.serverId
+        if (serverId != null) io {
+            events.filter { it.kind == "item" && it.item != null }
+                .groupBy { it.conversationId }
+                .forEach { (convId, changes) -> messageCache.put(serverId, convId, changes.mapNotNull { it.item }) }
+        }
         _state.update { state ->
             var conversations = state.conversations
             var messages = state.messages
@@ -1431,6 +1463,15 @@ class HubViewModel(app: Application, private val savedState: SavedStateHandle) :
                     val merged = (tagged + s.notifications).distinctBy { "${it.serverId}:${it.id}" }.sortedByDescending { it.id }.take(100)
                     s.copy(notifications = merged, unreadTotal = n.unreadTotal, unreadByConversation = n.unreadByConversation)
                 }
+                // The App is visibly reading this conversation.  Mark every notification
+                // associated with its canonical conversation id as read immediately, so a
+                // return to the list does not resurrect the same unread marker.
+                val current = _state.value
+                val sourceServerId = source?.serverId
+                if (sourceServerId != null && sourceServerId == current.pairing?.serverId) {
+                    Logic.visibleConversationToMarkRead(isForeground, current.openConv, n.unreadByConversation)
+                        ?.let { markConversationNotificationsRead(it, requireVisibleForeground = true, expectedServerId = sourceServerId) }
+                }
                 noteTransportSuccess()
             } catch (e: Throwable) { noteTransportFailure(e); if (e is HubException && e.isAuth) fail(e) }
         }
@@ -1446,13 +1487,22 @@ class HubViewModel(app: Application, private val savedState: SavedStateHandle) :
         open(convId)
     }
 
-    private fun markConversationNotificationsRead(convId: String) {
+    private fun markConversationNotificationsRead(convId: String, requireVisibleForeground: Boolean = false, expectedServerId: String? = null) {
+        if (requireVisibleForeground && (!isForeground || _state.value.openConv != convId)) return
+        if (expectedServerId != null && _state.value.pairing?.serverId != expectedServerId) return
+        val jobKey = "${expectedServerId ?: _state.value.pairing?.serverId}:$convId"
+        if (notificationReadJobs[jobKey]?.isActive == true) return
         val a = api() ?: return
-        viewModelScope.launch {
+        notificationReadJobs[jobKey] = viewModelScope.launch {
             try {
+                if (requireVisibleForeground && (!isForeground || _state.value.openConv != convId)) return@launch
+                if (expectedServerId != null && _state.value.pairing?.serverId != expectedServerId) return@launch
                 val total = io { a.readNotifications(conversationId = convId) }
+                if (expectedServerId != null && _state.value.pairing?.serverId != expectedServerId) return@launch
                 _state.update { s -> s.copy(unreadTotal = total, unreadByConversation = s.unreadByConversation - convId, notifications = s.notifications.map { if (it.conversationId == convId) it.copy(read = true) else it }) }
-            } catch (_: Throwable) {}
+            } catch (_: Throwable) {
+                // A later notification poll retries; never clear a visible unread marker on failure.
+            } finally { notificationReadJobs.remove(jobKey) }
         }
     }
 
@@ -1573,11 +1623,29 @@ class HubViewModel(app: Application, private val savedState: SavedStateHandle) :
     }
 
     private fun activateConversation(convId: String) {
-        loadNewer(convId)
+        loadCachedThenNewer(convId)
         loadQuestions(convId)
         markConversationNotificationsRead(convId)
         // 專案可能在 App 開著時由其他對話／網頁新建；更新後 ⋮ 的目前工作才會完整。
         refreshProjects()
+    }
+
+    /** Disk is read before the network page so opening a known conversation is immediate when offline. */
+    private fun loadCachedThenNewer(convId: String) {
+        val serverId = _state.value.pairing?.serverId ?: return loadNewer(convId, prefetchAfterLoad = true)
+        viewModelScope.launch {
+            val cached = io { messageCache.loadRecent(serverId, convId) }
+            if (_state.value.openConv == convId && cached != null) {
+                _state.update { state ->
+                    val current = state.messages[convId]
+                    if (current?.loaded == true) state else state.copy(
+                        messages = state.messages + (convId to ConvMessages(cached.items, cached.hasOlder, loaded = false, fromCache = true)),
+                    )
+                }
+                io { messageCache.put(serverId, convId, emptyList(), opened = true) }
+            }
+            if (_state.value.openConv == convId) loadNewer(convId, prefetchAfterLoad = true)
+        }
     }
 
     /** 問題沒有推播；聊天每次更新時會觸發，另以十秒節流補抓沒有新訊息的變更。 */
@@ -1637,7 +1705,7 @@ class HubViewModel(app: Application, private val savedState: SavedStateHandle) :
     }
 
     /** 拿新訊息：第一次拿最新的 50 則，之後用最後的 seq 當 cursor */
-    fun loadNewer(convId: String) {
+    fun loadNewer(convId: String, prefetchAfterLoad: Boolean = false) {
         val a = api() ?: return
         if (newerJobs[convId]?.isActive == true) return
         val started = System.currentTimeMillis()
@@ -1645,20 +1713,37 @@ class HubViewModel(app: Application, private val savedState: SavedStateHandle) :
         _state.update { it.copy(sync = "syncing") }
         newerJobs[convId] = viewModelScope.launch {
             try {
-                val cur = _state.value.messages[convId]
+                var cur = _state.value.messages[convId]
                 // sync 可能先放進一筆最新事件；尚未完整讀過對話時仍要拉第一頁，不能拿它當 after。
-                val last = cur?.takeIf { it.loaded }?.items?.lastOrNull()?.seq
-                val page = io { if (last == null) a.messages(convId) else a.messages(convId, after = last.toString(), limit = 200) }
+                var last = cur?.let { Logic.cacheReconcileAfter(it.items, it.loaded, it.fromCache) }
+                var page = io { if (last == null) a.messages(convId) else a.messages(convId, after = last.toString(), limit = 200) }
+                val serverId = _state.value.pairing?.serverId
+                val invalidated = serverId?.let { io { messageCache.checkTimelineVersion(it, page.timelineVersion) } } == true
+                if (invalidated && cur?.fromCache == true) {
+                    cur = null; last = null
+                    page = io { a.messages(convId) }
+                    serverId?.let { id -> io { messageCache.checkTimelineVersion(id, page.timelineVersion) } }
+                    traceDiagnostic("message-cache-reset", "timeline changed")
+                } else if (cur?.fromCache == true && !cur.loaded && page.hasMore) {
+                    cur = null; last = null
+                    page = io { a.messages(convId) }
+                }
+                serverId?.let { id -> io { messageCache.put(id, convId, page.items, hasOlder = page.hasMore && last == null, opened = true, replace = last == null) } }
                 _state.update { s ->
-                    val old = s.messages[convId] ?: ConvMessages()
+                    val old = if (cur == null) ConvMessages() else (s.messages[convId] ?: ConvMessages())
                     val merged = Logic.trim(Logic.merge(old.items, page.items))
-                    val hasOlder = if (old.loaded) old.hasOlder else page.hasMore
+                    val hasOlder = when {
+                        old.loaded -> old.hasOlder
+                        old.fromCache && cur != null -> old.hasOlder
+                        else -> page.hasMore
+                    }
                     s.copy(messages = s.messages + (convId to ConvMessages(merged, hasOlder, true)), sync = "ok", lastSyncAt = System.currentTimeMillis())
                 }
                 noteRepliesReceived((_state.value.messages[convId] ?: ConvMessages()).items, page.items)
                 // 新回合可能剛登記待決問題；不必等到十秒輪詢。
                 if (page.items.isNotEmpty() && _state.value.openConv == convId) loadQuestions(convId, force = true)
                 prunePending()
+                if (prefetchAfterLoad && _state.value.openConv == convId) prefetchRecentMessages()
                 traceDiagnostic("message-sync-ok", "items=${page.items.size}, ms=${System.currentTimeMillis() - started}")
             } catch (e: Throwable) {
                 traceDiagnostic("message-sync-failed", "${e.javaClass.simpleName}: ${e.message ?: ""}")
@@ -1674,7 +1759,20 @@ class HubViewModel(app: Application, private val savedState: SavedStateHandle) :
         if (olderJobs[convId]?.isActive == true) return
         olderJobs[convId] = viewModelScope.launch {
             try {
+                val serverId = _state.value.pairing?.serverId
+                val local = serverId?.let { id -> io { messageCache.loadBefore(id, convId, first, limit = 40) } }.orEmpty()
+                if (Logic.canUseCachedOlder(local, first)) {
+                    _state.update { s ->
+                        val old = s.messages[convId] ?: ConvMessages()
+                        s.copy(messages = s.messages + (convId to ConvMessages(Logic.merge(old.items, local), hasOlder = true, loaded = true)))
+                    }
+                    return@launch
+                }
                 val page = io { a.messages(convId, before = first.toString(), limit = 50) }
+                serverId?.let { id -> io {
+                    messageCache.checkTimelineVersion(id, page.timelineVersion)
+                    messageCache.put(id, convId, page.items, hasOlder = page.hasMore)
+                } }
                 _state.update { s ->
                     val old = s.messages[convId] ?: ConvMessages()
                     s.copy(messages = s.messages + (convId to ConvMessages(Logic.merge(old.items, page.items), page.hasMore, true)))
@@ -2109,6 +2207,7 @@ class HubViewModel(app: Application, private val savedState: SavedStateHandle) :
     // ---- 前景輪詢（第 1 階段沒有推播） ----
     fun setForeground(fg: Boolean) {
         poller?.cancel()
+        isForeground = fg
         if (!fg) return
         syncForegroundAtMs = System.currentTimeMillis()
         if (_state.value.pairing != null) recoverOutbox()
@@ -2149,6 +2248,34 @@ class HubViewModel(app: Application, private val savedState: SavedStateHandle) :
                     else -> 8_000
                 })
             }
+        }
+    }
+
+    /** One foreground-only warm-up pass, started after the just-opened conversation catches up. */
+    private fun prefetchRecentMessages() {
+        val now = System.currentTimeMillis()
+        if (!Logic.canStartForegroundPrefetch(isForeground, messagePrefetchJob?.isActive == true, lastMessagePrefetchAtMs, now)) return
+        val pairing = _state.value.pairing ?: return
+        val candidates = _state.value.conversations
+            .sortedByDescending { it.lastUserMessageAt.orEmpty() }
+            .take(15)
+        if (candidates.isEmpty()) return
+        lastMessagePrefetchAtMs = now
+        messagePrefetchJob = viewModelScope.launch {
+            try {
+                val a = api() ?: return@launch
+                for (conversation in candidates) {
+                    if (!isForeground || _state.value.pairing?.serverId != pairing.serverId) break
+                    val cachedSeq = io { messageCache.maxSeq(pairing.serverId, conversation.id) }
+                    if (cachedSeq != null && cachedSeq >= conversation.lastSeq) continue
+                    val after = Logic.prefetchAfter(cachedSeq, conversation.lastSeq)
+                    val page = try { io { a.messages(conversation.id, after = after?.toString(), limit = 50) } } catch (_: Throwable) { break }
+                    val reset = io { messageCache.checkTimelineVersion(pairing.serverId, page.timelineVersion) }
+                    if (reset) break
+                    io { messageCache.put(pairing.serverId, conversation.id, page.items, hasOlder = if (after == null) page.hasMore else null, replace = after == null) }
+                    delay(1_000)
+                }
+            } finally { messagePrefetchJob = null }
         }
     }
 

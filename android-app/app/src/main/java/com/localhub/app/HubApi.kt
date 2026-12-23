@@ -491,7 +491,7 @@ class HubApi(baseUrl: String, private val token: String?, private val requestObs
         fun parsePage(o: JSONObject): MessagePage {
             val arr = o.optJSONArray("items")
             val items = if (arr == null) emptyList() else List(arr.length()) { Message.from(arr.getJSONObject(it)) }
-            return MessagePage(items, o.optBoolean("hasMore", false), o.optString("nextCursor", ""), o.optString("prevCursor", ""))
+            return MessagePage(items, o.optBoolean("hasMore", false), o.optString("nextCursor", ""), o.optString("prevCursor", ""), o.optStringOrNull("timelineVersion"))
         }
         fun parseSync(o: JSONObject): SyncPage {
             val epoch = o.optString("epoch")

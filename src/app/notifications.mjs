@@ -5,7 +5,7 @@
 // 已讀狀態所有裝置共用（使用者 #1536）：任一裝置讀過，其他裝置也算已讀；新裝置不再因配對時間而多出或漏掉未讀。
 import { parseCodes, checkReply, missingPolicy, reminderText, unverifiedProgressReminder } from "./reply-codes.mjs";
 
-export function createNotifications({ db, now = () => Date.now(), titleOf = (id) => id, lastUserAt = () => null, lastReply = () => null, isWorkActive = () => false, minBusyMs = 30000, userWindowMs = 6 * 3600000 }) {
+export function createNotifications({ db, now = () => Date.now(), titleOf = (id) => id, lastUserAt = () => null, lastReply = () => null, isWorkActive = () => false, canonical = (id) => id, minBusyMs = 30000, userWindowMs = 6 * 3600000 }) {
   db.exec(`
 CREATE TABLE IF NOT EXISTS notifications (id INTEGER PRIMARY KEY AUTOINCREMENT, conv_id TEXT NOT NULL, title TEXT NOT NULL, summary TEXT NOT NULL,
   type TEXT NOT NULL, source TEXT, created_at TEXT NOT NULL);
@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS notification_reads (device_id TEXT NOT NULL, notif_id
 
   function add({ conversationId, summary, type = "agent", title, source = null, status = null }) {
     if (!conversationId || typeof conversationId !== "string") return { error: "需要 conversationId" };
+    conversationId = canonical(conversationId); // 接手對話的通知掛回清單上的原項目（使用者 #4093）
     if (!TYPES.has(type)) return { error: "type 只能是 done、agent 或 attention" };
     if (type === "agent") { // 代理主動通知必須宣告狀態；「進行中」一律拒絕
       const s = STATUS[status] ?? null;
@@ -39,7 +40,7 @@ CREATE TABLE IF NOT EXISTS notification_reads (device_id TEXT NOT NULL, notif_id
     return { id: Number(r.lastInsertRowid) };
   }
 
-  const view = (r) => ({ id: r.id, conversationId: r.conv_id, title: r.title, summary: r.summary, type: r.type, createdAt: r.created_at, read: !!r.read_at });
+  const view = (r) => ({ id: r.id, conversationId: canonical(r.conv_id), title: r.title, summary: r.summary, type: r.type, createdAt: r.created_at, read: !!r.read_at });
   const base = (dev) => ({ since: dev.created_at, id: dev.id });
 
   // 這台裝置的通知（新的在後）；after＝只要比這個 id 新的；unreadOnly＝只要未讀
@@ -48,7 +49,8 @@ CREATE TABLE IF NOT EXISTS notification_reads (device_id TEXT NOT NULL, notif_id
       WHERE n.id > ? ${unreadOnly ? "AND r.read_at IS NULL" : ""} ORDER BY n.id ASC LIMIT ?`).all(SHARED, after, Math.min(Math.max(limit, 1), 500));
     const unread = db.prepare(`SELECT n.conv_id AS c, COUNT(*) AS k FROM notifications n LEFT JOIN notification_reads r ON r.notif_id = n.id AND r.device_id = ?
       WHERE r.read_at IS NULL GROUP BY n.conv_id`).all(SHARED);
-    const byConversation = Object.fromEntries(unread.map((u) => [u.c, u.k]));
+    const byConversation = {};
+    for (const u of unread) { const c = canonical(u.c); byConversation[c] = (byConversation[c] || 0) + u.k; }
     const lastId = db.prepare("SELECT MAX(id) AS m FROM notifications").get().m || 0;
     return { items: rows.map(view), unreadTotal: unread.reduce((a, u) => a + u.k, 0), unreadByConversation: byConversation, lastId };
   }
@@ -57,7 +59,11 @@ CREATE TABLE IF NOT EXISTS notification_reads (device_id TEXT NOT NULL, notif_id
   function markRead(dev, body = {}) {
     let where = "", args = [];
     if (body.all === true) { where = ""; }
-    else if (typeof body.conversationId === "string") { where = "AND n.conv_id = ?"; args = [body.conversationId]; }
+    else if (typeof body.conversationId === "string") { // 同一項目的所有 id（含接手對話）一起標已讀
+      const want = canonical(body.conversationId);
+      const convs = db.prepare("SELECT DISTINCT conv_id AS c FROM notifications").all().map((r) => r.c).filter((c) => c === body.conversationId || canonical(c) === want);
+      if (!convs.length) convs.push(body.conversationId);
+      where = `AND n.conv_id IN (${convs.map(() => "?").join(",")})`; args = convs; }
     else if (Array.isArray(body.ids) && body.ids.length) { const ids = body.ids.map(Number).filter(Number.isInteger).slice(0, 500); if (!ids.length) return { error: "ids 不正確" }; where = `AND n.id IN (${ids.map(() => "?").join(",")})`; args = ids; }
     else return { error: "需要 ids、conversationId 或 all" };
     db.prepare(`INSERT OR IGNORE INTO notification_reads (device_id, notif_id, read_at)

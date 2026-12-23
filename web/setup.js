@@ -113,6 +113,7 @@ function pluginsItem() {
 }
 // 選用：沒做不算「還剩」
 function summarize() {
+  if (!document.body.classList.contains("wizard")) return;
   const box = $("#left"), rows = unfinished().filter((r) => nameOf(r) !== "設定完成");
   box.textContent = "";
   $("#summary").classList.toggle("done", !unfinished().length);
@@ -128,6 +129,14 @@ async function load() {
   box.textContent = "";
   setTimeout(() => box.querySelectorAll("details").forEach((d, i) => { if (opened[i]) d.open = true; }), 0);
   const section = (title, ...items) => box.append(el("h2", {}, title), ...items.filter(Boolean));
+  // 設定完成後平常打開是一般設定頁；設定精靈收起來，要的時候按按鈕才開（使用者 #2404、#2408、#4316）
+  const wizard = !s.done || showWizard;
+  document.body.classList.toggle("wizard", wizard);
+  $("#title").textContent = wizard ? "首次設定精靈" : "設定";
+  document.title = `本機整合平台・${wizard ? "首次設定精靈" : "設定"}`;
+  $("#wizard-toggle").textContent = wizard ? (s.done ? "← 回到設定" : "") : "🧭 打開設定精靈";
+  $("#wizard-toggle").hidden = !s.done;
+  if (!wizard) return renderSettings(s, mac, section);
   section("1. 登入 AI 帳號（至少一個）",
     item(s.claude.loggedIn || (s.codex.loggedIn ? null : false), "Claude", s.claude.installed ? "打開終端機並開瀏覽器，帳號密碼由你自己輸入。" : "這台電腦還沒安裝 Claude Code，請安裝的 agent 先裝。", s.claude.installed && !s.claude.loggedIn ? [["登入", "claude-login"]] : [], [
       "按「登入」會跳出黑色視窗並打開瀏覽器。在瀏覽器登入 Claude 帳號、按同意。",
@@ -172,6 +181,24 @@ async function load() {
   if (mac) section("選用",
     item(null, "請別人從另一台電腦幫忙安裝", "需要時才開「遠端登入」，用完請關掉。", [["打開「共享」設定", "remote-login-settings"]], ["只有要讓人或 agent 從另一台電腦操作這台時才需要。平常使用手機連線不用開。"]));
 }
+let showWizard = location.hash === "#wizard";
+// 一般設定頁：之後還會改的項目
+function renderSettings(s, mac, section) {
+  section("手機與連線",
+    item(s.remote.on, "遠端連線", s.remote.on ? el("span", {}, "手機網址：", linkWithCopy(s.remote.url)) : "關閉中，手機連不到。", s.remote.on ? [["關閉", "remote-off"]] : [["開啟", "remote-on"]]),
+    item(null, "配對新裝置", "手機或另一台電腦的瀏覽器打開手機網址，輸入配對碼（10 分鐘有效、用一次）。", [["顯示配對碼", "phone-code"]]),
+    item(Boolean(s.tailscale.login), "Tailscale", s.tailscale.login ? `帳號 ${s.tailscale.login}` : "還沒登入", [["打開 Tailscale", "tailscale-open"]]));
+  section("外觀",
+    item(null, "深色模式", s.remote.on ? el("span", {}, "在網頁版選單的「📱 這台裝置」裡選（跟隨系統／淺色／深色），每台裝置各自記住。網頁版：", linkWithCopy(s.remote.url.replace(/\/?$/, "/web/"))) : "在網頁版選單的「📱 這台裝置」裡選（跟隨系統／淺色／深色），每台裝置各自記住。", []));
+  section("管理員", adminItem(s));
+  section("這台電腦",
+    mac ? item(s.keepAwake, "接電源時不要睡眠", "電腦睡著時手機就連不到。", s.keepAwake ? [["關閉", "keep-awake-off"]] : [["開啟", "keep-awake-on"]]) : item(null, "不要自動睡眠", "電腦睡著時手機就連不到。", [["打開電源設定", "power-settings"]]),
+    mac ? item(s.autostart, "登入後自動啟動平台", "重開機或登出再登入後，平台自己開起來。", s.autostart ? [["關閉", "autostart-off"]] : [["開啟", "autostart-on"]]) : null,
+    item(s.skills, "對話技能", "對話之間傳訊、請你做決定。", s.skills ? [] : [["安裝", "skills"]]),
+    item(s.stopHook && s.statusLine, "Claude 通知與剩餘額度", "回覆完成立即通知，平台也看得到 Claude 剩多少額度。", s.stopHook && s.statusLine ? [] : [["加上", "stop-hook"]]));
+  section("外掛", pluginsItem());
+}
+$("#wizard-toggle").addEventListener("click", () => { showWizard = !showWizard; history.replaceState(null, "", showWizard ? "#wizard" : location.pathname); load(); scrollTo(0, 0); });
 $("#open").addEventListener("click", (e) => act("open-web", e.currentTarget));
 $("#next").addEventListener("click", async () => {
   $("#left").textContent = "檢查中…";

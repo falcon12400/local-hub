@@ -19,6 +19,8 @@ const mk = (over = {}) => {
     if (args[0] === "take_snapshot") return { snapshot: { url: over.snapUrl || "https://example.com/a", role: "root", children: [{ id: "1_1", role: "button", name: "OK" }] } };
     return {};
   };
+  // 各台電腦自己的安裝位置放設定檔（程式預設是空的）
+  fs.writeFileSync(path.join(dir, "browser-config.json"), JSON.stringify({ allowedDomains: ["*"], denyDomains: [], cli: "x/chrome-devtools.js", geminiPage: "x/gemini_page.mjs", chatgptPage: "x/chatgpt_page.mjs" }));
   const svc = createBrowserService({ dataDir: dir, logsDir: dir, runCli, runScript: over.runScript, runStatus: over.runStatus, isDraining: over.isDraining, pageWaitMs: 5, notify: (o, t) => notes.push([o, t]) });
   return { svc, calls, notes, dir };
 };
@@ -199,4 +201,27 @@ test("插隊優先權：高優先的排隊工作先做，同級照先後；queue
   await svc.idle();
   const startedAt = (id) => svc.get(id).startedAt;
   assert.ok(startedAt(first) <= startedAt(high) && startedAt(high) <= startedAt(low) && startedAt(low) <= startedAt(low2));
+});
+
+test("依角色＋名稱點擊：唯一才按；購買／結帳類按鈕一律拒絕；snapshot 帶連結網址（購物 #4620）", async () => {
+  const { findTarget, PURCHASE_RE } = await import("../src/browser/service.mjs");
+  const snap = { role: "root", children: [{ id: "1", role: "button", name: " 加入購物車 " }, { id: "2", role: "button", name: "直接購買" }, { id: "3", role: "link", name: "商品", url: "https://shopee.tw/x" }, { id: "4", role: "button", name: "規格 A" }, { id: "5", role: "button", name: "規格 A" }] };
+  assert.equal(findTarget(snap, { role: "button", name: "加入購物車" }).uid, "1");
+  assert.match(findTarget(snap, { role: "button", name: "規格 A" }).error, /有 2 個/);
+  assert.match(findTarget(snap, { role: "button", name: "不存在" }).error, /找不到/);
+  assert.equal(findTarget(snap, { role: "link", nameContains: "商" }).uid, "3");
+  assert.ok(PURCHASE_RE.test("直接購買") && PURCHASE_RE.test("去結帳") && !PURCHASE_RE.test("規格 A"));
+  const { svc } = mk();
+  const bad = svc.submit({ owner: "t", domain: "example.com", steps: [{ action: "open", url: "https://example.com/a" }, { action: "click", target: { role: "button", name: "直接購買" } }] });
+  assert.equal(bad.code ?? 400, 400);
+  assert.match(JSON.stringify(bad), /不替使用者按購買/);
+});
+
+test("steps：click 用 target 找到 uid 再按", async () => {
+  const { svc, calls } = mk();
+  const r = svc.submit({ owner: "claude:x", domain: "example.com", steps: [{ action: "open", url: "https://example.com/a" }, { action: "click", target: { role: "button", name: "OK" } }] });
+  assert.equal(r.code, 202);
+  await svc.idle();
+  assert.equal(svc.get(r.body.jobId).status, "done");
+  assert.ok(calls.some((c) => /^click \S+ 1_1$/.test(c)), calls.join("\n"));
 });

@@ -14,6 +14,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createKeeper } from "./lifecycle/keeper.mjs";
 import { createRelay } from "./relay/relay.mjs";
+import { createDailyBackup } from "./backup/daily-backup.mjs";
 import { createConversations } from "./lifecycle/conversations.mjs";
 import { createApiV1 } from "./api-v1.mjs";
 import { createHistory } from "./history.mjs";
@@ -109,6 +110,12 @@ const page = fs.readFileSync(path.join(projectRoot, "web", "index.html"), "utf8"
 const keepAwake = createKeepAwake({ flag: path.join(dataDir, "keep-awake") });
 keepAwake.sync();
 setInterval(() => keepAwake.sync(), 5000).unref();
+// 每日加密備份到 Google 雲端硬碟（#185）：每 10 分鐘看一次，真正工作在子程序；測試時不跑
+if (!process.env.LOCAL_HUB_TEST) {
+  const dailyBackup = createDailyBackup({ dataDir, configPath, log: (m) => console.log(`[${new Date().toISOString()}] ${m}`) });
+  setInterval(() => { dailyBackup.run().catch(() => {}); }, 10 * 60000).unref();
+  setTimeout(() => { dailyBackup.run().catch(() => {}); }, 5 * 60000).unref();
+}
 // 安全重啟（等所有回合結束）：AI 經 /api/restart/request、手機經 App「平台」頁共用
 function startRestart({ notify = null, app = false } = {}) {
   const current = readJson(path.join(dataDir, "restart-wait-status.json"));
@@ -131,7 +138,7 @@ const setupPage = createSetupPage({ root: projectRoot, plugins, admin: { setStew
 // Mac：舊版開機自動啟動直接跑 server.mjs，換成走啟動器（才會照 current.json 選版本）
 if (process.platform === "darwin" && !process.env.LOCAL_HUB_TEST) import("../scripts/setup.mjs").then((m) => { if (m.refreshAutostart?.()) console.log(`[${new Date().toISOString()}] 已更新開機自動啟動：改走啟動器`); }).catch((e) => console.error(`開機自動啟動檢查失敗：${e.message}`));
 
-let appGateway = null;
+let appGateway = null, gatewayFails = 0;
 function startAppGateway() {
   appGateway = spawn(process.execPath, [path.join(projectRoot, "src", "app-gateway.mjs")], {
     cwd: projectRoot,
@@ -142,8 +149,15 @@ function startAppGateway() {
   appGateway.unref();
   appGateway.on("error", (e) => console.error(`[${new Date().toISOString()}] app gateway failed: ${e.message}`));
   appGateway.on("exit", (code) => {
-    if (code && !stopping) console.error(`[${new Date().toISOString()}] app gateway exited unexpectedly: ${code}`);
+    if (!code || stopping) return;
+    // 意外結束（例如 8706 被別的程式佔住）：自動重開，前 5 次每 10 秒、之後每分鐘；開成功後計數歸零（2026-12-21 手機入口斷掉事件）
+    gatewayFails++;
+    const wait = gatewayFails <= 5 ? 10_000 : 60_000;
+    console.error(`[${new Date().toISOString()}] app gateway exited unexpectedly: ${code}（第 ${gatewayFails} 次，${wait / 1000} 秒後重開）`);
+    setTimeout(() => { if (!stopping) startAppGateway(); }, wait).unref();
   });
+  // 撐過 30 秒就算開成功
+  setTimeout(() => { if (appGateway && appGateway.exitCode === null) gatewayFails = 0; }, 30_000).unref();
 }
 
 const server = http.createServer(async (req, res) => {
@@ -190,7 +204,12 @@ const server = http.createServer(async (req, res) => {
     if (req.method === "POST" && tail[1] === "complete") { const b = await readBody(req); return send(res, 200, jobs.complete(id, { status: b.status, summary: b.summary, exitCode: b.exitCode })); }
     return send(res, 404, { error: "找不到工作 API" });
   }
-  if (req.method === "GET" && url.pathname === "/") return send(res, 200, page, "text/html; charset=utf-8");
+  // 網頁版只由手機入口（Tailscale 網址的 /web/）提供；8702 這裡沒有 css／js，直接開會是一頁沒排版的空殼（使用者 #4034、#4037），改成轉過去
+  if (req.method === "GET" && (url.pathname === "/" || url.pathname === "/web" || url.pathname.startsWith("/web/"))) {
+    let base = ""; try { base = String(JSON.parse(fs.readFileSync(path.join(dataDir, "app-config.json"), "utf8").replace(/^\uFEFF/, "")).baseUrl || ""); } catch {}
+    if (/^https?:\/\//.test(base)) { res.writeHead(302, { Location: `${base.replace(/\/$/, "")}/web/` }); return res.end(); }
+    if (url.pathname === "/") return send(res, 200, page, "text/html; charset=utf-8");
+  }
   if (await setupPage.handle(req, res, url, { send, readBody })) return;
   if (await history.handle(req, res, url, { send })) return;
   if (await apiV1.handle(req, res, url, { send, readBody })) return;

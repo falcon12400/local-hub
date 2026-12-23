@@ -42,6 +42,34 @@ object Logic {
         platformAt?.let { (storedAtMs - java.time.Instant.parse(it).toEpochMilli()).coerceAtLeast(0) }
     } catch (_: Exception) { null }
 
+    /** A visible conversation should not retain a notification the user is already reading. */
+    fun visibleConversationToMarkRead(isForeground: Boolean, openConversationId: String?, unreadByConversation: Map<String, Int>): String? =
+        openConversationId?.takeIf { isForeground && (unreadByConversation[it] ?: 0) > 0 }
+
+    /** Reconcile a disk page with a small overlap so revised tail items refresh too. */
+    fun cacheReconcileAfter(items: List<Message>, loaded: Boolean, fromCache: Boolean, overlap: Int = 20): Long? {
+        if (loaded) return items.lastOrNull()?.seq
+        // A sync event can create an in-memory row before the first page; it is not a cursor baseline.
+        if (!fromCache) return null
+        return when {
+            items.size > overlap -> items[items.size - overlap - 1].seq
+            items.isNotEmpty() -> items.first().seq - 1
+            else -> null
+        }
+    }
+
+    /** A foreground prefetch only continues across a bounded gap. */
+    fun prefetchAfter(cachedSeq: Long?, remoteSeq: Long, maxGap: Long = 50): Long? =
+        cachedSeq?.takeIf { remoteSeq > it && remoteSeq - it <= maxGap }
+
+    /** A warm-up pass starts only after opening a conversation, never on the normal poll timer. */
+    fun canStartForegroundPrefetch(isForeground: Boolean, isRunning: Boolean, lastStartedAtMs: Long, nowMs: Long, minIntervalMs: Long = 60_000L): Boolean =
+        isForeground && !isRunning && nowMs - lastStartedAtMs >= minIntervalMs
+
+    /** A complete, contiguous local older page may be shown before making a network request. */
+    fun canUseCachedOlder(items: List<Message>, firstVisibleSeq: Long, requestedLimit: Int = 40): Boolean =
+        items.size >= requestedLimit && (items.lastOrNull()?.seq ?: Long.MIN_VALUE) >= firstVisibleSeq - 1
+
     /** 手機記憶體有限：每個對話最多保留 limit 則（保留最新的） */
     fun trim(list: List<Message>, limit: Int = 600): List<Message> = if (list.size <= limit) list else list.takeLast(limit)
 
@@ -95,7 +123,31 @@ object Logic {
     /** 使用者最近交辦的在前；從未由使用者交辦的放最後。 */
     fun byRecent(items: List<Conversation>): List<Conversation> = items.sortedWith(compareByDescending<Conversation> { activityKey(it) }.thenBy { it.id })
 
-    private fun isWorking(c: Conversation): Boolean = c.executionState?.state == "working" || c.state == "busy" || c.state == "waking"
+    data class CollaborationLayout(val visible: List<Conversation>, val followersByLead: Map<String, List<Conversation>>)
+
+    /**
+     * A collaborating conversation is hidden only while its declared lead is
+     * present in this exact list. Searching deliberately passes collapse=false
+     * so every matching conversation remains discoverable on its own.
+     */
+    fun collaborationLayout(items: List<Conversation>, collapse: Boolean): CollaborationLayout {
+        if (!collapse) return CollaborationLayout(items, emptyMap())
+        val present = items.mapTo(mutableSetOf()) { it.id }
+        val followers = linkedMapOf<String, MutableList<Conversation>>()
+        items.forEach { c ->
+            val leadId = c.project?.lead?.takeIf { it.isNotBlank() }
+            if (c.project?.isLead == false && leadId != null && leadId != c.id && leadId in present) {
+                followers.getOrPut(leadId) { mutableListOf() }.add(c)
+            }
+        }
+        val hidden = followers.values.flatten().mapTo(mutableSetOf()) { it.id }
+        return CollaborationLayout(
+            visible = items.filterNot { it.id in hidden },
+            followersByLead = followers.mapValues { (_, children) -> byRecent(children) },
+        )
+    }
+
+    fun isWorking(c: Conversation): Boolean = c.executionState?.state == "working" || c.state == "busy" || c.state == "waking"
     private fun finishedAtMs(c: Conversation): Long? = try { c.executionState?.at?.let(java.time.Instant::parse)?.toEpochMilli() } catch (_: Exception) { null }
 
     /**

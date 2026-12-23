@@ -67,3 +67,16 @@ test("detached wrapper persists an actual process exit", async () => {
   assert.equal(done.completion.source, "wrapper");
   assert.equal(fs.existsSync(done.resultFile), true);
 });
+
+test("查詢只讀記憶體：工作在跑時反覆查清單不會重寫 jobs.json（docs/DISK-BUSY-DESIGN.md 規則 1、3）", async () => {
+  const dir = tmp(); let t = 1_000_000;
+  const runner = createJobRunner({ dataDir: dir, now: () => t, spawn: () => { const c = new EventEmitter(); c.pid = 55; c.unref = () => {}; return c; }, isAlive: () => true });
+  const job = runner.start({ owner: "claude:demo", command: process.execPath, args: [], cwd: dir });
+  const file = path.join(dir, "jobs.json"); const before = fs.readFileSync(file, "utf8");
+  for (let i = 0; i < 200; i += 1) { runner.active(); runner.list(); runner.get(job.id); runner.pendingNotifications(); }
+  t += 60_000; runner.active(); runner.reconcile();
+  assert.equal(fs.readFileSync(file, "utf8"), before, "lastSeenAt 不同步寫檔");
+  await runner.flush();
+  assert.notEqual(fs.readFileSync(file, "utf8"), before, "flush 會把記憶體中的 lastSeenAt 寫出去");
+  assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).jobs[0].state, "running");
+});

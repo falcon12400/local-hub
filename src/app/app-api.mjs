@@ -4,6 +4,7 @@
 // - 除了 /info 與 /pair，都要裝置權杖 Authorization: Bearer <deviceToken>；平台只存權杖雜湊。
 // - App 送的訊息一律 origin=user，請求內容裡的 origin 不採用。
 // - 配對碼與裝置撤銷只能從本機（8702 的 /api/app/*，或 CLI）操作。
+import { defangHeaders } from "../relay/relay.mjs";
 import { modelTier } from "../model-tier.mjs";
 import fs from "node:fs";
 import os from "node:os";
@@ -17,7 +18,7 @@ import { plainRollout } from "../codex/rollout-file.mjs";
 import { createTimeline, sessionFiles, rolloutFiles, agyFiles } from "./timeline.mjs";
 import { createSyncFeed } from "./sync-feed.mjs";
 import { searchConversations } from "./search.mjs";
-import { agyCatalog, agyBusy, agyCanonical, setAgyRecoveryHooks } from "../agy/adapter.mjs";
+import { agyCatalog, agySkipReasons, agyBusy, agyCanonical, setAgyRecoveryHooks } from "../agy/adapter.mjs";
 import { codexActiveTurns } from "../codex/adapter.mjs";
 import { agyQuota, startAgyQuotaLoop } from "../agy/quota.mjs";
 import { agyImageUsage } from "../agy/images.mjs";
@@ -46,6 +47,7 @@ import { classifyScreen, canConfirmScreen, dialogOptions } from "./screen-classi
 import { createIncidentReview, NEEDS_HUMAN } from "./incident-review.mjs";
 import { findClaudeExe, peekClaudeScreen } from "../relay/deliver.mjs";
 import { codexHomeDir, availableMemoryMB } from "../platform.mjs";
+import { hubCliPath } from "../paths.mjs";
 
 const sha = (s) => crypto.createHash("sha256").update(s).digest("hex");
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // 去掉易混淆的 0/O、1/I
@@ -199,6 +201,16 @@ CREATE INDEX IF NOT EXISTS media_artifacts_conv ON media_artifacts (conv_id, cre
   let codexCache = { at: 0, list: [] };
   // `codex exec` 的一次性回合（腳本呼叫）不是對話：不列清單、不通知、不提醒補控制碼（2026-12-08：每次提醒都多花一次 Codex 額度）
   const execCache = new Map();
+  // 「是不是 codex exec 回合」的判斷結果存檔：重啟後不必從硬碟重讀上千個紀錄檔開頭（2026-12-21 重啟後卡 40 秒、App 一直連不上）
+  const execPersistFile = path.join(dataDir, "codex-exec-rollouts.json");
+  let execPersist = new Map(), execDirty = false;
+  try { execPersist = new Map(Object.entries(JSON.parse(fs.readFileSync(execPersistFile, "utf8")))); } catch {}
+  const execOf = (p) => {
+    if (execPersist.has(p)) return execPersist.get(p);
+    const file = plainRollout(p) || p, r = isExecRollout(file, execCache);
+    if (execCache.has(file)) { execPersist.set(p, r); execDirty = true; } // 第一行寫完才算定案
+    return r;
+  };
   function codexCatalog() {
     if (Date.now() - codexCache.at < 60000) return codexCache.list;
     const files = new Map();
@@ -209,10 +221,11 @@ CREATE INDEX IF NOT EXISTS media_artifacts_conv ON media_artifacts (conv_id, cre
         if (e.isDirectory() && depth < 3) walk(p, depth + 1);
         else if (e.isFile() && /\.jsonl(\.zst)?$/i.test(e.name)) { // 檔名可能是 rollout-<時間>-<threadId>.jsonl，或輪替後的 rollout-<時間>-<threadId>_<段落id>.jsonl；對話 id 一律取第一個 uuid，同一對話多檔取最新時間。
           const m = e.name.match(/^rollout-[0-9T-]+?-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:_[0-9a-f-]{36})?\.jsonl(?:\.zst)?$/) || e.name.match(/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl(?:\.zst)?$/);
-          if (m && !isExecRollout(plainRollout(p) || p, execCache)) { try { const at = fs.statSync(p).mtime.toISOString(); if (!files.has(m[1]) || at > files.get(m[1])) files.set(m[1], at); } catch {} } }
+          if (m && !execOf(p)) { try { const at = fs.statSync(p).mtime.toISOString(); if (!files.has(m[1]) || at > files.get(m[1])) files.set(m[1], at); } catch {} } }
       }
     };
     walk(path.join(codexHome(), "sessions"), 0);
+    if (execDirty) { execDirty = false; try { fs.writeFileSync(execPersistFile, JSON.stringify(Object.fromEntries(execPersist))); } catch {} }
     const names = new Map();
     try { for (const line of fs.readFileSync(path.join(codexHome(), "session_index.jsonl"), "utf8").split("\n")) { try { const o = JSON.parse(line); if (o.id && o.thread_name) names.set(o.id, o.thread_name); } catch {} } } catch {}
     const c = config(), out = new Map();
@@ -292,6 +305,10 @@ CREATE INDEX IF NOT EXISTS media_artifacts_conv ON media_artifacts (conv_id, cre
       return f && fs.existsSync(f) ? f : null;
     },
   });
+  apiV1.setCodexQueuedHook?.((convId, msgId) => { try {
+    const who = (() => { try { return convIds.list().find((e) => e.target === convId)?.names?.[0] || convId; } catch { return convId; } })();
+    notifications.add({ conversationId: convId, summary: `訊息 #${msgId} 排在 Codex App 的待處理佇列：Codex App 正開著「${who}」，請在電腦的 Codex App 打開這個對話，它才會處理`.slice(0, 200), title: "本機整合平台", type: "attention", source: "codex-queue", status: "需要使用者處理" });
+  } catch {} });
   apiV1.setAgyFailHook?.((convId, msgId, detail) => { try { timeline.addStatus(convId, `f:${msgId}`, `#${msgId} 沒有送達：`, detail); } catch {} });
   const mentions = createMentions({ timeline, claudeFiles: (convId) => (convId.startsWith("claude:") ? sessionFiles(convState()[convId.slice(7)]).map((x) => x.file) : []) });
   const known = (convId) => convId.startsWith("agy:") ? (config().agyEnabled !== false && agyCatalog().some((t) => t.id === convId.slice(4))) : convId.startsWith("codex:") ? codexIds().includes(convId.slice(6)) : Boolean(convState()[convId.replace(/^claude:/, "")]);
@@ -402,10 +419,45 @@ CREATE INDEX IF NOT EXISTS media_artifacts_conv ON media_artifacts (conv_id, cre
     // 還在算的那一次超過 60 秒就當它不會回來了，重算（2026-12-17 #3428：一次卡死讓之後每個請求都 503）
     if (listCache.p && (listCache.at === 0 ? Date.now() - listCache.started < 60000 : Date.now() - listCache.at < listTtlMs)) return listCache.p;
     const entry = { at: 0, started: Date.now(), p: null };
-    entry.p = listConversations0().then((items) => { const out = items.map(withUser); entry.at = Date.now(); return out; });
+    entry.p = listConversations0().then((items) => { const out = withProject(items.map(withUser)); entry.at = Date.now(); logListChanges(out); return out; });
     entry.p.catch(() => { if (listCache === entry) listCache = { at: 0, p: null }; });
     listCache = entry;
     return entry.p;
+  }
+  // 分組與所屬專案、主對話（專案清單第一個）：完整清單與同步增量（/app/v1/sync）共用同一份，
+  // 否則增量更新會蓋掉 project，協作對話在 App 上時而收合時而散開（使用者 #4139、#4233、#4262）
+  // 依段落切成每段不超過 max 字；單一段落太長再硬切
+  function splitForRelay(text, max) {
+    const out = []; let cur = "";
+    for (const para of String(text).split(/(?<=\n\n)/)) {
+      if ((cur + para).length <= max) { cur += para; continue; }
+      if (cur) out.push(cur); cur = "";
+      let p = para; while (p.length > max) { out.push(p.slice(0, max)); p = p.slice(max); }
+      cur = p;
+    }
+    if (cur.trim()) out.push(cur);
+    return out.map((x) => x.trim()).filter(Boolean);
+  }
+  function withProject(items) {
+    const g = loadGroups(), cg = codexGroups();
+    const projOf = new Map();
+    for (const pr of projects.load()) (pr.conversations || []).forEach((cid, i) => { const k = agyCanonical(cid); if (!projOf.has(k)) projOf.set(k, { id: pr.id, name: pr.name || pr.id, lead: agyCanonical(pr.conversations[0]), isLead: i === 0 }); });
+    return items.map((c) => ({ ...c, group: groupOf(c.id, g, cg), ...(projOf.has(c.id) ? { project: projOf.get(c.id) } : {}) }));
+  }
+  // 對話清單增減紀錄（使用者 #4246：協作對話忽多忽少，要有 log 可查）：前後兩次清單比對，少了或多了哪個對話就記一行到 logs/conversation-list.log
+  let lastIds = null;
+  const listLog = path.join(dataDir, "..", "logs", "conversation-list.log");
+  function logListChanges(items) {
+    const ids = new Set(items.map((c) => c.id));
+    if (lastIds) {
+      const gone = [...lastIds.keys()].filter((id) => !ids.has(id)), back = [...ids].filter((id) => !lastIds.has(id));
+      if (gone.length || back.length) {
+        const why = (id) => (id.startsWith("agy:") ? agySkipReasons.get(id.slice(4)) : null) || "";
+        const line = (sign, id) => `[${iso()}] ${sign} ${id}（${lastIds.get(id) || items.find((c) => c.id === id)?.title || ""}）${sign === "－" && why(id) ? ` 原因：${why(id)}` : ""}`;
+        try { fs.appendFileSync(listLog, [...gone.map((id) => line("－", id)), ...back.map((id) => line("＋", id))].join("\n") + "\n"); } catch {}
+      }
+    }
+    lastIds = new Map(items.map((c) => [c.id, String(c.title || "").slice(0, 30)]));
   }
   const listTtlMs = process.env.LOCAL_HUB_TEST ? 0 : 1500;
   async function listConversations0() {
@@ -538,22 +590,27 @@ CREATE INDEX IF NOT EXISTS media_artifacts_conv ON media_artifacts (conv_id, cre
     db, now, config: () => config().rootCauseCheck, subjects: gitSubjects(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..")),
     remind: (id, text) => remindConv(id, text), log: (m) => console.log(`[${iso()}] [根因檢核] ${m}`),
   });
+  let claudeBusy = new Set();
   const notifications = createNotifications({
     db, now,
+    canonical: agyCanonical,
     titleOf: (id) => aliases.displayNameOf(id) || id.replace(/^claude:/, ""),
     lastUserAt: (id) => timeline.lastUserAt(id),
-    isWorkActive: (id) => (id.startsWith("agy:") && agyBusy(id.slice(4))) || (id.startsWith("codex:") && codexActiveTurns().some((t) => `codex:${t.threadId}` === id)) || Boolean(jobs?.active?.().some((job) => agyCanonical(job.owner) === id)),
+    isWorkActive: (id) => claudeBusy.has(id) || (id.startsWith("agy:") && agyBusy(id.slice(4))) || (id.startsWith("codex:") && codexActiveTurns().some((t) => `codex:${t.threadId}` === id)) || Boolean(jobs?.active?.().some((job) => agyCanonical(job.owner) === id)),
     lastReply: (id) => { try { const it = timeline.page(id, { limit: 20 }).items.reverse().find((x) => x.role === "assistant" && x.kind === "text" && x.text); return it ? { full: it.text, summary: it.text.replace(/^.*[🏁📝].*$/gmu, "").replace(/\s+/g, " ").trim().slice(0, 80) } : null; } catch { return null; } },
   });
   // 增量同步（使用者 #3451，契約 docs/APP-SYNC-V1.md）：/sync 只查 sqlite，讀紀錄檔由背景 tick 做
+  // 每 2 秒查一次：用常駐唯讀連線，不再每次開關 relay.sqlite（docs/DISK-BUSY-DESIGN.md 第 4 步）
+  let relayRdb = null;
   function relayStatusRows(openIds) {
-    const file = path.join(dataDir, "relay.sqlite");
-    if (!fs.existsSync(file)) return [];
-    const rdb = new DatabaseSync(file, { readOnly: true });
-    try {
-      const ids = openIds.filter(Number.isInteger).slice(0, 500);
-      return rdb.prepare(`SELECT id, status FROM messages WHERE id > (SELECT COALESCE(MAX(id), 0) - 500 FROM messages)${ids.length ? ` OR id IN (${ids.join(",")})` : ""}`).all();
-    } finally { rdb.close(); }
+    if (!relayRdb) {
+      const file = path.join(dataDir, "relay.sqlite");
+      if (!fs.existsSync(file)) return [];
+      relayRdb = new DatabaseSync(file, { readOnly: true });
+    }
+    const ids = openIds.filter(Number.isInteger).slice(0, 500);
+    try { return relayRdb.prepare(`SELECT id, status FROM messages WHERE id > (SELECT COALESCE(MAX(id), 0) - 500 FROM messages)${ids.length ? ` OR id IN (${ids.join(",")})` : ""}`).all(); }
+    catch (e) { try { relayRdb.close(); } catch {} relayRdb = null; throw e; }
   }
   const syncFeed = createSyncFeed({
     db, timeline, listConversations, relayRows: relayStatusRows,
@@ -572,16 +629,18 @@ CREATE INDEX IF NOT EXISTS media_artifacts_conv ON media_artifacts (conv_id, cre
   async function notifyTick() {
     try {
       const all = await listConversations0();
-      notifications.observe(all.map((c) => ({ id: c.id, title: c.title, state: c.state }))); // Claude：忙→閒
+      // Claude 也改成回覆驅動（2026-12-23 使用者 #4601）：原本靠「忙→閒」，遺留的背景程式讓對話被判為一直忙碌約 5 小時，期間完成通知全部沒發。
+      claudeBusy = new Set(all.filter((c) => c.id.startsWith("claude:") && c.state === "busy").map((c) => c.id));
       try { // 活動時間軸 Log：對話狀態變化與訊息各階段（只寫檔，不影響其他流程）
         activity.observe(all.map((c) => ({ id: c.id, state: isBusyNow(c) ? "busy" : c.state })));
         const ac = activity.cursor(); if (apiV1.activityRows) activity.observeMessages(apiV1.activityRows(ac.msgCursor, ac.pending));
       } catch (e) { console.log(`[${iso()}] [活動紀錄] 失敗：${e.message}`); }
       if (scanning) return; scanning = true; // Codex／Antigravity：回覆驅動（只看最近 6 小時有動靜的對話，省 I/O）
       try {
-        const recent = all.filter((c) => /^(codex|agy):/.test(c.id) && c.lastActivityAt && Date.now() - Date.parse(c.lastActivityAt) < 6 * 3600000).map((c) => c.id);
+        const recent = all.filter((c) => /^(claude|codex|agy):/.test(c.id) && c.lastActivityAt && Date.now() - Date.parse(c.lastActivityAt) < 6 * 3600000).map((c) => c.id);
         for (const id of recent) { try { await timeline.refresh(id); } catch {} }
-        await notifications.scanReplies({ ids: recent, page: (id, o) => timeline.page(id, o), lastSeq: (id) => timeline.lastSeq(id), remind: remindConv });
+        // Claude 漏寫控制碼的提醒由記憶掃描負責（有冷卻），這裡不重複提醒
+        await notifications.scanReplies({ ids: recent, page: (id, o) => timeline.page(id, o), lastSeq: (id) => timeline.lastSeq(id), remind: (id, text) => id.startsWith("claude:") ? null : remindConv(id, text) });
       } finally { scanning = false; }
       try {
         for (const id of config().rootCauseCheck?.conversations || []) await timeline.refresh(id).catch(() => {});
@@ -623,22 +682,32 @@ CREATE INDEX IF NOT EXISTS media_artifacts_conv ON media_artifacts (conv_id, cre
       // 對方 send 時的署名可能是名稱、舊名、顯示名或編號（2026-12-08 #1823：Codex 已回覆仍被代轉）
       const entry = convIds.list().find((e) => e.target === targetConv);
       const names = [...new Set([targetConv, targetConv.replace(/^claude:/, ""), ...(entry ? [entry.id, ...entry.names] : [])])];
-      if (apiV1.sentAfter(names, askerConv, m.delivered_at)) { mark.run(m.id, iso(), "replied-by-send"); continue; }
-      const body = String(reply.text || "").split(/\r?\n/).filter((l) => !/^\s*(📝|🏁)/.test(l)).join("\n").trim().slice(0, 3000)
+      if (apiV1.sentAfter(names, askerConv, m.delivered_at, { replyTo: m.id })) { mark.run(m.id, iso(), "replied-by-send"); continue; }
+      const body = String(reply.text || "").split(/\r?\n/).filter((l) => !/^\s*(📝|🏁)/.test(l)).join("\n").trim().slice(0, 30000)
       .replace(/\[\s*(agent-relay|local-hub)\s*#/g, "［$1 #").replace(/【\s*(程式代轉|使用者本人)/g, "〔$1"); // 避免引用內容被平台當成偽造的轉送格式
       if (!body) { mark.run(m.id, iso(), "empty"); continue; }
       const who = targetConv.replace(/^claude:/, "");
       let result = "forwarded";
-      try { await remindConv(askerConv, `✅【平台代轉回覆】你問的 ❓ #${m.id}：「${who}」沒有用 local-hub send 回覆，平台把它回合結束時的最終回覆代轉如下（已去掉控制碼行）：
+      // 長回覆分段送（單則上限 4000 字），不再截斷在 3000 字（2026-12-22 #4371：#4225、#4351 句尾被截）
+      const parts = splitForRelay(body, 3400);
+      try {
+        for (const [k, part] of parts.entries()) {
+          const tag = parts.length > 1 ? `（第 ${k + 1}／${parts.length} 段）` : "";
+          const r = await remindConv(askerConv, k === 0 ? `✅【平台代轉回覆】你問的 ❓ #${m.id}：「${who}」沒有用 local-hub send 回覆，平台把它回合結束時的最終回覆代轉如下（已去掉控制碼行）${tag}：
 
-${body}`, "local-hub 代轉回覆"); }
+${part}` : `✅【平台代轉回覆・續】❓ #${m.id}「${who}」的最終回覆${tag}：
+
+${part}`, "local-hub 代轉回覆");
+          if (r && r.code && r.code >= 400) throw new Error(r.body?.error || `HTTP ${r.code}`);
+        }
+      }
       catch (e) { result = `failed: ${String(e.message).slice(0, 100)}`; }
       // 順便提醒回覆的人規則（同一個對話 6 小時最多提醒一次，沿用控制碼提醒的節奏；📢 開頭＝不用回覆，避免多花一回合）
       if (result === "forwarded") {
         const last = db.prepare("SELECT at FROM ask_reminders WHERE conv_id = ?").get(targetConv);
         if (!last || Date.now() - Date.parse(last.at) > 6 * 3600000) {
           db.prepare("INSERT INTO ask_reminders (conv_id, at) VALUES (?, ?) ON CONFLICT(conv_id) DO UPDATE SET at = excluded.at").run(targetConv, iso());
-          try { await remindConv(targetConv, `📢【回覆規則提醒，不用回覆】你剛才收到 ❓ 詢問 #${m.id}（來自 ${m.source}），但最終回覆只寫在自己的對話，發問者收不到，平台已代轉。之後收到 ❓ 請用 local-hub send 回給發問者：node D:/VSCode/local-hub/src/cli.mjs send "<發問者>" "✅<回覆內容>" --from "<你的對話名稱>"（參數順序：對象、內容、--from）。詳見技能 local-hub-messaging。`, "local-hub 回覆規則"); } catch {}
+          try { await remindConv(targetConv, `📢【回覆規則提醒，不用回覆】你剛才收到 ❓ 詢問 #${m.id}（來自 ${m.source}），但最終回覆只寫在自己的對話，發問者收不到，平台已代轉。之後收到 ❓ 請用 local-hub send 回給發問者：node ${hubCliPath().replaceAll("\\", "/")} send "<發問者>" "✅<回覆內容>" --from "<你的對話名稱>"（參數順序：對象、內容、--from）。詳見技能 local-hub-messaging。`, "local-hub 回覆規則"); } catch {}
         }
       }
       mark.run(m.id, iso(), result);
@@ -811,7 +880,7 @@ ${body}`, "local-hub 代轉回覆"); }
       if (!/^(claude|codex|agy):/.test(targetConv) || askerConv === targetConv || askerConv === "claude:cli" || fwd.get(m.id)) continue; // 從 cli 發的詢問沒有對話可以提醒
       const entry = convIds.list().find((e) => e.target === targetConv);
       const names = [...new Set([targetConv, targetConv.replace(/^claude:/, ""), ...(entry ? [entry.id, ...entry.names] : [])])];
-      if (apiV1.sentAfter(names, askerConv, m.delivered_at)) continue; // 已用 send 回覆
+      if (apiV1.sentAfter(names, askerConv, m.delivered_at, { replyTo: m.id })) continue; // 已用 send 回覆
       try { await timeline.refresh(targetConv); } catch {}
       if (timeline.firstFinalAfterRelay(targetConv, m.id, m.delivered_at)) continue; // 有最終回覆：交給代轉
       const target = all.find((x) => x.id === targetConv) || null;
@@ -1040,8 +1109,7 @@ ${body}`, "local-hub 代轉回覆"); }
       }
 
       if (req.method === "GET" && p === "/app/v1/conversations") {
-        const g = loadGroups(), cg = codexGroups();
-        const items = (await listConversations()).map((c) => ({ ...c, group: groupOf(c.id, g, cg) }));
+        const items = await listConversations(); // 分組與所屬專案已在 listConversations 裡加好（同步增量也要帶，使用者 #4262）
         const body = { items, groups: groupOrder(items) };
         // 記憶體不足警告（2026-11-23 使用者 #75：不凍結，記憶體不夠時提醒）：只在低於門檻時附上，數字取到 100 MB 避免 ETag 一直變
         const minFree = readJsonSafe(path.join(dataDir, "lifecycle-config.json"))?.minFreeMemoryMB ?? 2048;
@@ -1069,6 +1137,7 @@ ${body}`, "local-hub 代轉回覆"); }
         if (b.model) createBody.model = b.model;
         const r = await conversations.create(createBody);
         if (r.result !== "created") return err(res, r.code || 500, "create", r.reason || "建立失敗");
+        if (project?.name && r.name) r.project = apiV1.registerMember?.(`claude:${r.name}`, { project: project.name }) || null; // 建立即登記（#178 第 4 步）
         return send(res, 201, r);
       }
 
@@ -1120,7 +1189,7 @@ ${body}`, "local-hub 代轉回覆"); }
         // 其他對話的加註一起送回發起的對話（例如「已由某對話處理」），避免重做
         const notes = (cur.comments || cur.notes || []).map((n) => `\n留言（${n.by}，${String(n.at).slice(0, 16).replace("T", " ")}）：${n.text}`).join("");
         // 題目、背景、留言是 AI 寫的，可能引用平台開頭格式；不中和會被防偽檢查擋掉，使用者按了選項卻送不出去（#3903）
-        const defang = (x) => String(x ?? "").replace(/\[(\s*)(agent-relay|local-hub)/gi, "($1$2").replace(/[【\[〔](\s*)(程式代轉|使用者本人)/g, "「$1$2");
+        const defang = defangHeaders;
         const msg = `【回覆專案事項 #${cur.id}${proj ? `｜專案：${proj.name}` : ""}】\n${defang(cur.title)}\n內容：${defang(cur.body || cur.question)}\n使用者的決定：${text}${lead}${defang(context)}${defang(notes)}`;
         const sent = apiV1.sendMessage(target, { from: `手機（${dev.name}）`, text: msg.slice(0, 4000), origin: "user", wake: "auto" });
         if (sent.code >= 400) return err(res, 502, "send", `答案沒送出：${sent.body?.error || sent.code}`);
@@ -1294,7 +1363,7 @@ ${body}`, "local-hub 代轉回覆"); }
           const convs = convState();
           const items = pg.items.map((raw) => { const it = raw.text?.includes("local-hub://") ? { ...raw, text: fixClaudeLinks(raw.text, convs, convIds.resolve) } : raw; if (!it.relayMessageId) return it; const st = status(convId, it.relayMessageId); return { ...it, deliveryState: st.state, replySeq: st.replySeq }; });
           const last = items.at(-1)?.seq ?? after ?? 0, first = items[0]?.seq ?? before ?? 0;
-          return send(res, 200, { items, hasMore: pg.hasMore, nextCursor: String(before != null ? first : last), prevCursor: String(first) });
+          return send(res, 200, { items, hasMore: pg.hasMore, nextCursor: String(before != null ? first : last), prevCursor: String(first), timelineVersion: timeline.version ?? null }); // timelineVersion：索引版本，變了代表 seq 重排，用戶端快取要清掉（#186）
         }
         if (req.method === "POST") {
           const b = await readBody(req);

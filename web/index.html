@@ -31,6 +31,7 @@
           <button id="new-btn" title="建立新對話">＋ 新對話</button>
         </div>
       </header>
+      <button id="platform-admin-quick" class="notify-btn" type="button" title="平台管理：更新與外掛">🧩 平台</button>
       <button id="notify-btn" class="notify-btn" title="Notifications">🔔 <span id="notify-badge" class="hidden"></span></button>
       <div id="memory-warn" class="warn hidden"></div>
       <input id="filter" class="filter" placeholder="搜尋對話或專案">
@@ -60,7 +61,7 @@
         <section id="chat-questions" class="chat-questions hidden" aria-live="polite"></section>
         <section id="transport-banner" class="transport-banner hidden" aria-live="polite"></section>
         <div id="banner" class="banner hidden"></div>
-        <div id="messages" class="messages"></div>
+        <div class="messages-wrap"><div id="messages" class="messages"></div><button id="to-latest" class="to-latest hidden" type="button" title="捲到最新訊息">↓ 捲到最新</button></div>
         <div id="attach-list" class="attach-list"></div>
         <footer class="composer" id="composer">
           <label class="attach-btn" title="附加檔案">📎<input id="file-input" type="file" multiple hidden></label>
@@ -109,20 +110,29 @@
     </details>
     <button id="admin-open" type="button" class="menu-row hidden">★ 打開管理員對話<span class="admin-info"></span></button>
     <button id="admin-create" type="button" class="menu-row">★ 建立管理員對話<span class="admin-info">讀取中…</span></button>
-    <a id="setup-link" class="menu-row" href="http://127.0.0.1:8702/setup" target="_blank" rel="noopener">⚙ 設定<span>只能在跑平台的那台電腦上打開</span></a>
+    <a id="setup-link" class="menu-row" href="http://127.0.0.1:8702/setup" target="_blank" rel="noopener">⚙ 設定<span>連線、配對、管理員、外掛；設定精靈也在裡面（只能在跑平台的電腦上開）</span></a>
+    <button id="platform-admin-open" type="button" class="menu-row">🧩 平台管理<span>更新平台、外掛、安全模式</span></button>
     <button id="maintenance-open" type="button" class="menu-row">維修控制台<span>查看平台與修復狀態</span></button>
+    <button id="msg-cache-clear" type="button" class="menu-row">🗂 清除瀏覽器存的訊息<span id="msg-cache-info">讀取中…</span></button>
     <details id="platform-box">
       <summary class="menu-row">● 平台<span id="platform-current">讀取中…</span></summary>
       <div id="platform-list" class="platform-list"></div>
       <button id="platform-add" type="button" class="menu-row">＋ 開啟另一個平台<span>會在那台平台自己的網頁配對，不會傳送權杖</span></button>
     </details>
     <details id="theme-box">
-      <summary class="menu-row">📱 這台裝置<span>外觀、配對</span></summary>
+      <summary class="menu-row">📱 這台裝置<span>外觀（深色模式）、配對</span></summary>
       <div id="theme-toggle" class="theme-toggle"></div>
       <button id="download-android-update" type="button" class="menu-row">⬇ 下載 Android App 更新<span>App 無法開啟時可從這裡覆蓋安裝</span></button>
       <button id="unpair-btn" type="button" class="menu-row danger">移除配對<span id="device-info"></span></button>
     </details>
     <div id="links"></div>
+  </form>
+</dialog>
+
+<dialog id="platform-admin-dialog" class="platform-admin">
+  <form method="dialog">
+    <div class="menu-head"><h2>平台管理</h2><button value="close" aria-label="關閉">✕</button></div>
+    <div id="platform-admin-body">讀取中…</div>
   </form>
 </dialog>
 
@@ -136,6 +146,7 @@
 
 <script src="markdown-table.js"></script>
 <script src="conversation-links.js"></script>
+<script src="msg-cache.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

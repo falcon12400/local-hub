@@ -13,6 +13,67 @@ class LogicTest {
 
     private fun conv(id: String, provider: String, at: String?) = Conversation(id, provider, id, "idle", at, 0)
 
+    @Test fun connectionAlertWaitsTwoMinutesThenOnlyAlertsOnceUntilRecovery() {
+        val first = ConnectionAlertPolicy.failed(ConnectionAlertState(), 1_000L)
+        assertFalse(first.shouldNotify)
+        val almost = ConnectionAlertPolicy.failed(first.state, 1_000L + ConnectionAlertPolicy.ALERT_AFTER_MS - 1)
+        assertFalse(almost.shouldNotify)
+        val due = ConnectionAlertPolicy.failed(almost.state, 1_000L + ConnectionAlertPolicy.ALERT_AFTER_MS)
+        assertTrue(due.shouldNotify)
+        assertFalse(ConnectionAlertPolicy.failed(due.state, 1_000L + ConnectionAlertPolicy.ALERT_AFTER_MS + 60_000L).shouldNotify)
+        assertNull(ConnectionAlertPolicy.recovered().firstFailureAtMs)
+        assertFalse(ConnectionAlertPolicy.recovered().alerted)
+    }
+
+    @Test fun onlyVisibleForegroundConversationIsMarkedRead() {
+        val unread = mapOf("claude:open" to 2, "claude:other" to 1)
+        assertEquals("claude:open", Logic.visibleConversationToMarkRead(true, "claude:open", unread))
+        assertNull(Logic.visibleConversationToMarkRead(false, "claude:open", unread))
+        assertNull(Logic.visibleConversationToMarkRead(true, "claude:missing", unread))
+        assertNull(Logic.visibleConversationToMarkRead(true, null, unread))
+    }
+
+    @Test fun cacheReconciliationUsesOverlapAndThenFallsBackToFirstSeq() {
+        val many = (1L..80L).map(::msg)
+        assertEquals(60L, Logic.cacheReconcileAfter(many, loaded = false, fromCache = true))
+        assertEquals(0L, Logic.cacheReconcileAfter(listOf(msg(1)), loaded = false, fromCache = true))
+        assertEquals(80L, Logic.cacheReconcileAfter(many, loaded = true, fromCache = true))
+        assertNull(Logic.cacheReconcileAfter(many, loaded = false, fromCache = false))
+        assertNull(Logic.cacheReconcileAfter(emptyList(), loaded = false, fromCache = true))
+    }
+
+    @Test fun cachePrefetchOnlyUsesSmallKnownGapAndOlderPageNeedsFortyRows() {
+        assertEquals(100L, Logic.prefetchAfter(100L, 130L))
+        assertNull(Logic.prefetchAfter(100L, 151L))
+        assertNull(Logic.prefetchAfter(null, 130L))
+        assertTrue(Logic.canUseCachedOlder((60L..99L).map(::msg), firstVisibleSeq = 100L))
+        assertFalse(Logic.canUseCachedOlder((1L..40L).map(::msg), firstVisibleSeq = 100L))
+        assertFalse(Logic.canUseCachedOlder((1L..39L).map(::msg), firstVisibleSeq = 40L))
+    }
+
+    @Test fun prefetchIsForegroundOnlyAndRateLimitedForOneMinute() {
+        assertTrue(Logic.canStartForegroundPrefetch(true, false, 0L, 60_000L))
+        assertFalse(Logic.canStartForegroundPrefetch(false, false, 0L, 60_000L))
+        assertFalse(Logic.canStartForegroundPrefetch(true, true, 0L, 60_000L))
+        assertFalse(Logic.canStartForegroundPrefetch(true, false, 1_000L, 60_999L))
+    }
+
+    @Test fun collaborationConversationsCollapseOnlyUnderPresentLeadAndSearchCanShowAll() {
+        val parsed = Conversation.from(JSONObject("""{
+          "id":"claude:lead", "provider":"claude", "title":"lead", "state":"idle",
+          "lastSeq":0, "project":{"id":"p", "name":"專案", "lead":"claude:lead", "isLead":true}
+        }"""))
+        assertEquals("claude:lead", parsed.project?.lead)
+        assertTrue(parsed.project?.isLead == true)
+        val lead = conv("claude:lead", "claude", "2026-12-21T01:00:00Z").copy(project = ConversationProject("p", "專案", "claude:lead", true))
+        val child = conv("codex:child", "codex", "2026-12-21T02:00:00Z").copy(project = ConversationProject("p", "專案", "claude:lead", false))
+        val orphan = conv("claude:orphan", "claude", "2026-12-21T03:00:00Z").copy(project = ConversationProject("p", "專案", "claude:missing", false))
+        val collapsed = Logic.collaborationLayout(listOf(lead, child, orphan), collapse = true)
+        assertEquals(listOf("claude:lead", "claude:orphan"), collapsed.visible.map { it.id })
+        assertEquals(listOf("codex:child"), collapsed.followersByLead["claude:lead"]!!.map { it.id })
+        assertEquals(listOf("claude:lead", "codex:child", "claude:orphan"), Logic.collaborationLayout(listOf(lead, child, orphan), collapse = false).visible.map { it.id })
+    }
+
     @Test fun stalledUploadOffersRecoveryButActiveOneDoesNot() {
         val p = Pending("p", "claude:test", "", null, "uploading", null, uploadUpdatedAtMs = 1_000L)
         assertFalse(Logic.isStaleUpload(p, 1_000L + Logic.UPLOAD_STALE_AFTER_MS - 1L))
@@ -190,12 +251,13 @@ class LogicTest {
 
     @Test fun parsePageFromPlatformJson() {
         val o = JSONObject("""{"items":[{"seq":5,"id":"c:u","role":"user","kind":"text","at":"2026-11-22T00:00:00Z","text":"hi","source":"手機","toolCount":0,"relayMessageId":42,"final":false,"deliveryState":"replied"},
-            {"seq":6,"id":"c:a","role":"assistant","kind":"text","at":null,"text":"ok","source":null,"toolCount":2,"relayMessageId":null,"replySeq":7,"final":true}],"hasMore":true,"nextCursor":"6","prevCursor":"5"}""")
+            {"seq":6,"id":"c:a","role":"assistant","kind":"text","at":null,"text":"ok","source":null,"toolCount":2,"relayMessageId":null,"replySeq":7,"final":true}],"hasMore":true,"nextCursor":"6","prevCursor":"5","timelineVersion":"timeline-2"}""")
         val p = HubApi.parsePage(o)
         assertEquals(2, p.items.size)
         assertEquals(42L, p.items[0].relayMessageId)
         assertEquals("replied", p.items[0].deliveryState)
         assertNull(p.items[1].relayMessageId)
+        assertEquals("timeline-2", p.timelineVersion)
         assertEquals(7L, p.items[1].replySeq)
         assertNull(p.items[1].at)
         assertEquals(2, p.items[1].toolCount)

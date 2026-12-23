@@ -64,7 +64,13 @@ class CompletionNotificationService : Service() {
     private fun pollServer(pairing: SecureStore.Pairing, prefs: android.content.SharedPreferences) {
         val key = "cursor.${pairing.serverId}"
         val cursor = prefs.getLong(key, 0L).takeIf { it > 0L }
-        val result = runCatching { HubApi(pairing.baseUrl, pairing.token).notifications(cursor) }.getOrNull() ?: return
+        val result = try {
+            HubApi(pairing.baseUrl, pairing.token).notifications(cursor)
+        } catch (error: Throwable) {
+            recordConnectionFailure(pairing, prefs, error)
+            return
+        }
+        clearConnectionFailure(pairing, prefs)
         // Do not turn all existing unread platform records into a burst of old
         // system notifications when this feature is first enabled.
         if (cursor == null) {
@@ -72,10 +78,43 @@ class CompletionNotificationService : Service() {
             return
         }
         result.items.asSequence()
-            .filter { it.type in setOf("done", "attention") && !it.read }
+            .filter { it.type in setOf("done", "attention") && !it.read && !it.isTransientConnectionNotice() }
             .sortedBy { it.id }
             .forEach { CompletionNotifications.complete(this, it, pairing.serverId, pairing.serverName.ifBlank { pairing.baseUrl }) }
         result.lastId?.let { prefs.edit().putLong(key, it).apply() }
+    }
+
+    /**
+     * Notifications themselves are polled in the background.  Do not turn a
+     * single 503 during a restart into a system notification; only escalate a
+     * continuous outage, once, after two minutes.  Authentication errors are
+     * actionable from the pairing screen and are deliberately not misreported
+     * as an offline platform.
+     */
+    private fun recordConnectionFailure(pairing: SecureStore.Pairing, prefs: android.content.SharedPreferences, error: Throwable) {
+        val hub = error as? HubException ?: return
+        if (hub.isAuth || !hub.isNetwork) return
+        val prefix = "connection.${pairing.serverId}."
+        val before = ConnectionAlertState(
+            prefs.getLong(prefix + "first", 0L).takeIf { it > 0L },
+            prefs.getBoolean(prefix + "alerted", false),
+        )
+        val next = ConnectionAlertPolicy.failed(before, System.currentTimeMillis())
+        prefs.edit()
+            .putLong(prefix + "first", next.state.firstFailureAtMs ?: 0L)
+            .putBoolean(prefix + "alerted", next.state.alerted)
+            .apply()
+        if (next.shouldNotify) {
+            CompletionNotifications.connectionProblem(this, pairing.serverId, pairing.serverName.ifBlank { pairing.baseUrl })
+        }
+    }
+
+    private fun clearConnectionFailure(pairing: SecureStore.Pairing, prefs: android.content.SharedPreferences) {
+        val prefix = "connection.${pairing.serverId}."
+        if (prefs.contains(prefix + "first") || prefs.getBoolean(prefix + "alerted", false)) {
+            prefs.edit().remove(prefix + "first").remove(prefix + "alerted").apply()
+            CompletionNotifications.dismissConnectionProblem(this, pairing.serverId)
+        }
     }
 
     override fun onDestroy() {
@@ -103,6 +142,7 @@ class CompletionNotificationService : Service() {
 object CompletionNotifications {
     const val CHANNEL_COMPLETIONS = "conversation-completions"
     private const val CHANNEL_MONITOR = "completion-monitor"
+    private const val CHANNEL_CONNECTION = "platform-connection"
     const val MONITOR_ID = 1001
 
     fun canPost(context: Context): Boolean = Build.VERSION.SDK_INT < 33 ||
@@ -117,6 +157,9 @@ object CompletionNotifications {
         manager.createNotificationChannel(NotificationChannel(CHANNEL_MONITOR, "完成通知監測", NotificationManager.IMPORTANCE_LOW).apply {
             description = "local-hub 在背景檢查對話完成通知"
             setShowBadge(false)
+        })
+        manager.createNotificationChannel(NotificationChannel(CHANNEL_CONNECTION, "平台連線", NotificationManager.IMPORTANCE_DEFAULT).apply {
+            description = "平台持續無法連線時的單次提醒"
         })
     }
 
@@ -155,6 +198,31 @@ object CompletionNotifications {
         context.getSystemService(NotificationManager::class.java).notify(event.id.toInt(), notification)
     }
 
+    fun connectionProblem(context: Context, serverId: String, serverName: String) {
+        if (!canPost(context)) return
+        val open = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+        val pending = PendingIntent.getActivity(
+            context, ("connection:$serverId").hashCode(), open,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notification = NotificationCompat.Builder(context, CHANNEL_CONNECTION)
+            .setSmallIcon(android.R.drawable.ic_dialog_alert)
+            .setContentTitle("連不到平台")
+            .setContentText("$serverName 已連續 2 分鐘沒有回應，請稍候或檢查 Tailscale。")
+            .setStyle(NotificationCompat.BigTextStyle().bigText("$serverName 已連續 2 分鐘沒有回應。短暫重啟不會提醒；若持續發生，請檢查 Tailscale 或平台狀態。"))
+            .setAutoCancel(true)
+            .setCategory(NotificationCompat.CATEGORY_ERROR)
+            .setContentIntent(pending)
+            .build()
+        context.getSystemService(NotificationManager::class.java).notify("connection:$serverId", 1, notification)
+    }
+
+    fun dismissConnectionProblem(context: Context, serverId: String) {
+        context.getSystemService(NotificationManager::class.java).cancel("connection:$serverId", 1)
+    }
+
     /** A local, immediate check of Android's notification permission/channel. */
     fun test(context: Context) {
         val id = (System.currentTimeMillis() and Int.MAX_VALUE.toLong()).toInt()
@@ -168,4 +236,10 @@ object CompletionNotifications {
             read = false,
         ))
     }
+}
+
+/** Platform-originated transient-offline records are redundant with the policy above. */
+private fun HubNotification.isTransientConnectionNotice(): Boolean {
+    val text = "$title\n$summary".lowercase()
+    return "連不到平台" in text || "platform unavailable" in text || "core unreachable" in text
 }

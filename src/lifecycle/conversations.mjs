@@ -11,7 +11,8 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { spawn, execFile } from "node:child_process";
-import { processTable, treeOf, freezePids, thawPids } from "./proc.mjs";
+import { processTable, processTableCached, treeOf, freezePids, thawPids } from "./proc.mjs";
+import { execOff, sharedClaudeAgents } from "./exec-off.mjs";
 import { summarize, repliesSince } from "./transcript.mjs";
 import { chooseNewConversation } from "./resume-dialog.mjs";
 import { recentTurns } from "./recent-turns.mjs";
@@ -23,6 +24,7 @@ import { claudeAttachSend } from "../relay/deliver.mjs";
 import { createAliases } from "../app/aliases.mjs";
 import { historyUrl } from "../history.mjs";
 import { findClaude, claudeHomeDir, codexHomeDir, workRoot, sharedDir, startDocPath, availableMemoryMB } from "../platform.mjs";
+import { createProjects } from "../app/projects.mjs";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const claudeConfigDir = claudeHomeDir();
@@ -53,6 +55,8 @@ export function createConversations({ dataDir, logsDir, configPath, enqueuePlatf
       const exe = await findExe();
       if (!exe) return resolve({ code: -1, out: "找不到 claude.exe" });
       // Claude Code 自動更新時執行檔換到一半，spawn 會同步丟錯（spawn UNKNOWN）；不接住的話這個 Promise 永遠不結束，對話清單就整個卡死（2026-12-17 #3428）
+      // 預設的 spawn 改在常駐子程序裡做，不卡主執行緒（docs/DISK-BUSY-DESIGN.md 規則 1）；測試注入的 spawnClaude 照舊
+      if (spawnClaude === spawn) { const r = await execOff(exe, args, { timeoutMs, cwd: cwd || os.homedir() }); if (r.code === -1 && /UNKNOWN|ENOENT/.test(r.out)) exeCache = null; return resolve({ code: r.code, out: String(r.out || "").replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "").replace(/\s+/g, " ").trim() }); }
       let child;
       try { child = spawnClaude(exe, args, { windowsHide: true, cwd: cwd || os.homedir() }); }
       catch (e) { exeCache = null; return resolve({ code: -1, out: e.message }); }
@@ -62,7 +66,9 @@ export function createConversations({ dataDir, logsDir, configPath, enqueuePlatf
       child.on("error", (e) => { clearTimeout(t); resolve({ code: -1, out: e.message }); });
     });
   }
-  async function agents() {
+  // maxAgeMs：可接受多舊的名冊。清單與巡檢用 30 秒內的共用快照；叫醒、建立等動作與其輪詢用 0（同時只跑一個）。
+  async function agents({ maxAgeMs = 0 } = {}) {
+    if (spawnClaude === spawn) return sharedClaudeAgents(await findExe(), { maxAgeMs, cwd: os.homedir() });
     const r = await run(["agents", "--json", "--all"], null, 30000);
     try { const rows = JSON.parse(r.out); return Array.isArray(rows) ? rows : null; } catch { return null; }
   }
@@ -167,8 +173,9 @@ export function createConversations({ dataDir, logsDir, configPath, enqueuePlatf
     } catch { return null; }
   }
   const aliases = createAliases({ dataDir });
+  const projectsStore = createProjects({ dataDir });
   function partnerNote(convId) {
-    const projects = readJson(path.join(dataDir, "projects.json"), { projects: [] }).projects || [];
+    const projects = projectsStore.load(); // 含成員增減（#178 第 4 步）
     const mine = projects.filter((p) => (p.conversations || []).includes(convId));
     const parts = [];
     for (const p of mine) {
@@ -190,7 +197,7 @@ export function createConversations({ dataDir, logsDir, configPath, enqueuePlatf
     const cfg = config().wake || {};
     let files = (cfg.contextFiles || {})[c.name] || [];
     if (!files.length) {
-      const wl = path.join("D:/VSCode/conversation-management/claude-handover", `${c.name}-Claude工作紀錄.md`);
+      const wl = path.join(sharedDir(), "claude-handover", `${c.name}-Claude工作紀錄.md`);
       if (fs.existsSync(wl)) files = [wl];
     }
     const hist = [c.sessionId, ...(c.sessionHistory || [])].filter(Boolean).slice(0, 3).map((s) => s.slice(0, 8)).join("、");
@@ -476,7 +483,7 @@ export function createConversations({ dataDir, logsDir, configPath, enqueuePlatf
   }
 
   // 建立全新的背景對話（2026-11-24 使用者 #154／#157「從手機開新對話」）。
-  // 在 newConversation.root（預設 E:\Projects\ClaudeSessions）下建資料夾，用 newConversation.flags 啟動 claude --bg，
+  // 在 newConversation.root（預設 <工作根目錄>\ClaudeSessions）下建資料夾，用 newConversation.flags 啟動 claude --bg，
   // 第一則訊息是使用者的話＋平台規則（建立工作紀錄），登記到 idle.noFreeze，並通知 newConversation.notify（例如對話管理）登記專案表。
   const NAME_RE = /^[^\x00-\x1f"\\/:*?<>|]{1,40}$/;
   const FOLDER_RE = /^[a-z0-9][a-z0-9-]{1,40}$/;
@@ -559,7 +566,7 @@ export function createConversations({ dataDir, logsDir, configPath, enqueuePlatf
     if (!cfg.enabled || busy) return;
     busy = true;
     try {
-      const rows = await agents();
+      const rows = await agents({ maxAgeMs: 30000 });
       if (!rows) return;
       const state = loadState();
       syncFromRows(state, rows);
@@ -653,11 +660,12 @@ export function createConversations({ dataDir, logsDir, configPath, enqueuePlatf
   }
 
   async function list() {
-    const rows = await agents();
+    const rows = await agents({ maxAgeMs: 30000 });
     const state = loadState();
-    if (rows) { syncFromRows(state, rows); saveState(state); }
-    // 記憶體只量平台能確認歸屬的 Claude 程序樹；其他 provider 沒有 PID 對應，不猜測。
-    const table = await processTable();
+    // 名冊沒變就不寫檔（審查漏點：每次清單都無條件重寫 conversations.json）
+    if (rows) { const before = JSON.stringify(state); syncFromRows(state, rows); if (JSON.stringify(state) !== before) saveState(state); }
+    // 記憶體只量平台能確認歸屬的 Claude 程序樹；其他 provider 沒有 PID 對應，不猜測。程序表用 60 秒內的快照。
+    const table = await processTableCached(60000);
     return Object.values(state.conversations).map((c) => {
       const workingSetMB = c.pid && table ? treeOf(c.pid, table).reduce((sum, p) => sum + (p.ws || 0), 0) : c.frozen?.beforeMB || null;
       // 上下文大小：只有名冊（managed）且在執行的對話會在巡檢時更新；其他對話（使用者 #3754 看到有的有條、有的沒有）直接從逐字稿補
@@ -668,5 +676,5 @@ export function createConversations({ dataDir, logsDir, configPath, enqueuePlatf
     });
   }
 
-  return { tick, wake, fresh, setModel, resolveDialog, create, claudeModels: () => CLAUDE_MODELS, partnerNote, ensureThawed, isFrozen, list, freezeNow: async (name) => { const st = loadState(); const rows = await agents(); syncFromRows(st, rows || []); const c = st.conversations[name]; const r = c?.pid ? await freeze(c) : { ok: false, reason: "沒在執行" }; saveState(st); return r; }, thawNow: async (name) => { const st = loadState(); const c = st.conversations[name]; const r = c ? await thaw(c) : { ok: false }; saveState(st); return r; } };
+  return { tick, wake, fresh, setModel, resolveDialog, create, claudeModels: () => CLAUDE_MODELS, partnerNote, ensureThawed, isFrozen, list, freezeNow: async (name) => { const st = loadState(); const rows = await agents({ maxAgeMs: 30000 }); syncFromRows(st, rows || []); const c = st.conversations[name]; const r = c?.pid ? await freeze(c) : { ok: false, reason: "沒在執行" }; saveState(st); return r; }, thawNow: async (name) => { const st = loadState(); const c = st.conversations[name]; const r = c ? await thaw(c) : { ok: false }; saveState(st); return r; } };
 }

@@ -7,18 +7,20 @@ import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { runIgSaved, IG_COLLECTION_RE, POST_URL_RE } from "./ig-saved.mjs";
+import { runHfGate, HF_REPO_RE } from "./hf-gate.mjs";
 
 const execFileP = promisify(execFile);
 const DEFAULTS = {
   allowedDomains: ["*"], // 2026-11-27 使用者 #620：允許各網頁（仍只限 https；可改成網域清單收緊）
   denyDomains: [],
-  cli: "E:/Projects/gemini-browser-workflows/node_modules/chrome-devtools-mcp/out/Default/gen/src/bin/chrome-devtools.js",
-  geminiPage: "D:/VSCode/gemini-web-automation/src/gemini_page.mjs",
-  chatgptPage: "D:/VSCode/gemini-web-automation/src/chatgpt_page.mjs",
+  // 下面三個是各台電腦自己的安裝位置：在 data/browser-config.json 設定（沒設就不能用瀏覽器功能）
+  cli: null,
+  geminiPage: null,
+  chatgptPage: null,
   // chrome-devtools daemon 的 pid 檔放在「啟動它的程序」的暫存資料夾（os.tmpdir()/chrome-devtools-mcp）。
   // 平台重啟後暫存資料夾若和啟動 daemon 時不同，status 會誤報 daemon 未執行（2026-12-04 實例）。
-  // 所以平台呼叫 CLI 時固定用這個暫存資料夾；現行 daemon（12/1 啟動）在 E:/Temp/claude。
-  cliTempDir: "E:/Temp/claude",
+  // 所以平台呼叫 CLI 時固定用這個暫存資料夾（在 data/browser-config.json 設；沒設就用系統預設）。
+  cliTempDir: null,
   // Gemini 工作失敗／結果不明時，把登記的分頁留著（前景、可看到視窗內容）這麼多分鐘，並存下當下快照（2026-12-04 某專案對話請求）
   keepOpenMinutes: 10,
   maxSteps: 30,
@@ -36,18 +38,33 @@ const DEFAULTS = {
   igResumeKeepMinutes: 30, // 可恢復的 IG 分頁保留時間（受既有分頁配額限制）
 };
 const STEP_ACTIONS = new Set(["open", "snapshot", "click", "fill", "wait", "close"]);
-const PRESETS = new Set(["gemini-image", "gemini-image-prepare", "gemini-download-only", "chatgpt-image", "chatgpt-image-prepare", "chatgpt-download-only", "ig-saved-collection"]);
+const PRESETS = new Set(["gemini-image", "gemini-image-prepare", "gemini-download-only", "chatgpt-image", "chatgpt-image-prepare", "chatgpt-download-only", "ig-saved-collection", "hf-gate-accept"]);
 // 預設工作類型的供應商設定：腳本、網域、預設網址與可接受的網址格式
 const PROVIDERS = {
   gemini: { script: (c) => c.geminiPage, domain: "gemini.google.com", home: "https://gemini.google.com/app", urlOk: /^https:\/\/gemini\.google\.com\/app(?:\/[0-9a-f]+)?\/?$/i, label: "Gemini" },
   instagram: { domain: "www.instagram.com", home: "https://www.instagram.com/", urlOk: /^https:\/\/www\.instagram\.com\//, label: "Instagram" },
+  huggingface: { domain: "huggingface.co", home: "https://huggingface.co/", urlOk: /^https:\/\/huggingface\.co\/$/, label: "Hugging Face" },
   chatgpt: { script: (c) => c.chatgptPage, domain: "chatgpt.com", home: "https://chatgpt.com/", urlOk: /^https:\/\/chatgpt\.com\/(?:c\/[0-9a-zA-Z-]+)?\/?$/, label: "ChatGPT" },
 };
-const providerOf = (type) => PROVIDERS[String(type || "").startsWith("ig-") ? "instagram" : String(type || "").startsWith("chatgpt") ? "chatgpt" : "gemini"];
+const providerOf = (type) => PROVIDERS[String(type || "").startsWith("hf-") ? "huggingface" : String(type || "").startsWith("ig-") ? "instagram" : String(type || "").startsWith("chatgpt") ? "chatgpt" : "gemini"];
 const presetKind = (type) => String(type).replace(/^(gemini|chatgpt)-/, ""); // image | image-prepare | download-only
 const FINAL = new Set(["done", "failed", "uncertain", "cancelled"]);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const flatten = (n) => (n ? [n, ...(n.children ?? []).flatMap(flatten)] : []);
+// 依「角色＋名稱」找元素（2026-12-23 購物 #4620）：steps 事先寫不出 snapshot 才知道的 uid。
+// 名稱完全相符（去頭尾空白）；用 nameContains 則部分相符。找不到或不只一個就停，不猜。
+export function findTarget(snapshot, target) {
+  const norm = (x) => String(x ?? "").replace(/\s+/g, " ").trim();
+  const all = flatten(snapshot).filter((n) => n.id);
+  const hits = all.filter((n) => (!target.role || n.role === target.role)
+    && (target.name != null ? norm(n.name) === norm(target.name) : norm(n.name).includes(norm(target.nameContains))));
+  if (hits.length === 1) return { uid: hits[0].id, node: hits[0] };
+  const want = `${target.role || "任何角色"}「${target.name ?? target.nameContains}」`;
+  return { error: hits.length ? `${want} 有 ${hits.length} 個，無法確定要按哪一個` : `頁面上找不到 ${want}` };
+}
+// 平台層的安全底線：不替使用者按購買、結帳、付款類按鈕（不論是誰送的工作）
+export const PURCHASE_RE = /直接購買|立即購買|立即結帳|去結帳|結帳|確認訂單|下訂單|送出訂單|付款|購買|buy\s*now|check\s*out|place\s*order|pay\b/i;
+const ADD_TO_CART_OK = /加入購物車|add\s*to\s*cart/i;
 
 // chrome-devtools CLI 的 status 輸出 → { running, args }（status 不會自動起 daemon）
 export function parseDaemonStatus(text) {
@@ -61,7 +78,7 @@ const isAutoConnect = (args) => args.some((a) => /^--(auto-?connect|browser-?url
 
 const cliEnv = (dir) => (dir ? { ...process.env, TMP: dir, TEMP: dir, TMPDIR: dir } : process.env);
 
-export function createBrowserService({ dataDir, logsDir, runCli, runScript, runStatus, notify, isDraining = () => false, pageWaitMs = 2000, fetchImpl = globalThis.fetch, igPaceMs = 4000, igPollMs = 5000, igLoginWaitSeconds }) {
+export function createBrowserService({ dataDir, logsDir, runCli, runScript, runStatus, notify, isDraining = () => false, pageWaitMs = 2000, fetchImpl = globalThis.fetch, igPaceMs = 4000, igPollMs = 5000, igLoginWaitSeconds, getDecision = () => null, hfPaceMs = 4000 }) {
   // 只有用預設的真 CLI（沒注入假的 runCli）時才強制檢查連線模式；測試注入 runStatus 可驗證
   const guardActive = Boolean(runStatus) || !runCli;
   const configFile = path.join(dataDir, "browser-config.json");
@@ -131,6 +148,24 @@ export function createBrowserService({ dataDir, logsDir, runCli, runScript, runS
     if (b.type && PRESETS.has(b.type)) {
       if (b.domain && b.domain !== providerOf(b.type).domain) return { error: `預設工作類型只限 ${providerOf(b.type).domain}` };
       if (!b.payload || typeof b.payload !== "object") return { error: "需要 payload（工作內容）" };
+      if (b.type === "hf-gate-accept") {
+        // 只在使用者已在待決策答「同意」、且 repo 列在那筆待決策裡時才做（別的對話不能自己拿來按同意，使用者 #4248）
+        const repos = Array.isArray(b.payload.repos) ? b.payload.repos.map((r) => String(r || "").trim().replace(/^https:\/\/huggingface\.co\//, "").replace(/\/+$/, "")) : [];
+        if (!repos.length || repos.length > 20) return { error: "payload.repos 需要 1～20 個 owner/name" };
+        for (const r of repos) if (!HF_REPO_RE.test(r)) return { error: `repo 格式不合法：${r.slice(0, 80)}（要寫 owner/name）` };
+        const did = Number(b.payload.approvedDecisionId);
+        if (!Number.isInteger(did) || did <= 0) return { error: "需要 payload.approvedDecisionId（使用者已答「同意」的待決策編號）" };
+        const d = getDecision(did);
+        if (!d) return { error: `找不到待決策 #${did}` };
+        if (d.status !== "done" || !d.answer || !d.answeredBy) return { error: `待決策 #${did} 使用者還沒回答` };
+        if (!/同意|agree|yes|好/i.test(d.answer) || /不同意|不要|拒絕|先不|取消/.test(d.answer)) return { error: `待決策 #${did} 的回答不是同意：「${String(d.answer).slice(0, 60)}」` };
+        const listed = [d.title, d.body, d.background, d.next, ...(d.options || []), d.answer].filter(Boolean).join("\n");
+        const missing = repos.filter((r) => !listed.includes(r));
+        if (missing.length) return { error: `這些 repo 沒有列在待決策 #${did} 裡：${missing.join("、")}` };
+        if (!hostAllowed("huggingface.co")) return { error: "huggingface.co 不在允許網域" };
+        if (!b.timeoutSeconds) base.timeout = Math.min(cfg().maxTimeoutSeconds, 60 + repos.length * 40);
+        return { ...base, type: b.type, payload: { repos, approvedDecisionId: did, foreground: b.payload.foreground === true } };
+      }
       if (b.type === "ig-saved-collection") {
         const mode = b.payload.mode != null ? String(b.payload.mode) : "all";
         if (!["all", "list-only", "fetch-posts", "list-collections"].includes(mode)) return { error: "mode 只允許 all、list-only、fetch-posts 或 list-collections" };
@@ -195,7 +230,9 @@ export function createBrowserService({ dataDir, logsDir, runCli, runScript, runS
     for (const [i, s] of steps.entries()) {
       if (!s || !STEP_ACTIONS.has(s.action)) return { error: `第 ${i + 1} 步不允許的動作：${s?.action}（允許：${[...STEP_ACTIONS].join("、")}；送出表單／下載／上傳／evaluate_script 第一版不開放）` };
       if (s.action === "open" && !domainOk(s.url, domain)) return { error: `第 ${i + 1} 步網址不在白名單網域` };
-      if ((s.action === "click" || s.action === "fill") && !s.uid) return { error: `第 ${i + 1} 步需要 uid（先用 snapshot 取得）` };
+      if ((s.action === "click" || s.action === "fill") && !s.uid && !(s.target && (s.target.name != null || s.target.nameContains))) return { error: `第 ${i + 1} 步需要 uid 或 target（{ role, name } 或 { role, nameContains }）` };
+      const label = String(s.target?.name ?? s.target?.nameContains ?? "");
+      if (s.action === "click" && label && PURCHASE_RE.test(label) && !ADD_TO_CART_OK.test(label)) return { error: `第 ${i + 1} 步：平台不替使用者按購買／結帳／付款類按鈕（${label}）` };
     }
     return { ...base, type: "steps", domain, steps };
   }
@@ -363,6 +400,7 @@ export function createBrowserService({ dataDir, logsDir, runCli, runScript, runS
   async function execute(job) {
     if (job.type === "steps") return runSteps(job);
     if (job.type === "ig-saved-collection") return runIg(job);
+    if (job.type === "hf-gate-accept") return runHf(job);
     // 預設工作類型：平台先租用分頁，gemini_page.mjs 只操作這個既有分頁。
     const jobFile = path.join(resultsDir, `${job.id}.job.json`), resFile = path.join(resultsDir, `${job.id}.result.json`);
     fs.writeFileSync(jobFile, JSON.stringify(job.payload, null, 2));
@@ -416,6 +454,18 @@ export function createBrowserService({ dataDir, logsDir, runCli, runScript, runS
     }
   }
 
+  // Hugging Face gated 同意：平台租用分頁、寫死的判斷與點擊；有一個以上需要使用者處理就算 done，結果逐一列出
+  async function runHf(job) {
+    job.uncertain = false;
+    const page = await leasePresetPage(job);
+    try {
+      job.result = await runHfGate({ job, pageId: page.pageId, runCli, audit, sleep, paceMs: hfPaceMs });
+      job.status = job.result.summary.loginRequired ? "failed" : "done";
+      job.reason = job.result.summary.loginRequired ? "Chrome 尚未登入 Hugging Face，請先登入再重跑" : null;
+    } catch (e) { job.status = "failed"; job.reason = String(e.message || e).slice(0, 300); }
+    audit(job, "hf-done", { status: job.status, summary: job.result?.summary || null });
+  }
+
   async function runSteps(job) {
     const out = [];
     let pageId = null;
@@ -424,10 +474,16 @@ export function createBrowserService({ dataDir, logsDir, runCli, runScript, runS
       if (s.action === "open") {
         const before = (await runCli(["list_pages"])).pages ?? [];
         await runCli(["new_page", s.url, "--background"]);
-        const after = (await runCli(["list_pages"])).pages ?? [];
+        // 新分頁的網址可能晚一步出現，同時也可能有別的分頁被打開：多看幾次，只認網域相符的那一個
         const old = new Set(before.map((p) => p.id));
-        const fresh = after.filter((p) => !old.has(p.id));
-        if (fresh.length !== 1) throw new Error("無法唯一確認新分頁");
+        let fresh = [], added = [];
+        for (let k = 0; k < 6; k++) {
+          added = ((await runCli(["list_pages"])).pages ?? []).filter((p) => !old.has(p.id));
+          fresh = added.length === 1 ? added : added.filter((p) => domainOk(p.url, job.domain));
+          if (fresh.length === 1) break;
+          await sleep(pageWaitMs);
+        }
+        if (fresh.length !== 1) throw new Error(`無法唯一確認新分頁（新分頁 ${added.length} 個、網域相符 ${fresh.length} 個）`);
         pageId = fresh[0].id;
         job.pages.push({ pageId, url: s.url, openedAt: new Date().toISOString() }); save(); audit(job, "page-registered", { pageId });
         continue;
@@ -440,9 +496,19 @@ export function createBrowserService({ dataDir, logsDir, runCli, runScript, runS
       const url = snap.snapshot?.url ?? "";
       if (!domainOk(url, job.domain)) throw new Error(`分頁已離開白名單網域：${url.slice(0, 120)}`);
       if (s.action === "snapshot") {
-        out.push({ step: i + 1, url, elements: flatten(snap.snapshot).filter((n) => n.id && (n.role || n.name)).slice(0, 400).map((n) => ({ uid: n.id, role: n.role, name: n.name, value: n.value })) });
-      } else if (s.action === "click") await runCli(["click", String(pageId), String(s.uid)]);
-      else if (s.action === "fill") await runCli(["fill", String(pageId), String(s.uid), String(s.value ?? "")]);
+        out.push({ step: i + 1, url, elements: flatten(snap.snapshot).filter((n) => n.id && (n.role || n.name)).slice(0, 400).map((n) => ({ uid: n.id, role: n.role, name: n.name, value: n.value, ...(n.url || n.href ? { url: n.url || n.href } : {}) })) });
+        continue;
+      }
+      let uid = s.uid;
+      if (!uid) {
+        const t = findTarget(snap.snapshot, s.target);
+        if (t.error) throw new Error(`第 ${i + 1} 步：${t.error}`);
+        if (s.action === "click" && PURCHASE_RE.test(String(t.node.name || "")) && !ADD_TO_CART_OK.test(String(t.node.name || ""))) throw new Error(`第 ${i + 1} 步：平台不替使用者按購買／結帳／付款類按鈕（${t.node.name}）`);
+        uid = t.uid; audit(job, "target", { i, uid, role: t.node.role, name: t.node.name });
+      }
+      if (s.action === "click") { const nm = String(flatten(snap.snapshot).find((n) => n.id === uid)?.name || ""); if (PURCHASE_RE.test(nm) && !ADD_TO_CART_OK.test(nm)) throw new Error(`第 ${i + 1} 步：平台不替使用者按購買／結帳／付款類按鈕（${nm}）`); }
+      if (s.action === "click") await runCli(["click", String(pageId), String(uid)]);
+      else if (s.action === "fill") await runCli(["fill", String(pageId), String(uid), String(s.value ?? "")]);
     }
     job.result = { snapshots: out };
     job.status = "done";

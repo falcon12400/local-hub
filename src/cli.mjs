@@ -158,6 +158,16 @@ else if (cmd === "dry-run") {
       const q = new URLSearchParams(); if (arg("--owner")) q.set("owner", arg("--owner")); if (process.argv.includes("--active")) q.set("active", "1");
       response = await fetch(base + (q.size ? `?${q}` : ""), { headers: H });
     } else if (sub === "show") response = await fetch(`${base}/${encodeURIComponent(process.argv[4] || "")}`, { headers: H });
+    // job stop-matching --owner <對話> --title <標題>：停掉這個對話所有同標題、還在跑的工作（排程用：白天暫停下載，2026-12-22 使用者 #4417）
+    else if (sub === "stop-matching") {
+      if (!arg("--owner") || !arg("--title")) throw new Error("用法：job stop-matching --owner <對話> --title <標題>");
+      const q = new URLSearchParams({ owner: arg("--owner"), active: "1" });
+      const list = await (await fetch(`${base}?${q}`, { headers: H })).json();
+      const hit = (list.items || list.jobs || []).filter((j) => j.title === arg("--title"));
+      const stopped = [];
+      for (const j of hit) { const r = await fetch(`${base}/${encodeURIComponent(j.id)}/stop`, { method: "POST", headers: H, body: "{}" }); stopped.push({ id: j.id, ok: r.ok }); }
+      response = new Response(JSON.stringify({ stopped }), { status: 200, headers: { "content-type": "application/json" } });
+    }
     else if (sub === "stop") response = await fetch(`${base}/${encodeURIComponent(process.argv[4] || "")}/stop`, { method: "POST", headers: H, body: "{}" });
     else if (sub === "waiting") response = await fetch(`${base}/${encodeURIComponent(process.argv[4] || "")}/waiting`, { method: "POST", headers: H, body: JSON.stringify({ reason: arg("--reason") }) });
     else if (sub === "heartbeat") response = await fetch(`${base}/${encodeURIComponent(process.argv[4] || "")}/heartbeat`, { method: "POST", headers: H, body: JSON.stringify({ note: arg("--note") }) });
@@ -233,7 +243,25 @@ else if (cmd === "dry-run") {
     else { git("tag", "-a", `app-v${meta.versionName}`, "-m", `Android app ${meta.versionName}：${rel.notes}`); rel.git = `已打 tag app-v${meta.versionName}`; }
   } catch (e) { rel.git = "git 失敗：" + String(e.message).split(/\r?\n/)[0]; }
   out(rel);
-} else if (cmd === "pair") out(await api("POST", "/api/app/pairing"));
+} else if (cmd === "project") {
+  // 專案成員：node src/cli.mjs project list ｜ project join "<專案>" <對話id...> ｜ project leave "<專案>" <對話id...> ｜ project lead "<專案>" <對話id>（使用者 #4186）
+  const sub = process.argv[3], proj = process.argv[4], ids = process.argv.slice(5).filter((a, i, all) => !a.startsWith("--") && !(all[i - 1] || "").startsWith("--"));
+  const fsm = await import("node:fs");
+  const H = { "content-type": "application/json", "x-requested-with": "local-hub", "x-relay-key": fsm.readFileSync(path.join(homePaths(root).data, "relay.key"), "utf8").trim() };
+  const opt = (k) => { const i = process.argv.indexOf(k); return i > 0 ? process.argv[i + 1] : undefined; };
+  if (sub === "create") {
+    // project create "<名稱>" [--folder <路徑>] [--note "<一句話說明>"] [--group "<分組>"] [--text "<交代給三個對話的話>"] [--only claude,codex,antigravity] [--use-existing] --from "<你是誰>"
+    if (!proj) throw new Error('用法：project create "<專案名稱>" --from "<你是誰>" [--folder …] [--note …] [--text …] [--only claude,codex,antigravity]');
+    const body = { name: proj, folder: opt("--folder"), note: opt("--note"), group: opt("--group"), text: opt("--text"), from: opt("--from"), useExisting: process.argv.includes("--use-existing"), providers: opt("--only") ? opt("--only").split(",") : undefined };
+    out(await (await fetch("http://127.0.0.1:8702/api/v1/projects/create", { method: "POST", headers: H, body: JSON.stringify(body) })).json());
+  } else if (sub === "list") out(await (await fetch("http://127.0.0.1:8702/api/v1/projects", { headers: H })).json());
+  else if (["join", "leave", "lead"].includes(sub)) {
+    if (!proj || !ids.length) throw new Error(`用法：project ${sub} "<專案名稱或 id>" <對話 id>${sub === "lead" ? "" : "…"}`);
+    const body = { project: proj, ...(sub === "join" ? { add: ids } : sub === "leave" ? { remove: ids } : { lead: ids[0] }) };
+    out(await (await fetch("http://127.0.0.1:8702/api/v1/projects/members", { method: "POST", headers: H, body: JSON.stringify(body) })).json());
+  } else throw new Error("用法：project create｜list｜join｜leave｜lead");
+}
+else if (cmd === "pair") out(await api("POST", "/api/app/pairing"));
 else if (cmd === "open") {
   // 在跑平台的電腦上打開網頁版，順便帶一次性配對碼
   const { readFileSync } = await import("node:fs");

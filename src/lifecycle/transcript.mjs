@@ -7,9 +7,11 @@ const claudeConfigDir = claudeHomeDir();
 
 // 找到的路徑記起來：對話清單每次輪詢都會問，逐一掃所有專案資料夾會霸占事件迴圈（CPU 取樣）
 const found = new Map();
+export function forgetTranscriptPath(sessionId) { found.delete(sessionId); }
 export function transcriptPath(sessionId) {
+  // 命中就直接用，不再每次 existsSync；紀錄檔被刪掉時呼叫端用 forgetTranscriptPath 清掉（2026-12-22 舊 session 檔被刪，訊息頁 500）
   const hit = found.get(sessionId);
-  if (hit && fs.existsSync(hit)) return hit;
+  if (hit) return hit;
   const root = path.join(claudeConfigDir, "projects");
   try {
     for (const d of fs.readdirSync(root)) {

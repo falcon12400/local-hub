@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>本機整合平台・首次設定</title>
+<title>本機整合平台・設定</title>
 <style>
   :root { color-scheme: light dark; }
   body { font: 16px/1.6 system-ui, sans-serif; max-width: 720px; margin: 0 auto; padding: 24px 16px 80px; }
@@ -26,12 +26,15 @@
   .item.here { background: #f5a62333; outline: 2px solid #f5a623; border-radius: 8px; padding-left: 8px; padding-right: 8px; }
   #open { display: block; width: 100%; padding: 16px; margin: 24px 0 8px; font-size: 20px; font-weight: 700; background: #1f9d76; border-color: #1f9d76; color: #fff; }
   code { font-size: 20px; letter-spacing: 1px; }
+  body:not(.wizard) .wizard-only { display: none; }
+  #wizard-toggle { float: right; margin-top: -48px; }
 </style>
 </head>
 <body>
-<h1>首次設定</h1>
-<p class="hint">由上往下做。需要登入、授權或開關的地方，按鈕只幫你打開畫面，最後那一下由你自己按。做完回到這頁按上面的「檢查並帶我到下一項」。</p>
-<div id="summary"><span id="left">檢查中…</span> <button id="next" type="button">檢查並帶我到下一項</button></div>
+<h1 id="title">設定</h1>
+<button id="wizard-toggle" type="button" hidden></button>
+<p class="hint wizard-only">由上往下做。需要登入、授權或開關的地方，按鈕只幫你打開畫面，最後那一下由你自己按。做完回到這頁按上面的「檢查並帶我到下一項」。</p>
+<div id="summary" class="wizard-only"><span id="left">檢查中…</span> <button id="next" type="button">檢查並帶我到下一項</button></div>
 <div id="steps">檢查中…</div>
 <button id="open" type="button">打開平台 →</button>
 <div id="message" aria-live="polite"></div>

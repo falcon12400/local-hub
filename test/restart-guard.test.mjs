@@ -67,3 +67,9 @@ test("drain：只等臨界區到上限，不等整個 AI 工作；寫交接檔�
   assert.equal(g2.handoff().handoff.items.find((i) => i.messageId === 3).executionState.state, "completed");
   assert.equal(g2.cancelDrain().draining, false);
 });
+
+test("執行中、可在重啟後接回的受控工作（長時間下載）不擋重啟，但仍列在 survivingJobs（2026-12-22）", () => {
+  const g = createRestartGuard({ dataDir: tmp(), relay: fakeRelay([]), jobsRunning: () => [{ id: "j1", owner: "agy:x", title: "node", state: "running", pid: 9, restartPolicy: "survive-hub-restart" }] });
+  const p = g.preflight();
+  assert.equal(p.jobs.length, 0); assert.equal(p.survivingJobs.length, 1); assert.equal(p.safeToRestart, true);
+});

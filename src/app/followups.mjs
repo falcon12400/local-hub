@@ -1,3 +1,4 @@
+import { hubCliPath } from "../paths.mjs";
 // 待追蹤事項（2026-12-19 使用者 #3786／#3788）：「之後要回頭確認的事」不能只靠對話自己記得或 session 內的提醒。
 // 由平台保管（SQLite，重啟、對話結束都不會丟）：到期就送平台例行訊息叫醒負責的對話；沒有標完成就隔一段時間再提醒，
 // 連續提醒仍無人處理就通知使用者；逾期很久也通知。對話用 `followup done <編號> --note` 結案（要寫結論）。
@@ -32,7 +33,7 @@ export function createFollowups({ db, tell, notifyUser, now = () => Date.now(), 
       for (const f of db.prepare("SELECT * FROM followups WHERE status = 'pending' AND due_at <= ?").all(iso())) {
         if (f.last_fired_at && now() - Date.parse(f.last_fired_at) < repeatMin * 60_000) continue;
         const n = f.fire_count + 1;
-        try { tell(f.owner, `【平台例行：待追蹤事項 #${f.id} 到期（第 ${n} 次提醒）】${f.text}\n請先實際查證，再判斷接下來是哪一種（三選一，都要回覆使用者一句結果）：\n① 已完成 → node D:/VSCode/local-hub/src/cli.mjs followup done ${f.id} --note "<結論與證據>"\n② 還要再等／再看 → 回覆裡寫一行「⏰ 追蹤：YYYY-MM-DD HH:MM｜下一次要看什麼與判斷標準」（台灣時間），並把這筆 done，note 寫「延至下一筆」與原因\n③ 需要使用者決定或介入 → 用 ask-user-decision 登記待決策（或回覆標 🏁 執行：需要使用者處理），這筆 done，note 寫待決策編號\n沒有結案平台會每 30 分鐘繼續提醒，3 次後通知使用者。`); } catch (e) { log(`[追蹤] 送提醒失敗 #${f.id}：${e.message}`); continue; }
+        try { tell(f.owner, `【平台例行：待追蹤事項 #${f.id} 到期（第 ${n} 次提醒）】${f.text}\n請先實際查證，再判斷接下來是哪一種（三選一，都要回覆使用者一句結果）：\n① 已完成 → node ${hubCliPath().replaceAll("\\", "/")} followup done ${f.id} --note "<結論與證據>"\n② 還要再等／再看 → 回覆裡寫一行「⏰ 追蹤：YYYY-MM-DD HH:MM｜下一次要看什麼與判斷標準」（台灣時間），並把這筆 done，note 寫「延至下一筆」與原因\n③ 需要使用者決定或介入 → 用 ask-user-decision 登記待決策（或回覆標 🏁 執行：需要使用者處理），這筆 done，note 寫待決策編號\n沒有結案平台會每 30 分鐘繼續提醒，3 次後通知使用者。`); } catch (e) { log(`[追蹤] 送提醒失敗 #${f.id}：${e.message}`); continue; }
         db.prepare("UPDATE followups SET last_fired_at = ?, fire_count = ? WHERE id = ?").run(iso(), n, f.id);
         fired.push(f.id);
         if (n >= escalateAfter && !f.escalated) {

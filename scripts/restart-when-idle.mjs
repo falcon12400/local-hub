@@ -4,6 +4,7 @@
 // This is deliberately external because the hub cannot wait for its own restart.
 import { spawn } from "node:child_process";
 import fs from "node:fs";
+import { execFileSync } from "node:child_process";
 import path from "node:path";
 import process from "node:process";
 import { appendActivity } from "../src/app/activity-log.mjs";
@@ -154,6 +155,8 @@ async function main() {
     await doRestart();
   }
   // 正式版附的 App：平台換好後順便帶回相配的安裝檔，手機按「更新 App」就拿得到（失敗不影響平台）
+  // 穩定版：家目錄（公開版 clone）也快轉到這一版，按兩下用的 start.command／uninstall.command 才是新的（有自己改過就不動）
+  if (stableTag && update?.ok) { try { const g = (...a) => execFileSync("git", ["-C", home, ...a], { encoding: "utf8", windowsHide: true }).trim(); if (!g("status", "--porcelain", "--untracked-files=no") && g("branch", "--show-current") === "main") { g("merge", "--ff-only", "-q", stableTag); logRestart("update-home", { tag: stableTag }); } } catch (e) { logRestart("update-home", { error: e.message }); } }
   if (stableTag && update?.ok) { try { update.app = await fetchReleaseApk({ home, tag: stableTag }); } catch (e) { update.app = { error: e.message }; } logRestart("update-app", update.app); }
   let notification = null;
   if (notifyConversation) {

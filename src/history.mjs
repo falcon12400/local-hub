@@ -4,7 +4,7 @@
 // 路由：/history（全部對話）、/history/<名稱>（該對話的各段 session）、/history/<名稱>/<sessionId>?page=N（逐字稿）
 import fs from "node:fs";
 import readline from "node:readline";
-import { transcriptPath } from "./lifecycle/transcript.mjs";
+import { transcriptPath, forgetTranscriptPath } from "./lifecycle/transcript.mjs";
 
 const PAGE_SIZE = 120; // 每頁幾則（使用者＋助理）
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -84,7 +84,7 @@ export function createHistory({ convState }) {
   // 同一個對話的所有 session（新到舊）：目前的、sessionHistory、工作原本的那一個
   function sessionsOf(c) {
     const ids = [...new Set([c.sessionId, ...(c.sessionHistory || []), c.jobSessionId].filter(Boolean))];
-    return ids.map((id) => { const f = transcriptPath(id); const st = f ? fs.statSync(f) : null; return { id, file: f, size: st?.size || 0, mtime: st?.mtime?.toISOString() || null, current: id === c.sessionId }; })
+    return ids.map((id) => { const f = transcriptPath(id); let st = null; if (f) { try { st = fs.statSync(f); } catch { forgetTranscriptPath(id); return { id, file: null }; } } return { id, file: f, size: st?.size || 0, mtime: st?.mtime?.toISOString() || null, current: id === c.sessionId }; })
       .filter((s) => s.file).sort((a, b) => (b.mtime || "").localeCompare(a.mtime || ""));
   }
 

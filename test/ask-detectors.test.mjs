@@ -76,3 +76,13 @@ test("額度用完：只通知一次「額度用完」(info)，空閒沒回覆�
   await d2.runFor(ctx({ ask: { id: 9 }, quota: null }), (f) => g2.push(f.detector));
   assert.deepEqual(g2, ["idle-no-reply"]);
 });
+
+test("停滯從送達後起算、要多確認幾分鐘才報（對話管理漏洞 #178 第 2 步）", async () => {
+  const { det } = mk();
+  const run = async (o) => { const got = []; await det.runFor(ctx(o), (f) => got.push(f.detector)); return got.filter((d) => d === "transcript-stalled"); };
+  const base = { target: { state: "busy" }, busy: true };
+  assert.deepEqual(await run({ ...base, ask: { id: 101 }, waitedMin: 0, transcriptIdleMin: 22 }), [], "剛送達：發問前的閒置不算");
+  assert.deepEqual(await run({ ...base, ask: { id: 102 }, waitedMin: 4, transcriptIdleMin: 22 }), [], "送達後 4 分鐘：還在確認期");
+  assert.deepEqual(await run({ ...base, ask: { id: 103 }, waitedMin: 6, transcriptIdleMin: 22 }), ["transcript-stalled"]);
+  assert.deepEqual(await run({ ...base, ask: { id: 104 }, waitedMin: 30, transcriptIdleMin: 2 }), [], "紀錄有在動就不報");
+});

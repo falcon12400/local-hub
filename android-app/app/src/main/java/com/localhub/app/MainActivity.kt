@@ -72,7 +72,6 @@ class MainActivity : ComponentActivity() {
                         dismissButton = { androidx.compose.material3.TextButton(onClick = vm::dismissDownloaded) { androidx.compose.material3.Text("關閉") } },
                     )
                 }
-                val manager = s.conversations.firstOrNull { it.title.contains("對話管理") }
                 val menu: @Composable () -> Unit = {
                     com.localhub.app.ui.HubMenu(
                         onOpenQuota = { vm.openQuota(true); vm.refreshQuota(force = true) },
@@ -80,7 +79,9 @@ class MainActivity : ComponentActivity() {
                         onOpenDownloads = vm::openDownloads,
                         onOpenConversations = { vm.open(null); vm.setTab("conversations") },
                         onOpenProjects = { vm.open(null); vm.setTab("projects") },
-                        onOpenManager = manager?.let { { vm.open(it.id) } },
+                        // A future platform-provided steward id can safely restore this shortcut.
+                        // Do not infer a user's manager from a personal conversation title.
+                        onOpenManager = null,
                         links = s.links,
                         serverName = s.pairing?.serverName?.takeIf { it.isNotBlank() } ?: s.pairing?.baseUrl,
                         onOpenServers = { vm.openServerPicker(true) },
@@ -112,6 +113,8 @@ class MainActivity : ComponentActivity() {
                             onCompletionNotificationsChange = ::setCompletionNotifications,
                             onOpenAndroidNotificationSettings = ::openAndroidNotificationSettings,
                             onTestCompletionNotification = ::testCompletionNotification,
+                            messageCacheStats = s.messageCacheStats,
+                            onClearMessageCache = vm::clearMessageCache,
                         )
                     }
                     s.platformOpen -> {
@@ -128,6 +131,9 @@ class MainActivity : ComponentActivity() {
                             onDisable = vm::disablePlugin,
                             onRemove = vm::removePlugin,
                             onDisableAll = vm::disableAllPlugins,
+                            update = s.update,
+                            onCheckUpdate = vm::checkUpdate,
+                            onInstallUpdate = vm::installUpdate,
                             onBack = { vm.openPlatform(false) },
                         )
                     }
@@ -213,7 +219,7 @@ class MainActivity : ComponentActivity() {
                     else -> androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.fillMaxSize()) {
                       androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.weight(1f)) {
                         if (s.tab == "projects") com.localhub.app.ui.ProjectListScreen(s.projects, s.projectGroups, s.banner, vm::dismissBanner, { vm.openProject(it) }, menu)
-                        else ConversationListScreen(s.conversations, s.banner, vm::open, vm::refreshConversations, vm::unpair, vm::dismissBanner, s.sync, s.update, { vm.checkUpdate() }, vm::installUpdate, s.shared, vm::clearShared, ::applySecure, s.quota, { vm.refreshQuota(force = true) }, s.groupOrder, vm::setGroup, menu, s.memory, vm::createConversation, s.busy, s.projects, vm::refreshProjects, s.agyModels, vm::refreshAgyModels, s.claudeModels, vm::refreshClaudeModels, s.unreadByConversation, vm::lifecycleConversation, vm::stopManagedJob)
+                        else ConversationListScreen(s.conversations, s.banner, vm::open, vm::refreshConversations, vm::unpair, vm::dismissBanner, s.sync, s.update, { vm.checkUpdate() }, vm::installUpdate, s.shared, vm::clearShared, ::applySecure, s.quota, { vm.refreshQuota(force = true) }, s.groupOrder, vm::setGroup, menu, s.memory, vm::createConversation, s.busy, s.projects, vm::refreshProjects, s.agyModels, vm::refreshAgyModels, s.claudeModels, vm::refreshClaudeModels, s.unreadByConversation, vm::lifecycleConversation, vm::stopManagedJob, { vm.openPlatform(true) })
                       }
                       androidx.compose.material3.NavigationBar {
                         NavigationBarItem(selected = s.tab != "projects", onClick = { vm.setTab("conversations") }, icon = { androidx.compose.material3.Text("💬") }, label = { androidx.compose.material3.Text("對話") })

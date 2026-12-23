@@ -84,12 +84,18 @@ ${renderRules()}
     return list;
   };
 
+  // 上次確認過（寫入或比對相同）的內容；這次要寫的一樣就不再讀檔。巡檢每次都對所有對話資料夾同步讀 CLAUDE.md，
+  // 在 HDD 上曾讓事件迴圈停頓 8 秒（perf.log 取樣第一名 renderOne，待追蹤 #15）
+  const lastRendered = new Map();
   function renderOne(target, title, sourceFile, body) {
+    const key = path.resolve(target);
+    const out = `${MARK}\n<!-- 由 local-hub 產生，不要直接改這個檔；要改請編輯 ${sourceFile} -->\n\n${body.trim()}\n\n（${title}：可以直接編輯上面那個檔案增修；條列、每條附日期，不寫機密。）\n${title === "共用記憶" ? SIGNAL_RULE : ""}`;
+    if (lastRendered.get(key) === out) return { unchanged: true, cached: true };
     const cur = readText(target);
     if (cur != null && !cur.startsWith(MARK)) return { skipped: "已有別人寫的 CLAUDE.md，不覆寫" };
-    const out = `${MARK}\n<!-- 由 local-hub 產生，不要直接改這個檔；要改請編輯 ${sourceFile} -->\n\n${body.trim()}\n\n（${title}：可以直接編輯上面那個檔案增修；條列、每條附日期，不寫機密。）\n${title === "共用記憶" ? SIGNAL_RULE : ""}`;
-    if (cur === out) return { unchanged: true };
+    if (cur === out) { lastRendered.set(key, out); return { unchanged: true }; }
     writeAtomic(target, out);
+    lastRendered.set(key, out);
     return { written: true };
   }
 

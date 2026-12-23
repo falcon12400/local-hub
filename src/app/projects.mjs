@@ -13,13 +13,56 @@ const norm = (p) => path.resolve(p).toLowerCase();
 export function createProjects({ dataDir }) {
   const file = path.join(dataDir, "projects.json");
   let cache = { mtime: -1, list: [] };
+  // 對話自己加入專案、換主對話（使用者 #4186）：記在 data/project-members.json，不動匯入檔，重新匯入也不會被蓋掉。
+  //   { "<專案 id>": { "add": ["<對話 id>"], "remove": ["<對話 id>"], "lead": "<對話 id>" } }
+  const membersFile = path.join(dataDir, "project-members.json");
+  const readMembers = () => { try { return JSON.parse(fs.readFileSync(membersFile, "utf8").replace(/^\ufeff/, "")) || {}; } catch { return {}; } };
+  const mtimeOf = (f) => { try { return fs.statSync(f).mtimeMs; } catch { return 0; } };
   function load() {
-    let mtime = 0; try { mtime = fs.statSync(file).mtimeMs; } catch { return []; }
-    if (mtime !== cache.mtime) {
-      let list = []; try { const j = JSON.parse(fs.readFileSync(file, "utf8").replace(/^﻿/, "")); list = Array.isArray(j.projects) ? j.projects : []; } catch {}
-      cache = { mtime, list };
+    const mtime = mtimeOf(file), mm = mtimeOf(membersFile);
+    if (!mtime) return [];
+    if (mtime !== cache.mtime || mm !== cache.mm) {
+      let list = []; try { const j = JSON.parse(fs.readFileSync(file, "utf8").replace(/^\ufeff/, "")); list = Array.isArray(j.projects) ? j.projects : []; } catch {}
+      const members = readMembers();
+      // 平台上直接建立的專案（project create）也存在這裡，重新匯入不會消失
+      for (const c of members._created || []) if (!list.some((p) => p.id === c.id || p.name === c.name)) list.push({ ...c, conversations: [] });
+      list = list.map((p) => {
+        const m = members[p.id]; if (!m) return p;
+        let convs = [...(p.conversations || [])];
+        for (const id of m.add || []) if (!convs.includes(id)) convs.push(id);
+        convs = convs.filter((id) => !(m.remove || []).includes(id));
+        if (m.lead && convs.includes(m.lead)) convs = [m.lead, ...convs.filter((id) => id !== m.lead)];
+        return { ...p, conversations: convs };
+      });
+      cache = { mtime, mm, list };
     }
     return cache.list;
+  }
+  function createProject({ name, group = null, note = null, folders = [], files = [] }) {
+    name = String(name || "").trim();
+    if (!name) return { code: 400, error: "需要專案名稱" };
+    if (resolve(name)) return { code: 409, error: `已經有叫「${name}」的專案` };
+    const id = "p-" + Buffer.from(name).toString("hex").slice(0, 16) + Date.now().toString(36).slice(-4);
+    const all = readMembers(); all._created = [...(all._created || []), { id, name, group, note, folders, files, uncertain: [], createdAt: new Date().toISOString() }];
+    fs.writeFileSync(membersFile, JSON.stringify(all, null, 2)); cache.mm = -1;
+    return { code: 201, project: resolve(id) };
+  }
+  // 依 id 或名稱找專案
+  const resolve = (ref) => load().find((p) => p.id === ref) || load().find((p) => p.name === ref) || null;
+  function updateMembers(ref, { add = [], remove = [], lead = null } = {}) {
+    const p = resolve(ref); if (!p) return { code: 404, error: `沒有這個專案：${ref}` };
+    const all = readMembers(); const m = all[p.id] || {};
+    const ok = (id) => /^(claude|codex|agy):.+/.test(String(id));
+    const bad = [...add, ...remove, ...(lead ? [lead] : [])].filter((id) => !ok(id));
+    if (bad.length) return { code: 400, error: `對話 id 要寫成 claude:<名稱>、codex:<threadId> 或 agy:<id>：${bad.join("、")}` };
+    m.add = [...new Set([...(m.add || []).filter((id) => !remove.includes(id)), ...add, ...(lead ? [lead] : [])])];
+    m.remove = [...new Set([...(m.remove || []).filter((id) => !add.includes(id) && id !== lead), ...remove])];
+    if (lead) m.lead = lead; if (m.lead && remove.includes(m.lead)) delete m.lead;
+    all[p.id] = m;
+    fs.writeFileSync(membersFile, JSON.stringify(all, null, 2));
+    cache.mm = -1;
+    const now = resolve(p.id);
+    return { code: 200, project: { id: now.id, name: now.name, lead: now.conversations[0] || null, conversations: now.conversations } };
   }
   const find = (id) => load().find((p) => p.id === id) || null;
   const stat = (f) => { try { const s = fs.statSync(f); return { size: s.isFile() ? s.size : null, modifiedAt: s.mtime.toISOString(), dir: s.isDirectory() }; } catch { return null; } };
@@ -82,5 +125,5 @@ export function createProjects({ dataDir }) {
     return { code: 200, file: f, size: s.size, name: path.basename(f) };
   }
   // 媒體產物發布也需要使用同一個專案根目錄白名單；不要在別處自行重寫路徑判斷。
-  return { load, find, summary, detail, allowed, readFile, downloadFile };
+  return { load, find, resolve, updateMembers, createProject, summary, detail, allowed, readFile, downloadFile };
 }

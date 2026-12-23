@@ -61,6 +61,9 @@ export function readAgyQuota({ cwd = path.join(workRoot(), "HubInbox", "agy"), t
       await wait(800);
       p.write("\x1b"); await wait(600);
       p.write("/usage"); await wait(1200);
+      // 沒看到斜線指令選單就不能按 Enter：「/」被吃掉時會把「usage」當成一般提問送出，
+      // 開出一個真的 Antigravity 對話並花額度（2026-12-22 使用者 #4289：hub:9370e4fc 就是這樣來的）
+      if (!/View model quota usage|\/usage/.test(strip(buf).slice(-4000))) { clearTimeout(kill); try { p.write("\x15"); } catch {} return finish({ error: "沒看到 /usage 指令選單，未送出（避免誤開對話）" }); }
       buf = "";
       p.write("\r");
       if (await until(/View model quota usage/, 1500)) p.write("\r");

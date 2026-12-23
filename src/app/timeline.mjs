@@ -4,7 +4,7 @@
 // - 只收使用者訊息、助理文字、必要的系統狀態；工具內容不收，只記數量。
 // - item 寫入後不再改內容（只有 final 旗標會補上），App 可以安心用 seq 增量同步。
 import fs from "node:fs";
-import { transcriptPath } from "../lifecycle/transcript.mjs";
+import { transcriptPath, forgetTranscriptPath } from "../lifecycle/transcript.mjs";
 import { rolloutPath } from "../codex/adapter.mjs";
 import { transcriptFile as agyTranscript, userRequestText, agyChain } from "../agy/adapter.mjs";
 import { cleanUser } from "../history.mjs";
@@ -18,7 +18,11 @@ function wakeUser(body) {
 }
 
 // 平台加的開頭 → { role, source, relayId, text }
+// Claude Code 會把長的貼上內容包成 <pasted_content id="…">…</pasted_content id="…">：先拆掉，平台開頭才認得出來
+// （2026-12-23 #4622：沒拆時 relayId 是空的，App 對不上待送訊息，一直卡在畫面底下）
+export const unwrapPasted = (text) => { const m = String(text).match(/^\s*<pasted_content id="[^"]*">\r?\n?([\s\S]*?)\r?\n?<\/pasted_content id="[^"]*">\s*$/); return m ? m[1] : text; };
 export function parseHead(text) {
+  text = unwrapPasted(text);
   const m = text.match(HEAD_RE);
   if (!m) {
     // 換新對話（startFresh）的開工訊息直接當 claude --bg 的參數送出，沒有平台開頭（#3872）
@@ -193,6 +197,15 @@ CREATE TABLE IF NOT EXISTS tl_meta (k TEXT PRIMARY KEY, v TEXT);`);
 
   // 一次性修補（2026-12-08）：舊索引裡黏在一起的訊息拆開。不整個重建（媒體與失敗狀態無法從紀錄重讀），
   // 拆出來的接在最後面，App 增量同步才拿得到，卡在最下面的待送訊息才會消掉。
+  if (!db.prepare("SELECT 1 FROM tl_meta WHERE k = 'pasted-repair'").get()) { // 舊資料補救：不升 TL_VERSION（升版會清空，Claude 舊訊息只剩這份）
+    for (const r of db.prepare("SELECT * FROM tl_items WHERE text LIKE '<pasted_content%'").all()) {
+      const h = parseHead(r.text);
+      if (h.text === r.text) continue;
+      if (h.relayId != null && q.relaySeq.get(r.conv_id, h.relayId)) { db.prepare("UPDATE tl_items SET text = ? WHERE conv_id = ? AND seq = ?").run(h.text, r.conv_id, r.seq); continue; }
+      db.prepare("UPDATE tl_items SET role = ?, source = ?, relay_id = ?, text = ? WHERE conv_id = ? AND seq = ?").run(h.role, h.source, h.relayId, h.text, r.conv_id, r.seq);
+    }
+    db.prepare("INSERT INTO tl_meta (k, v) VALUES ('pasted-repair', '1')").run();
+  }
   if (!db.prepare("SELECT 1 FROM tl_meta WHERE k = 'split-repair'").get()) {
     for (const r of db.prepare("SELECT * FROM tl_items WHERE relay_id IS NOT NULL AND role <> 'assistant' AND text LIKE '%[local-hub #%]【%'").all()) {
       const [first, ...more] = splitMerged({ id: r.id, role: r.role, kind: r.kind, at: r.at, text: r.text, source: r.source, relayId: r.relay_id });
@@ -313,14 +326,15 @@ CREATE TABLE IF NOT EXISTS tl_meta (k TEXT PRIMARY KEY, v TEXT);`);
   };
   const lastFinal = (convId) => q.lastFinal.get(convId) || null;
   const codexTurnState = (convId) => q.lastTurn.get(convId) || null;
-  return { firstFinalAfterRelay, lastFinal, codexTurnState, refresh, page, lastSeq, lastUserAt, delivery, texts, addStatus, addMedia, addFile };
+  return { version: TL_VERSION, firstFinalAfterRelay, lastFinal, codexTurnState, refresh, page, lastSeq, lastUserAt, delivery, texts, addStatus, addMedia, addFile };
 }
 
 // 對話 → 紀錄檔清單（舊的在前）
 export function sessionFiles(conv) {
   if (!conv) return [];
   const ids = [...new Set([conv.jobSessionId, ...(conv.sessionHistory || []).slice().reverse(), conv.sessionId].filter(Boolean))];
-  return ids.map((id) => { const f = transcriptPath(id); return f ? { key: id, file: f, provider: "claude", mtime: fs.statSync(f).mtimeMs } : null; })
+  // 舊 session 的紀錄檔可能被刪掉：跳過那一份，不讓整個訊息頁失敗
+  return ids.map((id) => { const f = transcriptPath(id); if (!f) return null; try { return { key: id, file: f, provider: "claude", mtime: fs.statSync(f).mtimeMs }; } catch { forgetTranscriptPath(id); return null; } })
     .filter(Boolean).sort((a, b) => a.mtime - b.mtime);
 }
 export function rolloutFiles(threadId) {

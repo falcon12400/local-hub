@@ -117,7 +117,7 @@ export function createWatchdog({
     if (m.pid && isPidAlive(m.pid)) return { ok: false, code: "ALREADY_RUNNING", message: "修復對話已在執行，請用手機原生遠端控制告訴它平台出問題了" };
     if (!spawnRescue) return { ok: false, code: "NO_LAUNCHER" };
     st.lastWakeAt = new Date(now()).toISOString();
-    const prompt = `【Watchdog 通知】local-hub 平台核心目前無回應（${by === "auto" ? "自動" : "使用者從維修控制台"}叫醒）。請先讀 D:\\VSCode\\local-hub\\logs\\server.log 與 logs\\watchdog.log 診斷並修復平台，修好後回報使用者。`;
+    const prompt = `【Watchdog 通知】local-hub 平台核心目前無回應（${by === "auto" ? "自動" : "使用者從維修控制台"}叫醒）。請先讀 ${path.join(homePaths().logs, "server.log")} 與 logs\\watchdog.log 診斷並修復平台，修好後回報使用者。`;
     const r = await spawnRescue({ resumeId: m.resumeId, cwd: m.cwd, prompt });
     incident(`叫醒修復對話（${by}）：code=${r.code} ${String(r.out || "").slice(0, 200)}`);
     if (r.code !== 0 || /started a copy|fork/i.test(String(r.out))) return { ok: false, code: "LAUNCH_FAILED", message: String(r.out || "").slice(0, 200) };

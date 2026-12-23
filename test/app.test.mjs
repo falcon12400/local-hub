@@ -478,11 +478,11 @@ test("專案：清單、詳細（負責對話、檔案、最近修改）、唯�
 
   const { parseProjects } = await import("../scripts/import-projects.mjs");
   const md = "## 總覽與管理\n\n| 專案 | Claude 對話 | Codex 對話 | 主要資料夾 | 重要檔案 | 說明 |\n|---|---|---|---|---|---|\n" +
-    "| A | 待確認：甲（說明） | 乙 `01a1644e-3082-7832-b25e-d601767d4d2b`；測 `01a1f3bb-2dba-7361-86ae-3dd5691504e0`「x」只是測試用 | `D:\\A` | `H\\a.md`；本檔 | 說 |\n" +
+    "| A | 待確認：甲（說明） | 乙 `01a00000-0000-7000-8000-000000000001`；測 `01a1f3bb-2dba-7361-86ae-3dd5691504e0`「x」只是測試用 | `D:\\A` | `H\\a.md`；本檔 | 說 |\n" +
     "| B | — | — | 待確認 | — | |\n";
   const ps = parseProjects(md, "D:\\doc.md");
   assert.equal(ps.length, 2);
-  assert.deepEqual(ps[0].conversations, ["claude:甲", "codex:01a1644e-3082-7832-b25e-d601767d4d2b"]);
+  assert.deepEqual(ps[0].conversations, ["claude:甲", "codex:01a00000-0000-7000-8000-000000000001"]);
   assert.deepEqual(ps[0].files, ["D:\\VSCode\\conversation-management\\claude-handover\\a.md", "D:\\doc.md"]);
   assert.deepEqual(ps[0].uncertain, ["Claude"]); assert.equal(ps[0].group, "總覽與管理");
   assert.deepEqual(ps[1].conversations, []); assert.deepEqual(ps[1].uncertain, ["資料夾"]);

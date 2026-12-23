@@ -127,6 +127,19 @@ export async function codexSetModel(threadId, model) {
   } finally { await s.close(); }
 }
 
+// 建新的 Codex 對話（建立專案時用，使用者 #4213）：thread/start 指定工作資料夾，再取名；第一則訊息照一般送訊流程送
+export async function codexCreateThread({ cwd, name }, { open = openAppServer } = {}) {
+  const s = open();
+  try {
+    const r = await s.call("thread/start", { cwd }, 60000);
+    if (r.error) return { ok: false, error: `thread/start 失敗：${r.error.message}` };
+    const threadId = r.result?.thread?.id;
+    if (!threadId) return { ok: false, error: "thread/start 沒有回傳 thread id" };
+    if (name) { const n = await s.call("thread/name/set", { threadId, name }); if (n.error) return { ok: true, threadId, warning: `取名失敗：${n.error.message}` }; }
+    return { ok: true, threadId };
+  } finally { await s.close(); }
+}
+
 // 推理強度沒有 thread 層的設定 API，是 turn/start 的參數（這一輪與之後的回合）。
 // 這裡只檢查能不能設；值由平台記住，下一次平台送訊時帶上。平台自己的回合在跑時不必探測 writer。
 export async function codexCheckEffort(threadId, effort, model = null, { models = codexModels, open = openAppServer } = {}) {
@@ -150,6 +163,23 @@ async function readRateLimits() {
 
 // 找到的原始檔路徑記起來：每次都遞迴掃整個 sessions 樹會霸占事件迴圈（CPU 取樣：walk←readdir 約 0.7 秒）
 const rolloutFound = new Map();
+// 這個 Codex 對話在本機有沒有紀錄檔（只看檔名，不解壓）：給傳訊前檢查用，避免寄給打錯或不存在的 id 卻顯示已送達（2026-12-21 #3946）
+export function codexThreadExists(threadId, root = path.join(CODEX_HOME, "sessions")) {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(threadId))) return false;
+  const hit = rolloutFound.get(threadId);
+  if (hit && fs.existsSync(hit)) return true;
+  const walk = (dir, depth) => {
+    let ents = []; try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return false; }
+    for (const e of ents.sort((a, b) => b.name.localeCompare(a.name))) {
+      const p = path.join(dir, e.name);
+      if (e.isDirectory() && depth < 3) { if (walk(p, depth + 1)) return true; }
+      else if (e.isFile() && e.name.includes(threadId) && /\.jsonl(\.zst)?$/i.test(e.name)) { rolloutFound.set(threadId, p); return true; }
+    }
+    return false;
+  };
+  return walk(root, 0);
+}
+
 export function rolloutPath(threadId) {
   const hit = rolloutFound.get(threadId);
   if (hit && fs.existsSync(hit)) { const plain = plainRollout(hit); if (plain) return plain; }
@@ -248,7 +278,8 @@ export function codexSend(threadId, text, { waitMs = 180000, maxMs = 30 * 60000,
         // 紀錄上百 MB 的對話載入要超過 30 秒（2026-12-18 使用者 #3586：99 MB 的對話送訊失敗）
         const rs = await s.call("thread/resume", resumeArgs, 180000);
         if (rs.error) {
-          if (/active writer/i.test(rs.error.message || "")) {
+          // App 正在開這個 thread 時，有時回 active writer，有時 thread/resume 直接卡到逾時（2026-12-22 #4382：使用者 11:13 在 Codex App 打字後，平台送的都卡住）
+          if (/active writer|逾時：thread\/resume/i.test(rs.error.message || "")) {
             await s.close();
             const q = await queueSend(threadId, text);
             return resolveFirst({ ok: q.ok, via: "queue", status: q.ok ? "queued" : "failed", detail: `App 正在使用這個 thread，改用 codex queue（要 App 處理；不會改走 app-server 重送）：${q.detail}` });

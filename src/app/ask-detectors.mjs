@@ -106,7 +106,7 @@ function registerBuiltins(register) {
     },
   });
   register({
-    id: "idle-no-reply", title: "對方空閒但沒回覆", tier: 0, intervalSec: 20, params: { graceMinutes: 2 },
+    id: "idle-no-reply", title: "對方空閒但沒回覆", tier: 0, intervalSec: 20, params: { graceMinutes: 3 },
     description: "對方回合已結束（空閒），卻沒有用 send 回覆也沒有最終回覆。",
     check: (c) => {
       if (c.quota || !c.target || c.busy || c.target.state !== "idle" || c.waitedMin < c.params.graceMinutes) return null;
@@ -114,11 +114,15 @@ function registerBuiltins(register) {
     },
   });
   register({
-    id: "transcript-stalled", title: "對方忙碌但紀錄停滯", tier: 1, intervalSec: 60, params: { stalledMinutes: 3 },
-    description: "對方顯示忙碌，但對話紀錄已超過門檻分鐘沒有新內容，可能卡住（也可能在跑長時間工作）。",
+    id: "transcript-stalled", title: "對方忙碌但紀錄停滯", tier: 1, intervalSec: 60, params: { stalledMinutes: 3, confirmMinutes: 2 },
+    description: "對方顯示忙碌，但「送達之後」對話紀錄已超過門檻分鐘沒有新內容，而且再持續確認幾分鐘仍成立，才算可能卡住（也可能在跑長時間工作）。",
     check: (c) => {
-      if (c.quota || !c.busy || c.transcriptIdleMin == null || c.transcriptIdleMin < c.params.stalledMinutes) return null;
-      return { code: "stalled", severity: "warn", note: `【可能卡住】對方顯示忙碌，但對話紀錄已 ${Math.floor(c.transcriptIdleMin)} 分鐘沒有新內容（也可能在跑長時間工作）` };
+      // 停滯只從送達後起算：發問前的閒置不算（對話管理漏洞 #178 第 2 步；28/37 筆在已等 0 分鐘時誤報）。
+      // 門檻後再多確認 confirmMinutes（每分鐘檢查一次＝連續多次成立），1 分鐘內自己恢復的就不報。
+      if (c.quota || !c.busy || c.transcriptIdleMin == null) return null;
+      const idle = Math.min(c.transcriptIdleMin, c.waitedMin ?? 0);
+      if (idle < c.params.stalledMinutes + (c.params.confirmMinutes ?? 0)) return null;
+      return { code: "stalled", severity: "warn", note: `【可能卡住】對方顯示忙碌，但送達後對話紀錄已 ${Math.floor(idle)} 分鐘沒有新內容（也可能在跑長時間工作）` };
     },
   });
   register({

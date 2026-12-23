@@ -20,6 +20,13 @@ const TARGET_RE = /^(claude|codex):[A-Za-z0-9-]{8,80}$/;
 // 比對前先 NFKC（全形→半形）並移除零寬字元與所有空白，不然插一個 U+200B、全形括號或全形空白就能繞過（平台測試 #3269）。
 const FORGED_PATTERN = /\[(agent-relay|local-hub)#|[【[〔](程式代轉|使用者本人)/i;
 const FORGED_RE = { test: (s) => FORGED_PATTERN.test(String(s ?? "").normalize("NFKC").replace(/[\p{Cf}\p{Mn}\s]/gu, "")) };
+// 平台自己組的訊息裡夾帶 AI 寫的文字（待決策題目、追蹤事項、專案事項留言）時，把引用到的開頭格式改掉而不是整則拒收（#3903、待追蹤 #8）
+const defangOnce = (x) => String(x ?? "").replace(/[\[［](\s*)(agent-relay|local-hub)/gi, "($1$2").replace(/[【\[［〔](\s*)(程式代轉|使用者本人)/g, "「$1$2");
+export function defangHeaders(x) {
+  let t = defangOnce(x); if (!FORGED_RE.test(t)) return t;
+  t = defangOnce(t.normalize("NFKC").replace(/[\p{Cf}]/gu, "")); if (!FORGED_RE.test(t)) return t;
+  return t.replace(/(agent-relay|local-hub)/gi, "$1 ").replace(/(程式代轉|使用者本人)/g, "「$1」");
+}
 
 // 標頭的來源名稱：有別名就用別名；寄件者自己寫的名稱不同時附註「寄件者自稱」（純函式，供測試）
 export function frameSource(source, sourceConv, displayName = () => null) {
@@ -339,7 +346,16 @@ CREATE TABLE IF NOT EXISTS messages (
   // 自我檢討用：期間內使用者本人（origin=user）傳給指定目標的訊息內文
   const userMessagesBetween = (fromIso, toIso, targets) => targets.length ? db.prepare(`SELECT text FROM messages WHERE origin = 'user' AND created_at >= ? AND created_at <= ? AND target IN (${targets.map(() => "?").join(",")})`).all(fromIso, toIso, ...targets).map((r) => r.text) : [];
   const maxMessageId = () => db.prepare("SELECT COALESCE(MAX(id), 0) AS m FROM messages").get().m;
-  const sentAfter = (names, target, afterIso) => Boolean(db.prepare(`SELECT 1 FROM messages WHERE target = ? AND created_at > ? AND source IN (${names.map(() => "?").join(",")}) LIMIT 1`).get(target, afterIso, ...names));
+  // 對方在某時間後有沒有送過訊息給 target（對話管理漏洞 #178 第 1 步）：
+  // 署名常和名冊對不上（例：agy 署名「Antigravity 本機整合平台」），所以也比對 source_conv（平台記下的真正發送對話），
+  // 並接受內文寫「回覆 #<replyTo>」的訊息（三家 AI 都會這樣寫，不用學新參數）。
+  const sentAfter = (names, target, afterIso, { replyTo } = {}) => {
+    const ph = names.map(() => "?").join(",");
+    if (db.prepare(`SELECT 1 FROM messages WHERE target = ? AND created_at > ? AND (source IN (${ph}) OR source_conv IN (${ph})) LIMIT 1`).get(target, afterIso, ...names, ...names)) return true;
+    if (!Number.isInteger(Number(replyTo))) return false;
+    const re = new RegExp(`回覆\\s*#${Number(replyTo)}(?!\\d)`);
+    return db.prepare("SELECT text FROM messages WHERE target = ? AND created_at > ? AND text LIKE ? LIMIT 20").all(target, afterIso, `%#${Number(replyTo)}%`).some((r) => re.test(r.text || ""));
+  };
   const deliverable = (target) => allowed(target) || Boolean(hooks.isManaged?.(target.slice(target.indexOf(":") + 1)));
   return { deliverable, userMessagesBetween, laneBusy: (target) => inflight.has(laneOf(target)), activityRows, cancel, maxMessageId, pendingAsks, sentAfter, snapshot, noteDetail, setDraining: (v) => { draining = Boolean(v); if (draining) { drainSince ||= Date.now(); } else { drainSince = null; explained.clear(); forced.clear(); } }, isDraining: () => draining, handle, queueCount, enqueue, expedite, retry, retarget, setStatus, get, keyOk, FORGED_RE, stop: () => clearInterval(interval) };
 }

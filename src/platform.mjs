@@ -25,7 +25,9 @@ export function findClaudeSync() {
 export function findCodexUnix() {
   return [process.env.CODEX_EXE, "/Applications/Codex.app/Contents/Resources/codex", "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex", "/opt/homebrew/bin/codex", "/usr/local/bin/codex", path.join(os.homedir(), ".local", "bin", "codex")].find(exists) || null;
 }
-export const codexHomeDir = () => process.env.CODEX_HOME || (WIN && exists("E:\\Projects\\CodexHome") ? "E:\\Projects\\CodexHome" : path.join(os.homedir(), ".codex"));
+// 啟動後判斷一次就記住：每次都 existsSync 忙碌的 E 槽曾單次卡 27.8 秒（docs/DISK-BUSY-DESIGN.md 第 4 步）。CODEX_HOME 照舊即時讀（測試會改）。
+let codexHomeGuess = null;
+export const codexHomeDir = () => process.env.CODEX_HOME || (codexHomeGuess ??= (WIN && exists("E:\\Projects\\CodexHome") ? "E:\\Projects\\CodexHome" : path.join(os.homedir(), ".codex")));
 export const claudeHomeDir = () => process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude");
 export const agyExePath = () => process.env.AGY_EXE || (WIN
   ? path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local"), "agy", "bin", "agy.exe")

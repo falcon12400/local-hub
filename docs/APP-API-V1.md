@@ -236,3 +236,8 @@ App 與網頁會把下列 Markdown 連結視為**平台內跳轉**，在同一�
 - `POST /app/v1/platform/safe-mode` → 202：下次重啟不載入任何外掛（只作用一次），並立刻申請重啟。
 - `POST /app/v1/platform/plugins/{install|enable|disable|remove|disable-all}`，body：install 用 `{official: id}`（只能裝官方外掛）；enable 用 `{id, hash}`（hash 是使用者看到的那份內容的識別碼，內容變了會拒絕）；disable／remove 用 `{id}`。→ `{ok, message}`。
 - App 啟用前必須先給使用者看 permissions、capabilities、jobs、links 原文，並跳確認。
+
+- 2026-12-21（使用者 #4139）`GET /app/v1/conversations` 的每筆對話若屬於某專案，多 `project: {id, name, lead, isLead}`：`lead` 是該專案的主對話（專案清單第一個）。用戶端預設把 `isLead=false` 且主對話也在清單裡的對話收在主對話底下，只列主對話並顯示「協作對話 N 個（忙碌／未讀）」可展開；搜尋時不收合。
+
+- 2026-12-21（使用者 #4186）專案成員：`GET /api/v1/projects` → `{items:[{id,name,lead,conversations}]}`；`POST /api/v1/projects/members {project, add?:[], remove?:[], lead?}`（X-Relay-Key）。變更存 `data/project-members.json`，覆蓋在匯入的 projects.json 之上；主對話＝清單第一個。CLI：`project list|join|leave|lead`，技能 `skills/project-conversations`。
+- 2026-12-21（使用者 #4213）建立專案：`POST /api/v1/projects/create {name, from, folder?, note?, group?, text?, providers?, useExisting?}` → `{project, folder, git:{ok, missing?, suggestion?}, conversations, errors}`；CLI `project create`。

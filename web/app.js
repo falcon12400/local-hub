@@ -93,10 +93,45 @@ async function api(method, path, { body, raw, headers = {} } = {}) {
   }
   return { status: r.status, body: j, etag: r.headers.get("etag") };
 }
-async function blobOf(path) {
+const sizeLabel = (n) => n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} B`;
+// 讀檔；給 label 時在右下角顯示下載進度（使用者 #4082：傳檔要有進度條）
+async function blobOf(path, label = null) {
   const r = await fetch(path, { headers: { authorization: `Bearer ${store.get("token")}` } });
   if (!r.ok) throw new HubError(r.status, "file", `讀不到檔案（${r.status}）`);
-  return r.blob();
+  const total = Number(r.headers.get("content-length")) || 0;
+  if (!label || !r.body?.getReader) return r.blob();
+  const bar = transferBar(`下載 ${label}`); const reader = r.body.getReader(); const parts = []; let got = 0;
+  try {
+    for (;;) { const { done, value } = await reader.read(); if (done) break; parts.push(value); got += value.length; bar.set(got, total); }
+  } finally { bar.done(); }
+  return new Blob(parts, { type: r.headers.get("content-type") || "" });
+}
+// 右下角的傳輸進度條（可同時好幾條）
+function transferBar(title) {
+  let box = document.getElementById("transfers");
+  if (!box) { box = el("div", { id: "transfers", class: "transfers", "aria-live": "polite" }); document.body.append(box); }
+  const bar = el("progress", { max: 1, value: 0 }), txt = el("div", { class: "small" }, title);
+  const row = el("div", { class: "transfer" }, txt, bar); box.append(row);
+  return {
+    set(done, total) { if (total) { bar.max = total; bar.value = done; txt.textContent = `${title}　${sizeLabel(done)}／${sizeLabel(total)}（${Math.floor(done * 100 / total)}%）`; } else { bar.removeAttribute("value"); txt.textContent = `${title}　${sizeLabel(done)}`; } },
+    done() { row.remove(); },
+  };
+}
+// 上傳用 XHR 才拿得到進度；不設總時限（大檔會超過 25 秒），只在 60 秒完全沒進度時放棄
+function uploadWithProgress(path, file, headers, onProgress) {
+  return new Promise((resolve, reject) => {
+    const x = new XMLHttpRequest(); x.open("POST", path);
+    const token = store.get("token"); if (token) x.setRequestHeader("authorization", `Bearer ${token}`);
+    for (const [k, v] of Object.entries(headers)) x.setRequestHeader(k, v);
+    let idle = null; const kick = () => { clearTimeout(idle); idle = setTimeout(() => x.abort(), 60_000); };
+    x.upload.onprogress = (e) => { kick(); onProgress(e.loaded, e.lengthComputable ? e.total : file.size); };
+    x.onload = () => { clearTimeout(idle); let j = null; try { j = JSON.parse(x.responseText); } catch {}
+      if (x.status >= 200 && x.status < 300) resolve({ status: x.status, body: j });
+      else { if (x.status === 401) { store.del("token"); showPair("配對已失效，請重新配對"); } reject(new HubError(x.status, j?.code, j?.error || `錯誤 ${x.status}`, j)); } };
+    x.onerror = () => { clearTimeout(idle); reject(new TypeError("上傳時連線中斷")); };
+    x.onabort = () => { clearTimeout(idle); reject(new HubError(0, "GATE_TIMEOUT", "上傳 60 秒沒有進度，已停止；可以按重送")); };
+    kick(); x.send(file);
+  });
 }
 
 // ---------- 狀態 ----------
@@ -198,7 +233,7 @@ async function reconcileSync() {
     if (newlySignalled.length) queueSyncObservation(`sync-mismatch count=${newlySignalled.length}`, true);
   } catch (e) { traceSync("sync-reconcile-failed", { status: e?.status || 0, code: e?.code || "unknown" }); }
 }
-const savePending = () => store.set("pending", S.pending.filter((p) => !["replied", "failed", "cancelled"].includes(p.state)).slice(-50).map(({ sending, ...p }) => p));
+const savePending = () => store.set("pending", S.pending.filter((p) => !["replied", "failed", "cancelled"].includes(p.state)).slice(-50).map(({ sending, progress, ...p }) => p));
 let projectsRefreshAt = 0;
 let projectsRefreshRequest = null;
 // 已送達的訊息正常會很快進入時間軸，屆時 relayMessageId 會讓它從 outbox 移除。
@@ -298,6 +333,7 @@ function applySyncEvents(events) {
         const next = m || { items: [], hasOlder: false, loaded: false };
         next.items = mergeMessageItems(next.items, [event.item]);
         S.msgs.set(event.conversationId, next);
+        if (globalThis.LocalHubMsgCache && next.loaded) LocalHubMsgCache.put(event.conversationId, [event.item]);
         changedOpenMessages ||= S.open?.type === "conv" && S.open.id === event.conversationId;
       }
     } else if (event.kind === "conversation") {
@@ -399,6 +435,13 @@ async function refreshNotifications() {
   try {
     const r = await api("GET", "/app/v1/notifications");
     S.notifications = r.body.items || []; S.unreadTotal = r.body.unreadTotal || 0; S.unreadByConversation = r.body.unreadByConversation || {};
+    // 正開著、畫面看得到的對話來了新通知：當場算已讀，免得跳出去又看到同一批未讀（使用者 #4093）
+    const openId = S.open?.type === "conv" ? S.open.id : null;
+    if (openId && S.unreadByConversation[openId] && document.visibilityState === "visible" && !S.markingRead) {
+      S.markingRead = true;
+      try { await api("POST", "/app/v1/notifications/read", { body: { conversationId: openId } }); } catch {} finally { S.markingRead = false; }
+      return refreshNotifications();
+    }
     const badge = $("#notify-badge"); badge.textContent = S.unreadTotal > 99 ? "99+" : S.unreadTotal; badge.classList.toggle("hidden", !S.unreadTotal);
     if (S.tab === "conversations") renderList();
   } catch {}
@@ -409,7 +452,7 @@ function showNotifications() {
   for (const n of S.notifications) box.append(el("button", { class: "notification" + (!n.read ? " unread" : ""), onclick: async () => {
     try { await api("POST", "/app/v1/notifications/read", { body: { conversationId: n.conversationId } }); } catch {}
     $("#notify-dialog").close(); openConv(n.conversationId); refreshNotifications();
-  } }, el("b", {}, n.title), el("span", {}, n.summary), el("span", { class: "muted small" }, tw(n.createdAt))));
+  } }, el("b", {}, n.title), el("span", { class: "muted small" }, (S.conversations.find((c) => c.id === n.conversationId)?.title) || n.conversationId), el("span", {}, n.summary), el("span", { class: "muted small" }, tw(n.createdAt))));
   $("#notify-dialog").showModal();
 }
 $("#notify-btn").addEventListener("click", showNotifications);
@@ -434,7 +477,15 @@ function renderList(force = false) {
     if (!S.projects.length) list.append(el("div", { class: "muted pad" }, "載入中…"));
     return;
   }
-  const items = S.conversations.filter((c) => !f || [c.title, c.rawTitle, c.hubId, c.id].some((value) => String(value || "").toLowerCase().includes(f)));
+  const matched = S.conversations.filter((c) => !f || [c.title, c.rawTitle, c.hubId, c.id].some((value) => String(value || "").toLowerCase().includes(f)));
+  // 同專案的協作對話收在主對話底下，只列主對話；按「協作對話」展開（使用者 #4139）。搜尋時不收合。
+  const present = new Set(matched.map((c) => c.id));
+  const followers = new Map(); // 主對話 id → 協作對話
+  for (const c of matched) if (!f && c.project && !c.project.isLead && c.project.lead !== c.id && present.has(c.project.lead)) {
+    if (!followers.has(c.project.lead)) followers.set(c.project.lead, []); followers.get(c.project.lead).push(c);
+  }
+  const hidden = new Set([...followers.values()].flat().map((c) => c.id));
+  const items = matched.filter((c) => !hidden.has(c.id));
   // 「最近」只看使用者本人最後傳訊；AI 工作和 Agent／平台轉交不可讓對話往前排。
   const recent = [...items].sort((a, b) => (b.lastUserMessageAt || "").localeCompare(a.lastUserMessageAt || "") || String(a.id).localeCompare(String(b.id)));
   document.querySelectorAll("#conv-list-mode button").forEach((b) => b.classList.toggle("active", b.dataset.mode === S.convListMode));
@@ -448,7 +499,7 @@ function renderList(force = false) {
       el("span", { class: "context-bars" }, ...Array.from({ length: 5 }, (_, i) => el("i", { class: i < band ? "on" : "" }))),
       el("span", { class: "context-label" }, label));
   };
-  const appendConversation = (c) => {
+  const appendConversation = (c, sub = false) => {
     const unread = S.unreadByConversation[c.id] || 0;
     const copyHubId = (event) => {
       event.stopPropagation();
@@ -461,6 +512,19 @@ function renderList(force = false) {
       el("div", { class: "muted small" }, c.lastUserMessageAt ? tw(c.lastUserMessageAt) : "尚無本人訊息", c.group ? `・${c.group}` : ""),
       c.model ? el("div", { class: "muted small" }, `模型 ${modelLabel(c)}`, c.modelTier ? el("b", { class: "tier tier-" + c.modelTier }, `・${c.modelTier}`) : null) : null,
       contextMeter(c.contextTokens)));
+    if (sub) list.lastElementChild.classList.add("sub-row");
+    const fl = !sub && followers.get(c.id);
+    if (fl?.length) {
+      S.expandedLeads ||= new Set();
+      const open = S.expandedLeads.has(c.id);
+      const busy = fl.filter((x) => executionState(x) === "working").length, unreadSub = fl.reduce((n, x) => n + (S.unreadByConversation[x.id] || 0), 0);
+      const extra = [busy ? `${busy} 個忙碌` : "", unreadSub ? `${unreadSub} 則未讀` : ""].filter(Boolean).join("、");
+      // 放在主對話卡片右下角，不另佔一行（使用者 #4152）
+      const toggle = (e) => { e.stopPropagation(); e.preventDefault(); open ? S.expandedLeads.delete(c.id) : S.expandedLeads.add(c.id); renderList(); };
+      list.lastElementChild.append(el("span", { class: "sub-toggle" + (unreadSub ? " unread" : ""), role: "button", tabindex: "0", onclick: toggle, onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") toggle(e); } },
+        `${open ? "▾" : "▸"} 協作 ${fl.length}${extra ? `・${extra}` : ""}`));
+      if (open) fl.forEach((x) => appendConversation(x, true));
+    }
   };
   if (S.convSort === "busy") {
     const isWorking = (c) => executionState(c) === "working";
@@ -474,7 +538,7 @@ function renderList(force = false) {
     const rest = recent.filter((c) => !used.has(c.id));
     [["執行中", working], ["剛忙完", justFinished], ["其他對話", rest]].forEach(([title, rows]) => {
       if (!rows.length) return;
-      list.append(el("div", { class: "group" }, `${title}（${rows.length}）`)); rows.forEach(appendConversation);
+      list.append(el("div", { class: "group" }, `${title}（${rows.length}）`)); rows.forEach((c) => appendConversation(c));
     });
   } else if (S.convListMode === "group") {
     const ungrouped = "未分組";
@@ -484,9 +548,9 @@ function renderList(force = false) {
       const members = recent.filter((c) => (c.group || ungrouped) === group);
       if (!members.length) continue;
       list.append(el("div", { class: "group" }, `${group}（${members.length}）`));
-      members.forEach(appendConversation);
+      members.forEach((c) => appendConversation(c));
     }
-  } else recent.forEach(appendConversation);
+  } else recent.forEach((c) => appendConversation(c));
   if (!S.conversations.length) list.append(el("div", { class: "muted pad" }, S.convLoaded ? "還沒有對話。按上面的「＋ 新對話」開始。" : "載入中…"));
   list.scrollTop = scrollTop;
 }
@@ -529,14 +593,22 @@ async function openConv(id, navigation = "clear") {
   const current = S.open?.type === "conv" ? S.open.id : null;
   if (navigation === "push") S.conversationBackStack = globalThis.LocalHubConversationLinks.pushHistory(S.conversationBackStack, current, id);
   else if (navigation === "clear") S.conversationBackStack = [];
-  S.open = { type: "conv", id }; S.attachments = []; S.questionsExpanded = false; renderAttachments();
+  S.open = { type: "conv", id }; S.unseen = 0; S.attachments = []; S.questionsExpanded = false; renderAttachments();
   refreshProjects();
   showContent("chat"); renderList(); renderChatHead();
   $("#input").value = store.get("draft:" + id, "");
   if (!S.msgs.has(id)) S.msgs.set(id, { items: [], hasOlder: false, loaded: false });
+  // 先顯示瀏覽器裡存的訊息（#186），再只向主機補新的
+  const mc = S.msgs.get(id);
+  if (!mc.loaded && globalThis.LocalHubMsgCache) {
+    const cached = await LocalHubMsgCache.load(id, 80);
+    if (cached && S.msgs.get(id) === mc && !mc.loaded) { mc.items = mergeMessageItems(cached.items, mc.items); mc.hasOlder = cached.hasOlder; mc.fromCache = true; }
+  }
+  if (globalThis.LocalHubMsgCache) LocalHubMsgCache.put(id, [], { opened: true });
   renderMessages(true);
   loadQuestions(id, true);
   await loadNewer(id, true);
+  globalThis.LocalHubPrefetch?.(); // 當前對話載完，其他對話在背景接著補（#4595）
   api("POST", "/app/v1/notifications/read", { body: { conversationId: id } }).then(refreshNotifications).catch(() => {});
   $("#input").focus();
 }
@@ -742,12 +814,22 @@ async function answerConversationQuestion(id, answer) {
 async function loadNewer(id, scroll = false) {
   const m = S.msgs.get(id); if (!m) return;
   // sync 可能先放入最新一筆；尚未完整載入時仍從第一頁抓，不能直接以它當 after。
-  const last = m.loaded ? m.items.at(-1)?.seq : null;
+  let last = m.loaded ? m.items.at(-1)?.seq : null;
+  // 從快取來的：最後 20 則可能還沒定稿，從它們前面重抓；中間缺太多就放棄快取、改抓最新一頁（#186）
+  if (m.fromCache && !m.loaded) last = m.items.length > 20 ? m.items.at(-21).seq : (m.items.length ? m.items[0].seq - 1 : null);
   try {
-    const r = await api("GET", `/app/v1/conversations/${encodeURIComponent(id)}/messages?limit=80${last != null ? `&after=${last}` : ""}`);
+    let r = await api("GET", `/app/v1/conversations/${encodeURIComponent(id)}/messages?limit=80${last != null ? `&after=${last}` : ""}`);
+    if (globalThis.LocalHubMsgCache && await LocalHubMsgCache.checkVersion(r.body.timelineVersion) && m.fromCache) {
+      m.items = []; m.fromCache = false; last = null; // 平台索引改版：快取的 seq 不能用了
+      r = await api("GET", `/app/v1/conversations/${encodeURIComponent(id)}/messages?limit=80`);
+    } else if (m.fromCache && !m.loaded && r.body.hasMore) {
+      m.items = []; m.fromCache = false; last = null; // 離上次太久，中間缺很多：直接抓最新一頁
+      r = await api("GET", `/app/v1/conversations/${encodeURIComponent(id)}/messages?limit=80`);
+    }
     const fresh = r.body.items || [];
-    if (!m.loaded) m.hasOlder = !!r.body.hasMore && last == null;
+    if (!m.loaded && !m.fromCache) m.hasOlder = !!r.body.hasMore && last == null;
     m.loaded = true;
+    if (globalThis.LocalHubMsgCache) LocalHubMsgCache.put(id, fresh, last == null ? { hasOlder: m.hasOlder, replace: true } : {});
     // 同 seq 會補上 final／deliveryState；revision 較舊的並行回應不可倒灌。
     m.items = mergeMessageItems(m.items, fresh);
     // 已出現在紀錄裡的送出中訊息就拿掉
@@ -755,17 +837,35 @@ async function loadNewer(id, scroll = false) {
     if (prunePending(seen)) savePending();
     noteTransportSuccess();
     if (fresh.length && S.open?.type === "conv" && S.open.id === id) loadQuestions(id, true);
+    if (S.open?.id === id && fresh.length && !scroll && !nearBottom()) S.unseen += fresh.length;
     if (S.open?.id === id && (fresh.length || scroll)) renderMessages(scroll || nearBottom());
   } catch (e) { noteTransportFailure(e); }
 }
 async function loadOlder() {
   const id = S.open?.id; const m = S.msgs.get(id); if (!m?.items.length) return;
   const box = $("#messages"); const h = box.scrollHeight;
-  const r = await api("GET", `/app/v1/conversations/${encodeURIComponent(id)}/messages?limit=80&before=${m.items[0].seq}`);
-  m.items = mergeMessageItems(m.items, r.body.items || []); m.hasOlder = !!r.body.hasMore;
+  const local = globalThis.LocalHubMsgCache ? await LocalHubMsgCache.before(id, m.items[0].seq, 80) : [];
+  // 本機有連續的舊訊息就直接用（序號要接得上，不然中間有缺，改問主機）
+  if (local.length >= 40 && local.at(-1).seq >= m.items[0].seq - 1) {
+    m.items = mergeMessageItems(m.items, local); m.hasOlder = true;
+  } else {
+    const r = await api("GET", `/app/v1/conversations/${encodeURIComponent(id)}/messages?limit=80&before=${m.items[0].seq}`);
+    m.items = mergeMessageItems(m.items, r.body.items || []); m.hasOlder = !!r.body.hasMore;
+    if (globalThis.LocalHubMsgCache) LocalHubMsgCache.put(id, r.body.items || [], { hasOlder: m.hasOlder });
+  }
   renderMessages(false); box.scrollTop = box.scrollHeight - h;
 }
 const nearBottom = () => { const b = $("#messages"); return b.scrollHeight - b.scrollTop - b.clientHeight < 120; };
+// 往上看舊訊息時不自動捲到底；出現「捲到最新」按鈕（有新訊息時顯示則數），回到底部就藏起來（使用者 #4032，與 App #3925 一致）
+S.unseen = 0;
+function updateToLatest() {
+  const btn = $("#to-latest"); if (!btn) return;
+  if (nearBottom()) S.unseen = 0;
+  btn.classList.toggle("hidden", nearBottom());
+  btn.textContent = S.unseen ? `↓ 捲到最新（${S.unseen}）` : "↓ 捲到最新";
+}
+$("#messages").addEventListener("scroll", () => updateToLatest(), { passive: true });
+$("#to-latest").addEventListener("click", () => { const b = $("#messages"); b.scrollTop = b.scrollHeight; S.unseen = 0; updateToLatest(); });
 
 // 把「附件：路徑」「傳送檔案：路徑」拆出來
 function splitFiles(text) {
@@ -785,7 +885,7 @@ function fileUrl(convId, f) {
 function fileChip(convId, f) {
   const name = f.path.split(/[\\/]/).pop();
   const box = el("div", { class: "file" });
-  const open = async () => { try { const b = await blobOf(fileUrl(convId, f)); const u = URL.createObjectURL(b); const a = el("a", { href: u, download: name }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 60000); } catch (e) { banner(e.message); } };
+  const open = async () => { try { const b = await blobOf(fileUrl(convId, f), name); const u = URL.createObjectURL(b); const a = el("a", { href: u, download: name }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 60000); } catch (e) { banner(e.message); } };
   if (isImg(name)) {
     const img = el("img", { class: "thumb", alt: name, title: "點一下下載" , onclick: open });
     keepBottomAfterMediaLoad(img);
@@ -842,7 +942,7 @@ function artifactCard(m) {
       const setDownloadStatus = (text) => { downloadButton.textContent = text; downloadButton.disabled = text === "下載中…" || text === "已下載 ✓"; };
       downloadButton.addEventListener("click", async () => {
         setDownloadStatus("下載中…");
-        try { const b = await blobOf(url + "?download=1"); const d = URL.createObjectURL(b); const a = el("a", { href: d, download: "image" }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(d), 60000); setDownloadStatus("已下載 ✓"); }
+        try { const b = await blobOf(url + "?download=1", "圖片"); const d = URL.createObjectURL(b); const a = el("a", { href: d, download: "image" }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(d), 60000); setDownloadStatus("已下載 ✓"); }
         catch (e) { setDownloadStatus(`下載失敗：${e.message}`); }
       });
       dlg.append(el("div", { class: "file-head" }, el("b", {}, m.text || "圖片產物"), el("div", {},
@@ -868,7 +968,7 @@ function artifactGallery(items) {
   const download = async (file, setStatus) => {
     setStatus("下載中…");
     try {
-      const b = await blobOf(`/app/v1/artifacts/${encodeURIComponent(file.id)}?download=1`);
+      const b = await blobOf(`/app/v1/artifacts/${encodeURIComponent(file.id)}?download=1`, file.title || "圖片");
       const u = URL.createObjectURL(b); const a = el("a", { href: u, download: file.title || "image" });
       document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 60000);
       setStatus("已下載 ✓");
@@ -1061,12 +1161,15 @@ function renderMessages(scroll) {
     if (!p.lostFiles && (p.state === "local" || (p.state === "failed" && !p.messageId))) b.append(el("button", { class: "link", onclick: () => submit(p) }, "重送"));
     else if (["failed", "cancelled"].includes(p.state) && p.messageId && !p.deliveredAt && p.convId.startsWith("claude:")) b.append(el("button", { class: "link", onclick: () => retrySend(p) }, "重送"));
     if (["local", "failed"].includes(p.state)) b.append(el("button", { class: "link", onclick: () => { S.pending = S.pending.filter((x) => x !== p); savePending(); renderMessages(false); } }, "移除"));
+    if (p.progress) { b.append(el("div", { class: "upload-progress", "data-progress": p.clientMessageId }, el("div", { class: "small muted" }), el("progress", { max: 1, value: 0 }))); }
     box.append(el("div", { class: "line right" }, b));
+    if (p.progress) paintProgress(p);
   }
   const c = conv();
   if (c && executionState(c) === "working") box.append(el("div", { class: "working" }, "AI 忙碌中…"));
   if (followBottom) box.scrollTop = box.scrollHeight;
   else if (previousScrollTop != null) box.scrollTop = Math.min(previousScrollTop, Math.max(0, box.scrollHeight - box.clientHeight));
+  updateToLatest();
 }
 
 /** 圖片預留尺寸後高度通常不會改變；仍在底部時，把少數延遲載入的高度變化貼回底部。 */
@@ -1114,11 +1217,15 @@ async function submit(p) {
     const fileIds = [];
     for (const a of p.files || []) {
       if (!a.fileId) {
-        const r = await api("POST", `/app/v1/conversations/${encodeURIComponent(p.convId)}/files`, { raw: a.file, headers: { "x-file-name": encodeURIComponent(a.file.name), "x-upload-id": a.uploadId } });
+        const idx = p.files.indexOf(a) + 1, cnt = p.files.length;
+        const show = (done, total) => { p.progress = { done, total, label: `上傳 ${a.file.name}${cnt > 1 ? `（${idx}/${cnt}）` : ""}` }; paintProgress(p); };
+        show(0, a.file.size); renderMessages(false);
+        const r = await uploadWithProgress(`/app/v1/conversations/${encodeURIComponent(p.convId)}/files`, a.file, { "x-file-name": encodeURIComponent(a.file.name), "x-upload-id": a.uploadId }, show);
         a.fileId = r.body.fileId;
       }
       fileIds.push(a.fileId);
     }
+    p.progress = null;
     const r = await api("POST", `/app/v1/conversations/${encodeURIComponent(p.convId)}/messages`, { body: { clientMessageId: p.clientMessageId, text: p.text, fileIds, wake: "auto" } });
     p.messageId = r.body.messageId; p.state = r.body.state || "queued";
     p.files = []; // 已送出就不用再保留檔案
@@ -1133,8 +1240,14 @@ async function submit(p) {
     p.state = failed ? "failed" : "local"; p.noAutoRetry = protectedWrite;
     p.error = protectedWrite ? "平台回應不確定，為避免重複送出請手動重送" : failed ? e.message : busy ? "平台忙碌中，稍後自動重送" : "暫時連不上平台，可以按重送";
   }
-  p.sending = false;
+  p.sending = false; p.progress = null;
   renderMessages(true);
+}
+// 只更新這則訊息泡泡裡的進度條，不整個重畫
+function paintProgress(p) {
+  const node = document.querySelector(`[data-progress="${p.clientMessageId}"]`); if (!node || !p.progress) return;
+  const { done, total, label } = p.progress; const bar = node.querySelector("progress"), txt = node.querySelector("div");
+  bar.max = total || 1; bar.value = done; txt.textContent = `${label}　${sizeLabel(done)}／${sizeLabel(total)}（${total ? Math.floor(done * 100 / total) : 0}%）`;
 }
 async function retrySend(p) {
   try { const r = await api("POST", `/app/v1/messages/${p.messageId}/retry`); p.state = r.body.state || "queued"; p.error = null; savePending(); }
@@ -1262,11 +1375,7 @@ $("#new-form").addEventListener("submit", async (e) => {
   finally { $("#new-ok").disabled = false; $("#new-ok").textContent = "建立"; }
 });
 
-// 本機網址＝在跑平台的那台電腦上：外觀和配對在設定頁；其他裝置打不開設定頁，才留在目錄
-if (["127.0.0.1", "localhost"].includes(location.hostname)) {
-  $("#theme-box").remove();
-  $("#setup-link span").textContent = "外觀、手機與配對、管理員等";
-}
+// 設定頁（/setup）是首次設定精靈，沒有外觀選項；外觀一律留在「這台裝置」（使用者 #4314：主機上找不到深色模式）
 
 // ---------- 管理員對話 ----------
 function renderAdminButton() {
@@ -1357,7 +1466,7 @@ $("#download-android-update")?.addEventListener("click", async () => {
   try {
     const info = (await api("GET", "/app/v1/app-update")).body;
     hint.textContent = `正在下載 ${info.versionName}…`;
-    const apk = await blobOf("/app/v1/app-update/apk");
+    const apk = await blobOf("/app/v1/app-update/apk", `App ${info.versionName}`);
     const url = URL.createObjectURL(apk);
     const a = el("a", { href: url, download: `local-hub-${info.versionName}.apk` });
     document.body.append(a); a.click(); a.remove();
@@ -1504,3 +1613,98 @@ $("#platform-add")?.addEventListener("click", () => {
   renderPlatforms();
   window.open(new URL("/web/", baseUrl).href, "_blank", "noopener");
 });
+
+// ---------- 平台管理（更新平台、外掛、安全模式；架構第 5 步網頁版，使用者 #4082、#161） ----------
+const PLUGIN_STATE = { enabled: "已啟用", disabled: "未啟用", changed: "內容已變更，需重新確認", broken: "壞掉", "safe-mode": "安全模式中未載入" };
+async function openPlatformAdmin() {
+  $("#menu-dialog").close?.();
+  const dlg = $("#platform-admin-dialog"); if (!dlg.open) dlg.showModal();
+  const body = $("#platform-admin-body"); body.textContent = "讀取中…";
+  let d; try { d = (await api("GET", "/app/v1/platform")).body; } catch (e) { body.textContent = `讀不到平台資訊：${e.message}`; return; }
+  body.innerHTML = "";
+  const act = async (label, fn) => { try { const r = await fn(); banner(r?.body?.message || `${label}：已送出`); } catch (e) { banner(`${label}失敗：${e.message}`); } openPlatformAdmin(); };
+  const cur = d.current;
+  body.append(el("div", { class: "pa-card" },
+    el("div", {}, el("b", {}, "目前版本 "), cur ? `${cur.id}（${tw(cur.at)}）` : "家目錄程式"),
+    d.update ? el("div", { class: "muted small" }, `更新管道：${d.update.channel}${d.update.ref ? `（${d.update.ref}）` : ""}`) : null,
+    cur?.rolledBackFrom ? el("div", { class: "error small" }, `新版 ${cur.rolledBackFrom} 沒過健康檢查，已自動退回`) : null,
+    d.lastRestart ? el("div", { class: "muted small" }, `上次重啟：${d.lastRestart.state}${d.lastRestart.restartedAt ? `・${tw(d.lastRestart.restartedAt)}` : ""}${d.lastRestart.error ? `・${d.lastRestart.error}` : ""}`) : null,
+    d.safeMode ? el("div", { class: "error small" }, "現在是安全模式：這次啟動沒有載入任何外掛") : null,
+    el("div", { class: "pa-actions" },
+      el("button", { type: "button", class: "primary", onclick: () => confirm("等所有對話的回合結束後重啟平台（開發版管道會先裝最新版）。要繼續嗎？") && act("更新平台", () => api("POST", "/app/v1/platform/restart")) }, "更新平台（重啟）"),
+      el("button", { type: "button", onclick: () => confirm("下次重啟不載入任何外掛（只作用一次），並立刻申請重啟。要繼續嗎？") && act("安全模式", () => api("POST", "/app/v1/platform/safe-mode")) }, "安全模式重啟"))));
+  body.append(el("h3", {}, "外掛"));
+  if (!d.plugins?.length) body.append(el("p", { class: "muted small" }, "還沒有安裝外掛。"));
+  for (const pl of d.plugins || []) {
+    const detail = el("details", {}, el("summary", { class: "muted small" }, "權限與內容"),
+      el("pre", { class: "small" }, JSON.stringify({ permissions: pl.permissions, capabilities: pl.capabilities, jobs: pl.jobs, links: pl.links }, null, 2)));
+    const enable = () => {
+      const txt = `啟用「${pl.name}」${pl.version ? ` ${pl.version}` : ""}？\n\n權限：${JSON.stringify(pl.permissions || [])}\n能力：${JSON.stringify(pl.capabilities || [])}\n定時程式：${JSON.stringify(pl.jobs || [])}\n連結：${JSON.stringify(pl.links || [])}`;
+      if (confirm(txt)) act("啟用外掛", () => api("POST", "/app/v1/platform/plugins/enable", { body: { id: pl.id, hash: pl.hash } }));
+    };
+    body.append(el("div", { class: "pa-card" },
+      el("div", {}, el("b", {}, pl.name || pl.id), pl.version ? ` ${pl.version}` : "", el("span", { class: "muted small" }, `・${PLUGIN_STATE[pl.state] || pl.state}`)),
+      pl.description ? el("div", { class: "small" }, pl.description) : null,
+      pl.error ? el("div", { class: "error small" }, pl.error) : null,
+      pl.notYetWorking ? el("div", { class: "muted small" }, `尚未生效：${pl.notYetWorking}`) : null,
+      detail,
+      el("div", { class: "pa-actions" },
+        pl.state === "enabled" ? el("button", { type: "button", onclick: () => act("停用外掛", () => api("POST", "/app/v1/platform/plugins/disable", { body: { id: pl.id } })) }, "停用")
+          : el("button", { type: "button", class: "primary", onclick: enable }, pl.state === "changed" ? "重新確認並啟用" : "啟用"),
+        el("button", { type: "button", class: "danger", onclick: () => confirm(`移除外掛「${pl.name || pl.id}」？`) && act("移除外掛", () => api("POST", "/app/v1/platform/plugins/remove", { body: { id: pl.id } })) }, "移除"))));
+  }
+  const avail = (d.catalog || []).filter((c) => !c.installed);
+  if (avail.length) {
+    body.append(el("h3", {}, "官方外掛（可安裝）"));
+    for (const c of avail) body.append(el("div", { class: "pa-card" },
+      el("div", {}, el("b", {}, c.name || c.id), c.version ? ` ${c.version}` : ""), c.description ? el("div", { class: "small" }, c.description) : null,
+      el("div", { class: "pa-actions" }, el("button", { type: "button", onclick: () => act("安裝外掛", () => api("POST", "/app/v1/platform/plugins/install", { body: { official: c.id } })) }, "安裝（裝好預設不啟用）"))));
+  }
+  if ((d.plugins || []).some((p) => p.state === "enabled")) body.append(el("div", { class: "pa-actions" },
+    el("button", { type: "button", class: "danger", onclick: () => confirm("停用所有外掛？") && act("全部停用", () => api("POST", "/app/v1/platform/plugins/disable-all")) }, "一鍵停用所有外掛")));
+  if (d.jobs?.length) {
+    body.append(el("h3", {}, "外掛定時程式"));
+    for (const j of d.jobs) body.append(el("div", { class: "small" }, `${j.job}：${j.running ? "執行中" : j.paused ? "已暫停（連續失敗）" : "待命"}${j.fails ? `・失敗 ${j.fails} 次` : ""}${j.lastAt ? `・上次 ${tw(j.lastAt)}` : ""}`));
+  }
+}
+$("#platform-admin-open").addEventListener("click", openPlatformAdmin);
+$("#platform-admin-quick").addEventListener("click", openPlatformAdmin);
+
+// 瀏覽器訊息快取（#186）：目錄顯示用量，按一下清除
+(function msgCacheMenu() {
+  const btn = document.getElementById("msg-cache-clear"), info = document.getElementById("msg-cache-info");
+  if (!btn || !globalThis.LocalHubMsgCache) { btn?.classList.add("hidden"); return; }
+  const show = async () => { const s = await LocalHubMsgCache.stats(); info.textContent = s ? `已存 ${s.conversations} 個對話、${(s.bytes / 1048576).toFixed(1)} MB／上限 ${Math.round(s.limit / 1048576)} MB；打開對話先讀這份，只向主機補新的` : "這個瀏覽器不支援"; };
+  document.getElementById("menu-btn")?.addEventListener("click", show);
+  btn.addEventListener("click", async () => { await LocalHubMsgCache.clearAll(); await show(); banner("已清除瀏覽器存的訊息，之後會重新向主機抓"); });
+})();
+
+// 背景預先下載其他對話（#4584、#4595）：打開對話時先抓當前對話，接著在背景依「本人最後發言時間」把最近 15 個對話的新訊息補進快取。
+// 不定時跑；一次一個、間隔 1 秒，只補快取沒有的（最多最新 50 則）；分頁在背景、主機忙或連不上就停。60 秒內不重跑一整輪。
+(function prefetchLoop() {
+  if (!globalThis.LocalHubMsgCache) return;
+  const MAX = 15, GAP = 1000, MIN_INTERVAL = 60000;
+  let running = false, lastRun = 0;
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  async function run() {
+    if (running || document.hidden || !S.convLoaded || Date.now() - lastRun < MIN_INTERVAL) return;
+    running = true; lastRun = Date.now();
+    try {
+      const list = [...S.conversations].filter((c) => c.lastUserMessageAt && !(S.open?.type === "conv" && S.open.id === c.id))
+        .sort((a, b) => (b.lastUserMessageAt || "").localeCompare(a.lastUserMessageAt || "")).slice(0, MAX);
+      for (const c of list) {
+        if (document.hidden) break;
+        const meta = await LocalHubMsgCache.metaOf(c.id);
+        if (meta && Number(meta.maxSeq) >= Number(c.lastSeq || 0)) continue; // 已是最新，不用抓
+        const after = meta && Number(c.lastSeq || 0) - Number(meta.maxSeq) <= 50 ? meta.maxSeq : null;
+        let r;
+        try { r = await api("GET", `/app/v1/conversations/${encodeURIComponent(c.id)}/messages?limit=50${after != null ? `&after=${after}` : ""}`); }
+        catch { break; } // 主機忙或連不上：這輪停止
+        if (await LocalHubMsgCache.checkVersion(r.body.timelineVersion)) break;
+        await LocalHubMsgCache.put(c.id, r.body.items || [], after == null ? { hasOlder: !!r.body.hasMore, replace: true } : {});
+        await sleep(GAP);
+      }
+    } finally { running = false; }
+  }
+  globalThis.LocalHubPrefetch = run;
+})();

@@ -17,6 +17,7 @@ import os from "node:os";
 import { findCopies, assessAfter, finalAfterTimeout, snapshot, recentLowMemory, retireReason, backoffMinutes, memoryVerdict, aliveDialogAction } from "./decide.mjs";
 import { pressResume } from "./resume-dialog.mjs";
 import { WIN, findClaude, claudeHomeDir, unixProcessTable, topByName, availableMemoryMB } from "../platform.mjs";
+import { sharedClaudeAgents } from "./exec-off.mjs";
 
 const TIMEOUT = { agents: 30000, respawn: 60000, procCheck: 20000 };
 const MAX_LOG_BYTES = 1024 * 1024;
@@ -117,9 +118,8 @@ export function createKeeper({ dataDir, logsDir, configPath, fakeAgentsPath = pr
 
   async function listAgents(exe) {
     if (fakeAgentsPath) { const rows = readJson(fakeAgentsPath); return Array.isArray(rows) ? rows : null; }
-    const r = await run(exe, ["agents", "--json", "--all"], TIMEOUT.agents, os.homedir());
-    if (r.code !== 0 || r.timedOut) return null;
-    try { const rows = JSON.parse(r.out); return Array.isArray(rows) ? rows : null; } catch { return null; }
+    // 共用名冊快照（30 秒內重用、在子程序 spawn；docs/DISK-BUSY-DESIGN.md 規則 2）
+    return sharedClaudeAgents(exe, { maxAgeMs: 30000, timeoutMs: TIMEOUT.agents, cwd: os.homedir() });
   }
 
   // 第二道確認：有沒有 claude 程序的命令列含這個 sessionId。查不到時回 null（呼叫端視為不確定）。

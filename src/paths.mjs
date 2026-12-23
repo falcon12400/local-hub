@@ -14,3 +14,6 @@ export function homePaths(root = codeRoot) {
   const home = env.HUB_HOME ? path.resolve(env.HUB_HOME) : codeRoot;
   return { home, data: env.HUB_DATA ? path.resolve(env.HUB_DATA) : path.join(home, "data"), logs: env.HUB_LOGS ? path.resolve(env.HUB_LOGS) : path.join(home, "logs") };
 }
+
+// 給 AI 看的提示文字裡要寫平台指令的位置時用這個，不要寫死某台電腦的路徑（公開版也能用）。
+export const hubCliPath = () => path.join(homePaths().home, "src", "cli.mjs");

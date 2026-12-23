@@ -5,6 +5,8 @@
 # 不會動：Claude／Codex 本身、它們的對話紀錄（~/.claude、~/.codex）、Tailscale 本身、node／git。
 ROOT="${0:A:h}/../.."
 ROOT="${ROOT:A}"
+# 從更新器裝的並排版本（<家目錄>/versions/<id>/scripts/mac）按的：往上找平台家目錄
+[ "${ROOT:h:t}" = "versions" ] && ROOT="${ROOT:h:h}"
 if [ ! -f "${ROOT}/src/cli.mjs" ] || [ "${ROOT}" = "${HOME}" ] || [ "${ROOT}" = "/" ]; then echo "位置不對，為安全起見不執行：${ROOT}"; exit 1; fi
 ANSWER="$(osascript -e "button returned of (display dialog \"要移除 local-hub 嗎？會停止平台、移除裝到家目錄的技能與開機自動啟動，並刪除 ${ROOT}（含所有資料）。\" buttons {\"取消\",\"移除\"} default button \"取消\")")"
 [ "${ANSWER}" = "移除" ] || exit 0

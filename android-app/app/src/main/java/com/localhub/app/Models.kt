@@ -33,6 +33,8 @@ data class Conversation(
     val hubId: String? = null,
     /** 套用顯示別名之前的原標題，供搜尋與辨識同名對話。 */
     val rawTitle: String? = null,
+    /** 專案主對話與協作對話的關係；舊平台沒有此欄位。 */
+    val project: ConversationProject? = null,
 ) {
     companion object {
         fun from(o: JSONObject) = Conversation(
@@ -53,6 +55,18 @@ data class Conversation(
             executionState = ExecutionState.from(o.optJSONObject("executionState")),
             hubId = o.optStringOrNull("hubId")?.takeIf { it.isNotBlank() },
             rawTitle = o.optStringOrNull("rawTitle")?.takeIf { it.isNotBlank() },
+            project = o.optJSONObject("project")?.let(ConversationProject::from),
+        )
+    }
+}
+
+data class ConversationProject(val id: String, val name: String, val lead: String?, val isLead: Boolean) {
+    companion object {
+        fun from(o: JSONObject) = ConversationProject(
+            id = o.optString("id"),
+            name = o.optString("name"),
+            lead = o.optStringOrNull("lead")?.takeIf { it.isNotBlank() },
+            isLead = o.optBoolean("isLead", false),
         )
     }
 }
@@ -132,7 +146,14 @@ data class Message(
 /** 平台記憶體不足時附在對話清單上（GET /app/v1/conversations 的 memoryWarning） */
 data class MemoryWarning(val freeMB: Int, val minFreeMB: Int, val running: Int)
 
-data class MessagePage(val items: List<Message>, val hasMore: Boolean, val nextCursor: String, val prevCursor: String)
+data class MessagePage(
+    val items: List<Message>,
+    val hasMore: Boolean,
+    val nextCursor: String,
+    val prevCursor: String,
+    /** A changed timeline invalidates local seq-based caches. Older platforms omit it. */
+    val timelineVersion: String? = null,
+)
 
 /** 每個平台獨立保存的同步進度；epoch 改變時舊 cursor 絕不可沿用。 */
 data class SyncCursor(val epoch: String, val cursor: Long)
@@ -188,6 +209,26 @@ class HubException(val httpStatus: Int, val code: String, message: String, val d
     val phase get() = detail?.optStringOrNull("phase")
     /** 連不上，或 Gate／平台暫時不可用；實際處理必須再看 code。 */
     val isNetwork get() = httpStatus == 0 || httpStatus in 502..504 || code in setOf("CORE_UNREACHABLE", "CORE_TIMEOUT", "PLATFORM_MAINTENANCE")
+}
+
+/**
+ * A short gateway interruption is expected while the local platform restarts.
+ * Keep the policy independent from Android so both the foreground UI and the
+ * background notification poller can apply exactly the same two-minute rule.
+ */
+data class ConnectionAlertState(val firstFailureAtMs: Long? = null, val alerted: Boolean = false)
+data class ConnectionAlertTransition(val state: ConnectionAlertState, val shouldNotify: Boolean)
+
+object ConnectionAlertPolicy {
+    const val ALERT_AFTER_MS = 2 * 60 * 1000L
+
+    fun failed(previous: ConnectionAlertState, nowMs: Long): ConnectionAlertTransition {
+        val first = previous.firstFailureAtMs ?: nowMs
+        val notify = !previous.alerted && nowMs - first >= ALERT_AFTER_MS
+        return ConnectionAlertTransition(ConnectionAlertState(first, previous.alerted || notify), notify)
+    }
+
+    fun recovered(): ConnectionAlertState = ConnectionAlertState()
 }
 
 fun JSONObject.optStringOrNull(key: String): String? = if (!has(key) || isNull(key)) null else getString(key)

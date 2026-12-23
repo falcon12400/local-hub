@@ -10,6 +10,7 @@ import pty from "node-pty";
 import { killPty } from "../util/pty-kill.mjs";
 import { readInputBox, boxHolds, renderScreen } from "./input-box.mjs";
 import { WIN, findClaude, findCodexUnix, codexHomeDir } from "../platform.mjs";
+import { sharedClaudeAgents } from "../lifecycle/exec-off.mjs";
 
 // Claude Code 的輸入框把「\\＋Enter」當成換行：訊息結尾是反斜線就不會送出，還會卡在框裡擋住後面所有訊息（2026-12-17 #3417）
 export const enterSafe = (line) => (line.endsWith("\\") ? `${line} ` : line);
@@ -43,10 +44,9 @@ function run(exe, args, { timeoutMs = 60000, env } = {}) {
   });
 }
 
+// 送訊前找 session：用共用名冊快照（10 秒內重用、同時只跑一個、在子程序 spawn），不再每則訊息各 spawn 一次 claude.exe
 export async function listClaudeSessions(exe) {
-  const r = await run(exe, ["agents", "--json", "--all"], { timeoutMs: 30000 });
-  if (r.code !== 0) return null;
-  try { const rows = JSON.parse(r.out); return Array.isArray(rows) ? rows : null; } catch { return null; }
+  return sharedClaudeAgents(exe, { maxAgeMs: 10000 });
 }
 
 // 對話紀錄 .jsonl 裡是否出現某段文字（用來確認訊息真的送進去了）

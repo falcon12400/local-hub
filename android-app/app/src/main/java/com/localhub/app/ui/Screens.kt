@@ -51,6 +51,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.text.ClickableText
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -186,6 +187,58 @@ private fun OfflineTailscaleHint() {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ConversationListCard(
+    conversation: Conversation,
+    unread: Int,
+    group: String?,
+    showGroup: Boolean,
+    nested: Boolean,
+    collaborationSummary: String? = null,
+    onOpen: (String) -> Unit,
+    onManage: (Conversation) -> Unit,
+    onToggleCollaborators: (() -> Unit)? = null,
+) {
+    val cardShape = RoundedCornerShape(14.dp)
+    Column(
+        Modifier.fillMaxWidth()
+            .padding(start = if (nested) 22.dp else 0.dp)
+            .clip(cardShape)
+            .background(if (unread > 0) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f) else MaterialTheme.colorScheme.surface)
+            .border(1.dp, if (unread > 0) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outlineVariant, cardShape)
+            .combinedClickable(onClick = { onOpen(conversation.id) }, onLongClick = { onManage(conversation) })
+            .padding(horizontal = 14.dp, vertical = if (nested) 9.dp else 12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            ProviderCompanyMark(conversation)
+            if (unread > 0) Box(Modifier.padding(end = 7.dp).width(8.dp).heightIn(min = 8.dp, max = 8.dp).clip(RoundedCornerShape(4.dp)).background(MaterialTheme.colorScheme.primary))
+            Text(conversation.title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = if (unread > 0) FontWeight.Bold else FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            ExecutionStateLight(conversation.executionState)
+            unread.takeIf { it > 0 }?.let { count ->
+                Text("未讀 $count", Modifier.padding(start = 8.dp).clip(RoundedCornerShape(11.dp)).background(MaterialTheme.colorScheme.primary).padding(horizontal = 7.dp, vertical = 2.dp), color = MaterialTheme.colorScheme.onPrimary, style = MaterialTheme.typography.labelSmall)
+            }
+        }
+        HubIdLabel(conversation.hubId, onShortClick = { onOpen(conversation.id) })
+        ModelLine(conversation.model, conversation.modelTier)
+        ContextLoadMeter(conversation.contextTokens)
+        WorkingSetMeter(conversation.workingSetMB)
+        Text((conversation.lastUserMessageAt?.let(::shortTime) ?: "尚無本人訊息") + (if (group != null && showGroup) "・$group" else ""), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (collaborationSummary != null && onToggleCollaborators != null) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(
+                    onClick = onToggleCollaborators,
+                    modifier = Modifier.heightIn(min = 32.dp),
+                    colors = ButtonDefaults.textButtonColors(
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.28f),
+                    ),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                ) { Text(collaborationSummary, style = MaterialTheme.typography.labelSmall) }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PairScreen(defaultBaseUrl: String, busy: Boolean, banner: String?, onPair: (String, String) -> Unit, onDismiss: () -> Unit, onBack: (() -> Unit)? = null) {
@@ -241,6 +294,7 @@ fun ConversationListScreen(
     unreadByConversation: Map<String, Int> = emptyMap(),
     onLifecycle: (String, String) -> Unit = { _, _ -> },
     onStopManagedJob: (String) -> Unit = {},
+    onOpenPlatform: () -> Unit = {},
 ) {
     var creating by remember { mutableStateOf(false) }
     val context = LocalContext.current
@@ -248,6 +302,8 @@ fun ConversationListScreen(
     var mode by remember { mutableStateOf(prefs.mode) }
     var sort by remember { mutableStateOf(prefs.conversationSort) }
     var search by rememberSaveable { mutableStateOf("") }
+    // 展開狀態只需在目前清單畫面維持；Set 不是 Saveable 的基本型別。
+    var expandedLeadIds by remember { mutableStateOf(emptySet<String>()) }
     // 分組存在平台（所有裝置共用；Codex 對話預設照 Codex App 的分組）
     val groups = remember(items) { items.mapNotNull { c -> c.group?.let { c.id to it } }.toMap() }
     var editing by remember { mutableStateOf<Conversation?>(null) }
@@ -260,8 +316,11 @@ fun ConversationListScreen(
             listOf(c.title, c.rawTitle, c.hubId, c.id).any { it?.lowercase()?.contains(query) == true }
         }
     }
-    val requestedSections = remember(matchingItems, mode, sort, groups, groupOrder) {
-        if (sort == Logic.ConversationSort.BUSY_FIRST) Logic.busyPrioritySections(matchingItems) else Logic.sections(matchingItems, mode, groups, groupOrder)
+    val collaboration = remember(matchingItems, search) {
+        Logic.collaborationLayout(matchingItems, collapse = search.trim().isEmpty())
+    }
+    val requestedSections = remember(collaboration, mode, sort, groups, groupOrder) {
+        if (sort == Logic.ConversationSort.BUSY_FIRST) Logic.busyPrioritySections(collaboration.visible) else Logic.sections(collaboration.visible, mode, groups, groupOrder)
     }
     val listState = rememberLazyListState()
     var sections by remember { mutableStateOf(requestedSections) }
@@ -274,6 +333,10 @@ fun ConversationListScreen(
         Column(Modifier.padding(pad).fillMaxSize()) {
             Banner(banner, onDismiss)
             if (sync == "offline") OfflineTailscaleHint()
+            OutlinedButton(
+                onClick = onOpenPlatform,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 3.dp),
+            ) { Text("平台：更新與外掛") }
             memory?.let { m ->
                 Text("電腦記憶體只剩約 %.1f GB，目前有 %d 個 Claude 對話在執行，建議先結束用不到的對話".format(m.freeMB / 1024.0, m.running),
                     Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.errorContainer).padding(horizontal = 16.dp, vertical = 8.dp),
@@ -315,32 +378,39 @@ fun ConversationListScreen(
                         Text("${sec.title}（${sec.items.size}）", Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant).padding(horizontal = 16.dp, vertical = 6.dp),
                             style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    items(sec.items, key = { "${sec.title}:${it.id}" }) { c ->
-                        val unread = unreadByConversation[c.id] ?: 0
-                        val cardShape = RoundedCornerShape(14.dp)
-                        Column(
-                            Modifier.fillMaxWidth()
-                                .clip(cardShape)
-                                .background(if (unread > 0) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f) else MaterialTheme.colorScheme.surface)
-                                .border(1.dp, if (unread > 0) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outlineVariant, cardShape)
-                                .combinedClickable(onClick = { onOpen(c.id) }, onLongClick = { managing = c })
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                ProviderCompanyMark(c)
-                                if (unread > 0) Box(Modifier.padding(end = 7.dp).width(8.dp).heightIn(min = 8.dp, max = 8.dp).clip(RoundedCornerShape(4.dp)).background(MaterialTheme.colorScheme.primary))
-                                Text(c.title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = if (unread > 0) FontWeight.Bold else FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                ExecutionStateLight(c.executionState)
-                                unread.takeIf { it > 0 }?.let { count ->
-                                    Text("未讀 $count", Modifier.padding(start = 8.dp).clip(RoundedCornerShape(11.dp)).background(MaterialTheme.colorScheme.primary).padding(horizontal = 7.dp, vertical = 2.dp), color = MaterialTheme.colorScheme.onPrimary, style = MaterialTheme.typography.labelSmall)
+                    sec.items.forEach { c ->
+                        val collaborators = collaboration.followersByLead[c.id].orEmpty()
+                        val expanded = c.id in expandedLeadIds
+                        val collaborationSummary = collaborators.takeIf { it.isNotEmpty() }?.let {
+                            val busyCount = it.count(Logic::isWorking)
+                            val unreadCount = it.sumOf { child -> unreadByConversation[child.id] ?: 0 }
+                            val details = buildList {
+                                if (busyCount > 0) add("$busyCount 個忙碌")
+                                if (unreadCount > 0) add("$unreadCount 則未讀")
+                            }.joinToString("、")
+                            "${if (expanded) "▾" else "▸"} 協作對話 ${it.size} 個${if (details.isNotBlank()) "（$details）" else ""}"
+                        }
+                        item(key = "${sec.title}:${c.id}") {
+                            ConversationListCard(
+                                conversation = c,
+                                unread = unreadByConversation[c.id] ?: 0,
+                                group = groups[c.id],
+                                showGroup = mode != Logic.ListMode.GROUP,
+                                nested = false,
+                                collaborationSummary = collaborationSummary,
+                                onOpen = onOpen,
+                                onManage = { managing = it },
+                                onToggleCollaborators = collaborationSummary?.let {
+                                    { expandedLeadIds = if (expanded) expandedLeadIds - c.id else expandedLeadIds + c.id }
+                                },
+                            )
+                        }
+                        if (collaborators.isNotEmpty()) {
+                            if (expanded) collaborators.forEach { child ->
+                                item(key = "${sec.title}:collaborator:${child.id}") {
+                                    ConversationListCard(child, unreadByConversation[child.id] ?: 0, groups[child.id], mode != Logic.ListMode.GROUP, nested = true, onOpen = onOpen, onManage = { managing = it })
                                 }
                             }
-                            val g = groups[c.id]
-                            HubIdLabel(c.hubId, onShortClick = { onOpen(c.id) })
-                            ModelLine(c.model, c.modelTier)
-                            ContextLoadMeter(c.contextTokens)
-                            WorkingSetMeter(c.workingSetMB)
-                            Text((c.lastUserMessageAt?.let(::shortTime) ?: "尚無本人訊息") + (if (g != null && mode != Logic.ListMode.GROUP) "・$g" else ""), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }
@@ -1661,6 +1731,7 @@ fun PlatformScreen(
     platform: com.localhub.app.PlatformInfo?, busy: Boolean, message: String?,
     onRefresh: () -> Unit, onRestart: () -> Unit, onSafeModeRestart: () -> Unit,
     onInstall: (String) -> Unit, onEnable: (String, String) -> Unit, onDisable: (String) -> Unit, onRemove: (String) -> Unit, onDisableAll: () -> Unit,
+    update: UpdateUi = UpdateUi(), onCheckUpdate: () -> Unit = {}, onInstallUpdate: () -> Unit = {},
     onBack: () -> Unit,
 ) {
     var confirmRestart by remember { mutableStateOf(false) }
@@ -1680,6 +1751,16 @@ fun PlatformScreen(
     Scaffold(topBar = { TopAppBar(title = { Text("平台") }, navigationIcon = { TextButton(onClick = onBack) { Text("返回") } }, actions = { TextButton(onClick = onRefresh, enabled = !busy) { Text(if (busy) "讀取中" else "重新整理") } }) }) { pad ->
         Column(Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             message?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { confirmRestart = true }, enabled = !busy, modifier = Modifier.weight(1f)) { Text("更新平台（重啟）") }
+                OutlinedButton(
+                    onClick = { if (update.info != null) onInstallUpdate() else onCheckUpdate() },
+                    enabled = !busy && !update.busy,
+                    modifier = Modifier.weight(1f),
+                ) { Text(if (update.info != null) if (update.downloaded) "安裝 App" else "更新 App" else "檢查 App 更新") }
+            }
+            if (update.text.isNotBlank()) Text(update.text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            update.progress?.let { LinearProgressIndicator(progress = { it }, modifier = Modifier.fillMaxWidth()) }
             if (platform == null) {
                 Text(if (busy) "正在讀取平台資訊…" else "尚未讀到平台資訊", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (!busy) Button(onClick = onRefresh) { Text("重新整理") }
@@ -1696,7 +1777,6 @@ fun PlatformScreen(
                     r.restartedAt?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     if (r.updateOk == false) Text("更新健康檢查失敗，平台已自動退回。${r.updateDetail ?: r.error ?: ""}", color = MaterialTheme.colorScheme.error) else r.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                 }
-                Button(onClick = { confirmRestart = true }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("重啟平台（會先更新）") }
                 OutlinedButton(onClick = { confirmSafeMode = true }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("安全模式重啟（略過外掛）") }
                 HorizontalDivider(Modifier.padding(top = 4.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) { Text("外掛", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium); if (platform.plugins.any { it.state == "enabled" }) TextButton(onClick = { confirmDisableAll = true }, enabled = !busy) { Text("全部停用") } }
@@ -1724,13 +1804,14 @@ fun SettingsScreen(
     computerPairingCode: com.localhub.app.HubApi.ComputerPairingCode? = null, computerPairingCodeBusy: Boolean = false, onCreateComputerPairingCode: () -> Unit = {}, onOpenDiagnostics: () -> Unit = {},
     completionNotificationsEnabled: Boolean = false, notificationsAllowed: Boolean = false,
     onCompletionNotificationsChange: (Boolean) -> Unit = {}, onOpenAndroidNotificationSettings: () -> Unit = {}, onTestCompletionNotification: () -> Unit = {},
+    messageCacheStats: com.localhub.app.MessageCache.Stats = com.localhub.app.MessageCache.Stats(0, 0), onClearMessageCache: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val prefs = remember { ListPrefs(context) }
     var secure by remember { mutableStateOf(prefs.secureScreen) }
     var confirmUnpair by remember { mutableStateOf(false) }
     Scaffold(topBar = { TopAppBar(title = { Text("設定") }, navigationIcon = { TextButton(onClick = onBack) { Text("← 返回") } }) }) { pad ->
-        Column(Modifier.padding(pad).fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Column(Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp)) {
             Text("顯示", style = MaterialTheme.typography.labelLarge)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ThemeMode.entries.forEach { mode ->
@@ -1769,6 +1850,14 @@ fun SettingsScreen(
             Text("電腦網頁配對", style = MaterialTheme.typography.labelLarge)
             Text("在 Mac 的網頁版輸入一次性配對碼。代碼只可使用一次，10 分鐘後失效。", style = MaterialTheme.typography.bodySmall)
             TextButton(onClick = onCreateComputerPairingCode, enabled = !computerPairingCodeBusy) { Text(if (computerPairingCodeBusy) "產生中…" else "產生電腦配對碼") }
+            HorizontalDivider(Modifier.padding(vertical = 12.dp))
+            Text("本機訊息快取", style = MaterialTheme.typography.labelLarge)
+            Text("開啟對話時先讀手機已存的訊息，再向平台補新內容。只在 App 開著時預載，不會在背景常駐。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("${messageCacheStats.conversations} 個對話・${formatCacheBytes(messageCacheStats.bytes)}／50 MB", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                TextButton(onClick = onClearMessageCache, enabled = messageCacheStats.bytes > 0) { Text("清除") }
+            }
+            HorizontalDivider(Modifier.padding(vertical = 12.dp))
             computerPairingCode?.let { p -> ComputerPairingCodeCard(p) }
             HorizontalDivider(Modifier.padding(vertical = 12.dp))
             Text("診斷與同步測試", style = MaterialTheme.typography.labelLarge)
@@ -1791,6 +1880,11 @@ fun SettingsScreen(
             }
         }
     }
+}
+
+private fun formatCacheBytes(bytes: Long): String = when {
+    bytes < 1_024L * 1_024L -> "${(bytes / 1024L).coerceAtLeast(0)} KB"
+    else -> String.format(java.util.Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
 }
 
 @Composable

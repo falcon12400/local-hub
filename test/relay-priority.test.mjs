@@ -61,7 +61,7 @@ test("retry：failed／cancelled 重新排隊並送出；其他狀態回錯誤",
 
 test("external：轉接器直接送的紀錄不會再被佇列處理（避免 Codex 重複送）", async () => {
   const { relay } = setup();
-  const id = relay.enqueue({ target: "codex:01a200a4-8a60-7300-97b1-ab2baa6bb682", source: "phone", text: "x", origin: "user", external: true });
+  const id = relay.enqueue({ target: "codex:01a00000-0000-7000-8000-000000000002", source: "phone", text: "x", origin: "user", external: true });
   await sleep(300);
   const m = relay.get(id);
   assert.equal(m.status, "delivered"); assert.equal(m.attempts, 0); assert.equal(m.log, null);
@@ -72,7 +72,7 @@ test("external：轉接器直接送的紀錄不會再被佇列處理（避免 Co
 
 test("來源正式對話 id 會隨訊息保存，供回覆自動回送使用", () => {
   const { relay } = setup();
-  const sourceConversation = "codex:01a26d49-04b8-7bf1-8a0c-1c50090a552d";
+  const sourceConversation = "codex:01a00000-0000-7000-8000-000000000003";
   const id = relay.enqueue({ target: T, source: "腳本設計與自動化", sourceConversation, text: "❓ 請回覆", origin: "agent", external: true });
   assert.equal(relay.get(id).source, "腳本設計與自動化");
   assert.equal(relay.get(id).sourceConversation, sourceConversation);
