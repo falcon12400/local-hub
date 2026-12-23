@@ -37,3 +37,13 @@ test("Claude 訊息：只有平台標明手機送的、或 Claude Code 記成 hu
   assert.equal(c("別的對話的話", "peer").role, "agent");
   for (const o of ["task-notification", "將來的新來源", undefined]) assert.equal(c("<新標籤>內容</新標籤>", o).role, "platform", String(o));
 });
+
+test("平台自己的開工訊息就算被記成真人輸入，也不算使用者說的；夾帶的使用者訊息照樣認得", async () => {
+  const { claudeHead: c } = await import("../src/app/timeline.mjs");
+  const open = "【平台例行：叫醒】這是新的上下文。請先讀工作紀錄。";
+  const p = c(open + "讀完後回覆「已接手」。 ⏎ 【接手說明】你是替換上來的新對話", "human");
+  assert.equal(p.role, "platform"); assert.equal(p.source, "local-hub");
+  const u = c(open + "讀完後處理使用者的訊息（local-hub #12）：「幫我看一下」", "human");
+  assert.deepEqual([u.role, u.relayId, u.text], ["user", 12, "幫我看一下"]);
+  assert.equal(c("平台例行訊息是什麼？", "human").role, "user");
+});

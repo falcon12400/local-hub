@@ -45,7 +45,10 @@ export function parseHead(text) {
   if (!m) {
     // 換新對話（startFresh）的開工訊息直接當 claude --bg 的參數送出，沒有平台開頭（#3872）
     const w = wakeUser(text.replace(/ ⏎ /g, "\n").trim());
-    return w || { role: "user", source: null, relayId: null, text };
+    if (w) return w;
+    // 沒有夾帶使用者訊息的開工訊息是平台自己寫的，Claude Code 卻記成真人輸入（2026-12-23 #4762）
+    if (/^\s*【平台例行：/.test(text)) return { role: "platform", source: "local-hub", relayId: null, text: text.replace(/ ⏎ /g, "\n").trim() };
+    return { role: "user", source: null, relayId: null, text };
   }
   const inner = m[3];
   const body = text.slice(m[0].length).replace(/ ⏎ /g, "\n").trim();
@@ -241,6 +244,13 @@ CREATE TABLE IF NOT EXISTS tl_meta (k TEXT PRIMARY KEY, v TEXT);`);
       if (h) db.prepare("UPDATE tl_items SET role = ?, source = ?, text = ? WHERE conv_id = ? AND seq = ?").run(h.role, h.source, h.text, r.conv_id, r.seq);
     }
     db.prepare("INSERT INTO tl_meta (k, v) VALUES ('model-msg-repair', '1')").run();
+  }
+  if (!db.prepare("SELECT 1 FROM tl_meta WHERE k = 'wake-msg-repair'").get()) { // 舊資料補救：平台的開工訊息曾標成使用者（#4762）
+    for (const r of db.prepare("SELECT conv_id, seq, text FROM tl_items WHERE role = 'user' AND relay_id IS NULL AND text LIKE '【平台例行：%'").all()) {
+      const h = parseHead(r.text);
+      if (h.role === "platform") db.prepare("UPDATE tl_items SET role = ?, source = ? WHERE conv_id = ? AND seq = ?").run(h.role, h.source, r.conv_id, r.seq);
+    }
+    db.prepare("INSERT INTO tl_meta (k, v) VALUES ('wake-msg-repair', '1')").run();
   }
   if (!db.prepare("SELECT 1 FROM tl_meta WHERE k = 'split-repair'").get()) {
     for (const r of db.prepare("SELECT * FROM tl_items WHERE relay_id IS NOT NULL AND role <> 'assistant' AND text LIKE '%[local-hub #%]【%'").all()) {
