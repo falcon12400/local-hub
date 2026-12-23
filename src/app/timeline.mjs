@@ -78,6 +78,16 @@ export function splitMerged(it) {
   return out;
 }
 
+// 只有確定是使用者發的才標成使用者，其他一律不是（2026-12-23 #4696）：
+// ①平台自己送的、開頭寫明「使用者本人經手機」；②直接在 Claude 裡打字的，Claude Code 會記 origin.kind = "human"。
+// 子任務、別的對話、背景通知，以及將來新增的未知來源，都不會被當成使用者。
+export function claudeHead(text, origin) {
+  const h = parseHead(text);
+  if (origin === "peer") return h.role === "user" ? { ...h, role: "agent", source: "其他對話" } : h;
+  if (h.role !== "user" || h.relayId != null || h.source === "手機" || origin === "human") return h;
+  return { ...h, role: "platform", source: "系統" };
+}
+
 // Claude jsonl 的一行 → item 或 null；tools 回報工具呼叫次數
 function claudeEntry(e) {
   // 對方工作中途送進來的訊息（手機 App、平台送訊、Remote Control）記成 attachment／queued_command，不是一般的 user（2026-11-22 發現）
@@ -87,7 +97,7 @@ function claudeEntry(e) {
     const t = typeof p === "string" ? p : Array.isArray(p) ? [p.filter((x) => x.type === "text").map((x) => x.text).join("\n"), p.some((x) => x.type === "image") ? "（圖片）" : ""].filter(Boolean).join("\n") : "";
     const u = cleanUser(t);
     if (!u.text) return null;
-    const h = parseHead(u.text);
+    const h = claudeHead(u.text, e.attachment.origin?.kind ?? e.origin?.kind);
     return { id: `c:${e.uuid}`, role: h.role, kind: "text", at: e.attachment.timestamp || e.timestamp, text: h.text, source: h.source, relayId: h.relayId };
   }
   if (e.isSidechain || (e.type !== "user" && e.type !== "assistant") || !e.uuid) return null;
@@ -100,7 +110,7 @@ function claudeEntry(e) {
     const u = cleanUser(t);
     if (!u.text) return null;
     if (u.kind === "command") return { id: `c:${e.uuid}`, role: "platform", kind: "status", at: e.timestamp, text: u.text, source: "指令" };
-    const h = parseHead(u.text);
+    const h = claudeHead(u.text, e.origin?.kind);
     return { id: `c:${e.uuid}`, role: h.role, kind: "text", at: e.timestamp, text: h.text, source: h.source, relayId: h.relayId };
   }
   const tools = Array.isArray(c) ? c.filter((x) => x.type === "tool_use").length : 0;
@@ -303,7 +313,7 @@ CREATE TABLE IF NOT EXISTS tl_meta (k TEXT PRIMARY KEY, v TEXT);`);
   // （在讀取時轉換，舊的索引不用重建；2026-11-23 使用者 #100）
   const SYS_RE = /^\s*<(task-notification|system-reminder|local-command-stdout|local-command-caveat|command-name|bash-input|bash-stdout)>/;
   function asEvent(r) {
-    if (r.role !== "user" || !SYS_RE.test(r.text)) return r;
+    if ((r.role !== "user" && r.role !== "platform") || r.kind !== "text" || !SYS_RE.test(r.text)) return r;
     const tag = (n) => (r.text.match(new RegExp(`<${n}>([\\s\\S]*?)</${n}>`)) || [])[1]?.trim();
     const sum = tag("summary") || tag("command-name") || r.text.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
     const kindName = /task-notification/.test(r.text) ? "背景工作" : "系統";

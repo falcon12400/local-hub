@@ -30,7 +30,7 @@ fs.mkdirSync(rollDir, { recursive: true });
 const L = (o) => JSON.stringify(o) + "\n";
 const oldFile = path.join(proj, "s-old-0001.jsonl"), curFile = path.join(proj, "s-cur-0002.jsonl");
 fs.writeFileSync(oldFile,
-  L({ type: "user", uuid: "u1", timestamp: "2026-11-01T01:00:00Z", message: { content: "舊的問題<system-reminder>隱藏</system-reminder>" } }) +
+  L({ type: "user", uuid: "u1", timestamp: "2026-11-01T01:00:00Z", origin: { kind: "human" }, message: { content: "舊的問題<system-reminder>隱藏</system-reminder>" } }) +
   L({ type: "assistant", uuid: "a1", timestamp: "2026-11-01T01:00:05Z", message: { content: [{ type: "tool_use", name: "Bash", input: {} }], stop_reason: "tool_use" } }) +
   L({ type: "user", uuid: "u2", timestamp: "2026-11-01T01:00:06Z", message: { content: [{ type: "tool_result", content: "很長的輸出" }] } }) +
   L({ type: "assistant", uuid: "a2", timestamp: "2026-11-01T01:00:09Z", message: { content: [{ type: "text", text: "舊的回答" }], stop_reason: "end_turn" } }) +
@@ -682,7 +682,7 @@ test("已配對的裝置可以替網頁版產生配對碼，網頁用它配對",
 test("清單 lastUserMessageAt：只算使用者本人的訊息，Agent 轉交與系統通知不算", async () => {
   const { deviceToken: t } = await pair();
   const at = async () => { await call("GET", `/app/v1/conversations/${C}/messages`, { token: t }); return (await call("GET", "/app/v1/conversations", { token: t })).body.items.find((x) => x.id === "claude:測試").lastUserMessageAt; };
-  fs.appendFileSync(curFile, L({ type: "user", uuid: "lu1", timestamp: "2026-11-05T01:00:00Z", message: { content: "我本人在電腦上打的" } }));
+  fs.appendFileSync(curFile, L({ type: "user", uuid: "lu1", timestamp: "2026-11-05T01:00:00Z", origin: { kind: "human" }, message: { content: "我本人在電腦上打的" } }));
   assert.equal(await at(), "2026-11-05T01:00:00Z");
   // 之後的轉交、平台、系統通知、其他對話的訊息都不算
   fs.appendFileSync(curFile,
