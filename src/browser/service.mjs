@@ -1,6 +1,7 @@
 // 通用瀏覽器服務（2026-11-27，使用者 #608 系列／待決策 #32）：讓平台上的對話經「工作」操作使用者授權的 Chrome。
 // 規則：一次只跑一個工作（前景分頁限制）；每個工作專屬分頁並登記佔用者；對話不拿分頁編號；
 // 不碰未登記的分頁；只允許 https 且在允許清單的網域（預設 * ＝各網頁）；動作全記錄（logs/browser.log）；不讀 cookie；不開 evaluate_script；
+// 一般操作預設都開放，只擋購買／付款與上傳機密檔案，規則在 step-rules.mjs；
 // 逾時或不明＝uncertain，不自動重送；chrome-devtools-mcp 只在有工作時由 CLI 隨用隨起，不常駐。
 import fs from "node:fs";
 import path from "node:path";
@@ -8,6 +9,8 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { runIgSaved, IG_COLLECTION_RE, POST_URL_RE } from "./ig-saved.mjs";
 import { runHfGate, HF_REPO_RE } from "./hf-gate.mjs";
+import { checkStep, findTarget, flatten, stepRefusal, uploadRefusal, PURCHASE_RE } from "./step-rules.mjs";
+export { findTarget, PURCHASE_RE };
 
 const execFileP = promisify(execFile);
 const DEFAULTS = {
@@ -23,7 +26,9 @@ const DEFAULTS = {
   cliTempDir: null,
   // Gemini 工作失敗／結果不明時，把登記的分頁留著（前景、可看到視窗內容）這麼多分鐘，並存下當下快照（2026-12-04 某專案對話請求）
   keepOpenMinutes: 10,
-  maxSteps: 30,
+  maxSteps: 60,
+  sessionKeepMinutes: 15, // steps 帶 keepOpen 時，分頁留著等同一個對話用 continueJobId 接著操作的時間
+  maxSessions: 3, // 同時留著的 steps 分頁上限
   defaultTimeoutSeconds: 300,
   maxTimeoutSeconds: 900,
   // 分頁一律由平台租用及釋放；先保留兩個名額（執行中＋人工確認），
@@ -37,7 +42,6 @@ const DEFAULTS = {
   igScrollNoProgressRounds: 2, // 連續沒有新項目的批次後停止
   igResumeKeepMinutes: 30, // 可恢復的 IG 分頁保留時間（受既有分頁配額限制）
 };
-const STEP_ACTIONS = new Set(["open", "snapshot", "click", "fill", "press", "wait", "close"]);
 const PRESETS = new Set(["gemini-image", "gemini-image-prepare", "gemini-download-only", "chatgpt-image", "chatgpt-image-prepare", "chatgpt-download-only", "ig-saved-collection", "hf-gate-accept"]);
 // 預設工作類型的供應商設定：腳本、網域、預設網址與可接受的網址格式
 const PROVIDERS = {
@@ -50,33 +54,6 @@ const providerOf = (type) => PROVIDERS[String(type || "").startsWith("hf-") ? "h
 const presetKind = (type) => String(type).replace(/^(gemini|chatgpt)-/, ""); // image | image-prepare | download-only
 const FINAL = new Set(["done", "failed", "uncertain", "cancelled"]);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const flatten = (n) => (n ? [n, ...(n.children ?? []).flatMap(flatten)] : []);
-// 依「角色＋名稱」找元素（2026-12-23 購物 #4620）：steps 事先寫不出 snapshot 才知道的 uid。
-// 名稱完全相符（去頭尾空白）；用 nameContains 則部分相符。找不到或不只一個就停，不猜。
-export function findTarget(snapshot, target) {
-  const norm = (x) => String(x ?? "").replace(/\s+/g, " ").trim();
-  const all = flatten(snapshot).filter((n) => n.id);
-  const hits = all.filter((n) => (!target.role || n.role === target.role)
-    && (target.name != null ? norm(n.name) === norm(target.name) : norm(n.name).includes(norm(target.nameContains))));
-  if (hits.length === 1) return { uid: hits[0].id, node: hits[0] };
-  const want = `${target.role || "任何角色"}「${target.name ?? target.nameContains}」`;
-  return { error: hits.length ? `${want} 有 ${hits.length} 個，無法確定要按哪一個` : `頁面上找不到 ${want}` };
-}
-// 平台層的安全底線：不替使用者按購買、結帳、付款類按鈕（不論是誰送的工作）
-export const PURCHASE_RE = /直接購買|立即購買|立即結帳|去結帳|結帳|確認訂單|下訂單|送出訂單|付款|購買|buy\s*now|check\s*out|place\s*order|pay\b/i;
-const ADD_TO_CART_OK = /加入購物車|add\s*to\s*cart/i;
-const isPurchase = (name) => PURCHASE_RE.test(String(name || "")) && !ADD_TO_CART_OK.test(String(name || ""));
-// 按鍵只開「在搜尋框按 Enter」（2026-12-23 #4673）：一般表單的 Enter 等於送出，仍不開放；
-// 頁面上有購買／結帳／付款按鈕時也不按，避免 Enter 觸發它。回傳拒絕原因，可以按就回 null。
-export function pressRefusal(snapshot, uid) {
-  const all = flatten(snapshot), node = all.find((n) => n.id === uid);
-  if (!node) return "頁面上找不到要按 Enter 的欄位";
-  const search = ["searchbox", "combobox"].includes(node.role) || (node.role === "textbox" && /搜尋|搜索|search/i.test(String(node.name || "")));
-  if (!search) return `只能在搜尋框按 Enter（這個欄位是 ${node.role || "未知"}「${node.name || ""}」）`;
-  const buy = all.find((n) => n.role === "button" && isPurchase(n.name));
-  return buy ? `頁面上有購買／結帳／付款類按鈕（${buy.name}），不按 Enter` : null;
-}
-
 // chrome-devtools CLI 的 status 輸出 → { running, args }（status 不會自動起 daemon）
 export function parseDaemonStatus(text) {
   const t = String(text || "");
@@ -234,19 +211,21 @@ export function createBrowserService({ dataDir, logsDir, runCli, runScript, runS
       return { ...base, type: b.type, payload: b.payload };
     }
     if (b.type && b.type !== "steps") return { error: `不認得的工作類型：${b.type}` };
-    const domain = String(b.domain || "").trim();
-    if (!domain || /[\/:\s]/.test(domain) || !hostAllowed(domain)) return { error: `網域 ${domain || "(未填)"} 不可用（要填主機名稱，例如 example.com；目前允許：${cfg().allowedDomains.join("、")}）` };
     const steps = Array.isArray(b.steps) ? b.steps : [];
     if (!steps.length || steps.length > cfg().maxSteps) return { error: `steps 需要 1～${cfg().maxSteps} 步` };
+    // domain 選填：填了就用它辨認新分頁；要限制整個工作不離開它，再加 stayOnDomain: true（2026-12-23 起預設可跨網域，使用者 #4680）
+    const domain = String(b.domain || "").trim() || null;
+    if (domain && (/[\/:\s]/.test(domain) || !hostAllowed(domain))) return { error: `網域 ${domain} 不可用（要填主機名稱，例如 example.com；目前允許：${cfg().allowedDomains.join("、")}）` };
+    const stayOnDomain = b.stayOnDomain === true;
+    if (stayOnDomain && !domain) return { error: "stayOnDomain 要搭配 domain" };
     for (const [i, s] of steps.entries()) {
-      if (!s || !STEP_ACTIONS.has(s.action)) return { error: `第 ${i + 1} 步不允許的動作：${s?.action}（允許：${[...STEP_ACTIONS].join("、")}；送出表單／下載／上傳／evaluate_script 第一版不開放）` };
-      if (s.action === "open" && !domainOk(s.url, domain)) return { error: `第 ${i + 1} 步網址不在白名單網域` };
-      if (["click", "fill", "press"].includes(s.action) && !s.uid && !(s.target && (s.target.name != null || s.target.nameContains))) return { error: `第 ${i + 1} 步需要 uid 或 target（{ role, name } 或 { role, nameContains }）` };
-      if (s.action === "press" && s.key !== "Enter") return { error: `第 ${i + 1} 步：press 只開放 key: "Enter"` };
-      const label = String(s.target?.name ?? s.target?.nameContains ?? "");
-      if (s.action === "click" && label && PURCHASE_RE.test(label) && !ADD_TO_CART_OK.test(label)) return { error: `第 ${i + 1} 步：平台不替使用者按購買／結帳／付款類按鈕（${label}）` };
+      const no = checkStep(s, { urlOk: (u) => domainOk(u, stayOnDomain ? domain : null), dataDir });
+      if (no) return { error: `第 ${i + 1} 步：${no}` };
     }
-    return { ...base, type: "steps", domain, steps };
+    const continueJobId = b.continueJobId ? String(b.continueJobId) : null;
+    if (continueJobId) { const k = keptSession(continueJobId, owner); if (k.error) return k; }
+    else if (steps[0].action !== "open") return { error: "第 1 步要先 open（或帶 continueJobId 接著操作上次留著的分頁）" };
+    return { ...base, type: "steps", domain, stayOnDomain, steps, keepOpen: b.keepOpen === true, continueJobId };
   }
 
   function submit(body) {
@@ -334,7 +313,35 @@ export function createBrowserService({ dataDir, logsDir, runCli, runScript, runS
     scheduleClose(job, p, keepMs);
     return true;
   }
+  // 一般網頁操作可以「看一步做一步」：keepOpen 讓分頁留著，同一個對話再送 continueJobId 接著操作（使用者 #4680）。
+  function keptSession(id, owner) {
+    const source = jobs.find((j) => j.id === id);
+    const page = source?.type === "steps" && source.owner === owner ? source.pages.find((p) => !p.releasedAt && p.keepUntil && Date.parse(p.keepUntil) > Date.now()) : null;
+    return page ? { source, page } : { error: `continueJobId ${id} 沒有可由此對話接著操作的分頁（已關閉、到期，或不是你的）` };
+  }
+  function keepSession(job) {
+    if (job.type !== "steps" || !job.keepOpen || !["done", "failed"].includes(job.status)) return false;
+    const live = job.pages.filter((p) => !p.releasedAt), p = live.find((x) => x.pageId === job.currentPage) || live.at(-1);
+    if (!p) return false;
+    const kept = jobs.filter((j) => j !== job && j.type === "steps").flatMap((j) => j.pages).filter((x) => !x.releasedAt && x.keepUntil).length;
+    if (kept >= cfg().maxSessions) { job.reason = `${job.reason ? job.reason + "；" : ""}留著的分頁已達上限 ${cfg().maxSessions} 個，這個分頁沒有保留`; return false; }
+    const ms = cfg().sessionKeepMinutes * 60000;
+    p.keepUntil = new Date(Date.now() + ms).toISOString(); job.pageKeptUntil = p.keepUntil;
+    save(); audit(job, "session-kept", { pageId: p.pageId, until: p.keepUntil }); scheduleClose(job, p, ms);
+    return true;
+  }
+  async function takeSession(job) {
+    const k = keptSession(job.continueJobId, job.owner); if (k.error) throw new Error(k.error);
+    const { source, page } = k;
+    clearTimeout(keptTimers.get(page.pageId)); keptTimers.delete(page.pageId);
+    page.releasedAt = new Date().toISOString(); page.transferredTo = job.id; source.pageKeptUntil = null;
+    job.pages.push({ pageId: page.pageId, url: page.url, openedAt: page.openedAt, resumedFrom: source.id }); save();
+    audit(job, "session-resumed", { pageId: page.pageId, fromJobId: source.id });
+    if (!((await runCli(["list_pages"])).pages ?? []).some((p) => String(p.id) === String(page.pageId))) { job.pages.at(-1).releasedAt = new Date().toISOString(); throw new Error("留著的分頁已被關閉，請重新 open"); }
+    return page.pageId;
+  }
   async function cleanup(job) {
+    if (keepSession(job)) { for (const p of job.pages) if (!p.releasedAt && !p.keepUntil) await closePage(job, p); return; }
     if (await keepIgForResume(job)) return;
     const failedGemini = /^(gemini|chatgpt)/.test(String(job.type || "")) && ["uncertain", "failed"].includes(job.status) && job.payload?.keepOpenOnFailure !== false;
     if (failedGemini && await keepForInspection(job)) return;
@@ -360,7 +367,7 @@ export function createBrowserService({ dataDir, logsDir, runCli, runScript, runS
     const prov = providerOf(job.type);
     const targetUrl = job.payload?.conversationUrl || job.conversationUrl || prov.home;
     if (!prov.urlOk.test(targetUrl)) throw new Error(`${prov.label} 工作網址不合法`);
-    const open = jobs.flatMap((j) => j.pages || []).filter((p) => !p.releasedAt);
+    const open = jobs.filter((j) => j.type !== "steps").flatMap((j) => j.pages || []).filter((p) => !p.releasedAt); // steps 留著的分頁另有上限，不佔這裡的名額
     if (open.length >= cfg().maxOpenPages) throw new Error(`平台 ${prov.label} 分頁已達上限 ${cfg().maxOpenPages}`);
     const before = (await runCli(["list_pages"])).pages ?? [];
     const foreground = job.payload?.foreground === true; // 使用者要看得到視窗時用前景分頁
@@ -479,56 +486,107 @@ export function createBrowserService({ dataDir, logsDir, runCli, runScript, runS
   }
 
   async function runSteps(job) {
-    const out = [];
-    let pageId = null;
-    for (const [i, s] of job.steps.entries()) {
-      audit(job, "step", { i, action: s.action, url: s.url, uid: s.uid });
+    const out = [], files = [];
+    job.result = { snapshots: out, files }; // 中途失敗時，前面看到的內容也要留給發起的對話
+    let pageId = job.continueJobId ? await takeSession(job) : null;
+    const urlOk = (u) => domainOk(u, job.stayOnDomain ? job.domain : null);
+    const snapshotOf = async () => {
+      const snap = (await runCli(["take_snapshot", String(pageId)])).snapshot, url = snap?.url ?? "";
+      if (!urlOk(url)) throw new Error(`分頁跑到不可用的網址：${url.slice(0, 120)}`);
+      return snap;
+    };
+    const view = (i, snap, extra = {}) => {
+      const all = flatten(snap).filter((n) => n.id && (n.role || n.name)), max = Math.max(1, Math.min(Number(extra.max) || 400, 2000));
+      return { step: i + 1, url: snap?.url ?? "", ...(all.length > max ? { truncated: all.length - max } : {}), elements: all.slice(0, max).map((n) => ({ uid: n.id, role: n.role, name: n.name, value: n.value, ...(n.url || n.href ? { url: n.url || n.href } : {}) })) };
+    };
+    const pick = (snap, uid, target) => {
+      if (uid) { const node = flatten(snap).find((n) => n.id === uid); if (!node) throw new Error(`頁面上沒有 uid ${uid}（頁面可能變了，請重新 snapshot）`); return { uid, node }; }
+      const t = findTarget(snap, target); if (t.error) throw new Error(t.error); return t;
+    };
+    // 這次點擊跳出來的新分頁：登記並改在新分頁操作。只認兩種，避免誤碰使用者自己開的分頁：
+    // ①底層工具的 popup 事件回報；②點的是連結（target=_blank 不會有 popup 事件），而且新出現的分頁網址與連結相同。
+    const act = async (i, args, link) => {
+      const list = async () => (await runCli(["list_pages"])).pages ?? [];
+      const old = link ? new Set((await list()).map((p) => p.id)) : null;
+      const r = await runCli(args);
+      let opened = (r?.openedPages ?? []).filter((p) => p?.id != null && !isRegistered(job, p.id));
+      if (!opened.length && link && !r?.navigatedToUrl) for (let k = 0; k < 4 && !opened.length; k++) {
+        if (k) await sleep(Math.min(pageWaitMs, 700));
+        const added = (await list()).filter((p) => !old.has(p.id));
+        if (!added.length && k) break;
+        const same = added.filter((p) => p.url === link); if (same.length === 1) opened = same;
+      }
+      for (const p of opened) { job.pages.push({ pageId: p.id, url: p.url, openedAt: new Date().toISOString(), openedBy: i + 1 }); audit(job, "popup-registered", { i, pageId: p.id }); }
+      if (opened.length) { pageId = opened.at(-1).id; save(); }
+      return r;
+    };
+    const run = async (i, s) => {
       if (s.action === "open") {
         const before = (await runCli(["list_pages"])).pages ?? [];
         await runCli(["new_page", s.url, "--background"]);
         // 新分頁的網址可能晚一步出現，同時也可能有別的分頁被打開：多看幾次，只認網域相符的那一個
-        const old = new Set(before.map((p) => p.id));
+        const old = new Set(before.map((p) => p.id)), host = new URL(s.url).hostname;
         let fresh = [], added = [];
         for (let k = 0; k < 6; k++) {
           added = ((await runCli(["list_pages"])).pages ?? []).filter((p) => !old.has(p.id));
-          fresh = added.length === 1 ? added : added.filter((p) => domainOk(p.url, job.domain));
+          fresh = added.length === 1 ? added : added.filter((p) => domainOk(p.url, host) || (job.domain && domainOk(p.url, job.domain)));
           if (fresh.length === 1) break;
           await sleep(pageWaitMs);
         }
         if (fresh.length !== 1) throw new Error(`無法唯一確認新分頁（新分頁 ${added.length} 個、網域相符 ${fresh.length} 個）`);
         pageId = fresh[0].id;
         job.pages.push({ pageId, url: s.url, openedAt: new Date().toISOString() }); save(); audit(job, "page-registered", { pageId });
-        continue;
+        return;
       }
-      if (pageId == null || !isRegistered(job, pageId)) throw new Error(`第 ${i + 1} 步：沒有已登記的分頁（要先 open）`);
-      if (s.action === "wait") { await sleep(Math.min(Number(s.ms) || 1000, 30000)); continue; }
-      if (s.action === "close") { await runCli(["close_page", String(pageId)]); job.pages.find((p) => p.pageId === pageId).releasedAt = new Date().toISOString(); pageId = null; continue; }
-      // 每次動作前先確認分頁仍在白名單網域
-      const snap = await runCli(["take_snapshot", String(pageId)]);
-      const url = snap.snapshot?.url ?? "";
-      if (!domainOk(url, job.domain)) throw new Error(`分頁已離開白名單網域：${url.slice(0, 120)}`);
-      if (s.action === "snapshot") {
-        out.push({ step: i + 1, url, elements: flatten(snap.snapshot).filter((n) => n.id && (n.role || n.name)).slice(0, 400).map((n) => ({ uid: n.id, role: n.role, name: n.name, value: n.value, ...(n.url || n.href ? { url: n.url || n.href } : {}) })) });
-        continue;
+      if (pageId == null || !isRegistered(job, pageId)) throw new Error("沒有已登記的分頁（要先 open）");
+      const page = String(pageId);
+      if (s.action === "wait") {
+        const ms = Math.min(Number(s.ms) || (s.target ? 15000 : 1000), 60000);
+        if (!s.target) return sleep(ms);
+        for (const end = Date.now() + ms; ;) { // 等某個元素出現
+          if (findTarget(await snapshotOf(), { nth: 1, ...s.target }).uid) return;
+          if (Date.now() >= end) throw new Error(`等了 ${Math.round(ms / 1000)} 秒，「${s.target.name ?? s.target.nameContains ?? s.target.role}」沒有出現`);
+          await sleep(500);
+        }
       }
-      let uid = s.uid;
-      if (!uid) {
-        const t = findTarget(snap.snapshot, s.target);
-        if (t.error) throw new Error(`第 ${i + 1} 步：${t.error}`);
-        if (s.action === "click" && PURCHASE_RE.test(String(t.node.name || "")) && !ADD_TO_CART_OK.test(String(t.node.name || ""))) throw new Error(`第 ${i + 1} 步：平台不替使用者按購買／結帳／付款類按鈕（${t.node.name}）`);
-        uid = t.uid; audit(job, "target", { i, uid, role: t.node.role, name: t.node.name });
+      if (s.action === "close") { await runCli(["close_page", page]); job.pages.find((p) => p.pageId === pageId && !p.releasedAt).releasedAt = new Date().toISOString(); pageId = job.pages.filter((p) => !p.releasedAt).at(-1)?.pageId ?? null; return; }
+      if (s.action === "dialog") return runCli(["handle_dialog", page, s.answer, ...(s.text ? [`--promptText=${s.text}`] : [])]); // 對話框開著時讀不到頁面
+      if (s.action === "navigate") return runCli(["navigate_page", page, ...(s.to ? [`--type=${s.to}`] : ["--type=url", `--url=${s.url}`])]);
+      // 每次動作前先確認分頁還在可用的網址
+      const snap = await snapshotOf();
+      if (s.action === "snapshot") { out.push(view(i, snap, s)); return; }
+      if (s.action === "screenshot") {
+        const dir = path.join(resultsDir, job.id); fs.mkdirSync(dir, { recursive: true });
+        await runCli(["select_page", page, "--bringToFront"]); // 背景分頁截圖會一直卡住（實測），要先帶到前景
+        await runCli(["take_screenshot", page, "--format=png", `--filePath=${path.join(dir, `shot-${i + 1}.png`)}`, ...(s.fullPage ? ["--fullPage"] : [])], 20000).catch((e) => { throw new Error(e.killed ? "截圖逾時（Chrome 視窗可能被最小化），請改用 snapshot" : e.message); });
+        const f = fs.readdirSync(dir).find((x) => x.startsWith(`shot-${i + 1}.`)); if (!f) throw new Error("截圖沒有存成檔案");
+        files.push(path.join(dir, f)); return;
       }
-      if (s.action === "click") { const nm = String(flatten(snap.snapshot).find((n) => n.id === uid)?.name || ""); if (PURCHASE_RE.test(nm) && !ADD_TO_CART_OK.test(nm)) throw new Error(`第 ${i + 1} 步：平台不替使用者按購買／結帳／付款類按鈕（${nm}）`); }
-      if (s.action === "press") {
-        const no = pressRefusal(snap.snapshot, uid); if (no) throw new Error(`第 ${i + 1} 步：${no}`);
-        await runCli(["click", String(pageId), String(uid)]); // 先讓欄位取得焦點，Enter 才會送到它
-        await runCli(["press_key", String(pageId), "Enter"]);
-        continue;
+      const el = s.uid || s.target ? pick(snap, s.uid, s.target) : null;
+      if (el) audit(job, "target", { i, uid: el.uid, role: el.node.role, name: el.node.name });
+      const no = stepRefusal(s, snap, el?.node); if (no) throw new Error(no);
+      if (s.action === "click") return act(i, ["click", page, String(el.uid), ...(s.double ? ["--dblClick"] : [])], /^https:/.test(el.node.url || el.node.href || "") ? el.node.url || el.node.href : null);
+      if (s.action === "clickAt") return act(i, ["click_at", page, String(s.x), String(s.y), ...(s.double ? ["--dblClick"] : [])]);
+      if (s.action === "hover") return runCli(["hover", page, String(el.uid)]);
+      if (s.action === "drag") return runCli(["drag", page, String(el.uid), String(pick(snap, s.toUid, s.toTarget).uid)]);
+      if (s.action === "fill") return runCli(["fill", page, String(el.uid), String(s.value ?? "")]);
+      if (s.action === "upload") { for (const f of s.files) { const bad = uploadRefusal(f, dataDir); if (bad) throw new Error(bad); } audit(job, "upload", { i, files: s.files }); return runCli(["upload_file", page, String(el.uid), ...s.files]); }
+      if (el && stepRefusal({ action: "click" }, snap, el.node)) throw new Error("不能為了按鍵去點這個元素"); // press／type 指定了欄位：先點一下取得焦點
+      if (el) await runCli(["click", page, String(el.uid)]);
+      if (s.action === "press") return act(i, ["press_key", page, s.key]);
+      if (s.action === "type") return runCli(["type_text", page, s.text]);
+    };
+    for (const [i, s] of job.steps.entries()) {
+      audit(job, "step", { i, action: s.action, url: s.url, uid: s.uid });
+      job.currentPage = pageId;
+      try { await run(i, s); }
+      catch (e) {
+        // 失敗時附上當下看到的頁面，發起的對話才知道下一步怎麼改
+        if (pageId != null && isRegistered(job, pageId) && s.action !== "snapshot") { try { out.push({ ...view(i, await snapshotOf()), failed: true }); } catch {} }
+        throw new Error(`第 ${i + 1} 步：${e.message}`);
       }
-      if (s.action === "click") await runCli(["click", String(pageId), String(uid)]);
-      else if (s.action === "fill") await runCli(["fill", String(pageId), String(uid), String(s.value ?? "")]);
+      job.currentPage = pageId;
     }
-    job.result = { snapshots: out };
     job.status = "done";
   }
 

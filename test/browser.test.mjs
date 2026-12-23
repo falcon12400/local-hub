@@ -16,6 +16,7 @@ const mk = (over = {}) => {
     if (args[0] === "list_pages") return { pages: pages.map((p) => (p.id === 2 && blankFor > 0 ? (blankFor--, { ...p, url: "about:blank" }) : { ...p })) };
     if (args[0] === "new_page") { pages.push({ id: 2, url: args[1] }); return {}; }
     if (args[0] === "close_page") { pages = pages.filter((p) => String(p.id) !== args[1]); return {}; }
+    if (over.cli) { const r = over.cli(args, pages); if (r) return r; }
     if (args[0] === "take_snapshot") return { snapshot: { url: over.snapUrl || "https://example.com/a", role: "root", children: over.children || [{ id: "1_1", role: "button", name: "OK" }] } };
     return {};
   };
@@ -66,16 +67,16 @@ test("拒絕：http、不允許的動作、網址離開指定網域、沒有 own
   const { svc } = mk();
   assert.equal(svc.submit({ owner: "o", domain: "example.com", steps: [{ action: "open", url: "http://example.com" }] }).code, 400);
   assert.equal(svc.submit({ owner: "o", domain: "example.com", steps: [{ action: "evaluate_script" }] }).code, 400);
-  assert.equal(svc.submit({ owner: "o", domain: "example.com", steps: [{ action: "open", url: "https://evil.com" }] }).code, 400);
+  assert.equal(svc.submit({ owner: "o", domain: "example.com", stayOnDomain: true, steps: [{ action: "open", url: "https://evil.com" }] }).code, 400);
   assert.equal(svc.submit({ domain: "example.com", steps: [] }).code, 400);
 });
 
-test("分頁導向別的網域 → 失敗並釋放", async () => {
+test("stayOnDomain：分頁導向別的網域 → 失敗並釋放（預設可跨網域）", async () => {
   const { svc } = mk({ snapUrl: "https://other.com/" });
-  const r = svc.submit({ owner: "o", domain: "example.com", steps: [{ action: "open", url: "https://example.com" }, { action: "snapshot" }] });
+  const r = svc.submit({ owner: "o", stayOnDomain: true, domain: "example.com", steps: [{ action: "open", url: "https://example.com" }, { action: "snapshot" }] });
   await svc.idle();
   assert.equal(svc.get(r.body.jobId).status, "failed");
-  assert.match(svc.get(r.body.jobId).reason, /離開/);
+  assert.match(svc.get(r.body.jobId).reason, /不可用的網址/);
 });
 
 test("一次一個、依序處理；排隊中可取消", async () => {
@@ -226,18 +227,65 @@ test("steps：click 用 target 找到 uid 再按", async () => {
   assert.ok(calls.some((c) => /^click \S+ 1_1$/.test(c)), calls.join("\n"));
 });
 
-test("steps：press 只能在搜尋框按 Enter；一般欄位、其他按鍵、有結帳按鈕的頁面都拒絕（#4673）", async () => {
-  const go = async (children, step) => { const m = mk({ children }); const r = m.svc.submit({ owner: "claude:x", domain: "example.com", steps: [{ action: "open", url: "https://example.com/a" }, step] }); if (r.code === 202) await m.svc.idle(); return { r, calls: m.calls, job: r.body.jobId && m.svc.get(r.body.jobId) }; };
-  const box = { id: "1_1", role: "combobox", name: "" }, press = { action: "press", key: "Enter", target: { role: "combobox", name: "" } };
-  const ok = await go([box], press);
-  assert.equal(ok.job.status, "done");
-  const i = ok.calls.indexOf("click 2 1_1"); assert.ok(i > 0 && ok.calls[i + 1] === "press_key 2 Enter", ok.calls.join("\n"));
-  const refused = [
-    await go([box, { id: "1_2", role: "button", name: "去結帳" }], press),
-    await go([{ id: "1_1", role: "textbox", name: "密碼" }], { ...press, target: { role: "textbox", name: "密碼" } }),
-    await go([{ id: "1_1", role: "textbox", name: "地址" }], { ...press, target: undefined, uid: "1_1" }),
-  ];
-  for (const x of refused) { assert.equal(x.job.status, "failed"); assert.ok(!x.calls.some((c) => /^(press_key|click)/.test(c)), x.calls.join("\n")); }
-  assert.equal((await go([box], { ...press, key: "Control+A" })).r.code, 400);
-  assert.equal((await go([box], { action: "press", key: "Enter" })).r.code, 400);
+const steps = async (over, list, extra = {}) => { const m = mk(over); const r = m.svc.submit({ owner: "claude:x", steps: [{ action: "open", url: "https://example.com/a" }, ...list], ...extra }); if (r.code === 202) await m.svc.idle(); return { ...m, r, job: r.body.jobId && m.svc.get(r.body.jobId) }; };
+const el = (id, role, name) => ({ id, role, name });
+
+test("steps：按鍵、打字、拖曳、上傳、截圖以外的一般操作都可做；頁面有付款按鈕時 Enter 只限搜尋框（#4680）", async () => {
+  const a = await steps({ children: [el("1_1", "combobox", ""), el("1_2", "button", "A"), el("1_3", "button", "A")] }, [
+    { action: "press", key: "Enter", target: { role: "combobox", name: "" } }, { action: "press", key: "Control+A" }, { action: "type", text: "甲" },
+    { action: "hover", target: { role: "button", name: "A", nth: 2 } }, { action: "drag", uid: "1_2", toUid: "1_3" }, { action: "navigate", to: "reload" }, { action: "dialog", answer: "accept" }]);
+  assert.equal(a.job.status, "done", a.job.reason);
+  for (const c of ["press_key 2 Enter", "press_key 2 Control+A", "type_text 2 甲", "hover 2 1_3", "drag 2 1_2 1_3", "navigate_page 2 --type=reload", "handle_dialog 2 accept"]) assert.ok(a.calls.includes(c), c);
+  const pay = [el("1_1", "combobox", ""), el("1_2", "button", "去結帳"), el("1_3", "searchbox", "搜尋")];
+  for (const s of [{ action: "press", key: "Enter" }, { action: "press", key: "Space" }, { action: "type", text: "a\n" }, { action: "clickAt", x: 1, y: 2 }, { action: "press", key: "Enter", uid: "1_1" }, { action: "press", key: "Enter", uid: "1_2" }, { action: "click", uid: "1_2" }]) {
+    const x = await steps({ children: pay }, [s]);
+    assert.equal(x.job.status, "failed", JSON.stringify(s)); assert.ok(!x.calls.some((c) => /^(press_key|type_text|click)/.test(c)), x.calls.join("\n"));
+    assert.equal(x.job.result.snapshots.at(-1).failed, true, "失敗時附上當下頁面");
+  }
+  assert.equal((await steps({ children: pay }, [{ action: "press", key: "Enter", uid: "1_3" }, { action: "press", key: "PageDown" }])).job.status, "done");
+});
+
+test("steps：結帳頁只能看和填，不按任何按鈕；「購買紀錄」這種看資料的可以按（#4683）", async () => {
+  const c = [el("1_1", "button", "確定"), el("1_2", "textbox", "地址"), el("1_3", "link", "購買紀錄")];
+  const x = await steps({ children: c, snapUrl: "https://shop.example.com/checkout/2" }, [{ action: "fill", uid: "1_2", value: "x" }, { action: "click", uid: "1_1" }]);
+  assert.equal(x.job.status, "failed"); assert.match(x.job.reason, /第 3 步.*結帳／付款頁/); assert.ok(x.calls.includes("fill 2 1_2 x"));
+  assert.equal((await steps({ children: c }, [{ action: "click", uid: "1_3" }])).job.status, "done");
+});
+
+test("steps：keepOpen 留著分頁，同一對話用 continueJobId 接著做；別的對話不行；結束後關掉", async () => {
+  const m = await steps({}, [{ action: "snapshot" }], { keepOpen: true });
+  assert.ok(m.job.pageKeptUntil); assert.ok(!m.calls.some((c) => c.startsWith("close_page")));
+  assert.equal(m.svc.submit({ owner: "claude:y", continueJobId: m.job.jobId, steps: [{ action: "snapshot" }] }).code, 400);
+  const r = m.svc.submit({ owner: "claude:x", continueJobId: m.job.jobId, steps: [{ action: "click", uid: "1_1" }] });
+  assert.equal(r.code, 202); await m.svc.idle();
+  assert.equal(m.svc.get(r.body.jobId).status, "done"); assert.ok(m.calls.includes("click 2 1_1") && m.calls.includes("close_page 2"));
+  assert.equal(m.calls.filter((c) => c.startsWith("new_page")).length, 1);
+  assert.equal(m.svc.submit({ owner: "claude:x", continueJobId: m.job.jobId, steps: [{ action: "snapshot" }] }).code, 400, "已接手過的不能再接");
+});
+
+test("steps：點擊跳出的新分頁會接手操作，結束時一起關；不動使用者的分頁", async () => {
+  const m = await steps({ cli: (a, pages) => (a[0] === "click" && a[1] === "2" ? (pages.push({ id: 7, url: "https://other.example/x" }), { openedPages: [{ id: 7, url: "https://other.example/x" }] }) : null) }, [{ action: "click", uid: "1_1" }, { action: "snapshot" }, { action: "close" }, { action: "snapshot" }]);
+  assert.equal(m.job.status, "done", m.job.reason);
+  const t = m.calls.filter((c) => /^(take_snapshot|close_page)/.test(c));
+  assert.deepEqual(t.slice(1), ["take_snapshot 7", "close_page 7", "take_snapshot 2", "close_page 2"]);
+});
+
+test("steps：上傳一般檔案可以；金鑰、密碼、平台資料夾與相對路徑拒絕", async () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), "hub-up-")), f = (n) => { const p = path.join(d, n); fs.writeFileSync(p, "x"); return p; };
+  const up = (files, over) => steps(over || {}, [{ action: "upload", uid: "1_1", files }]);
+  const good = f("景點.csv"), ok = await up([good]);
+  assert.equal(ok.job.status, "done"); assert.ok(ok.calls.includes(`upload_file 2 1_1 ${good}`));
+  for (const n of [".env", "relay.key", "id_rsa", "api_keys.txt", "密碼.txt", "app.sqlite"]) assert.equal((await up([f(n)])).r.code, 400, n);
+  assert.equal((await up(["a.csv"])).r.code, 400); assert.equal((await up([path.join(d, "沒有.csv")])).r.code, 400);
+  const m = mk(); assert.equal(m.svc.submit({ owner: "o", steps: [{ action: "open", url: "https://example.com" }, { action: "upload", uid: "1", files: [path.join(m.dir, "browser-config.json")] }] }).code, 400);
+});
+
+test("steps：連結在新分頁開啟時，網址與連結相同才接手；使用者同時自己開的分頁不碰", async () => {
+  const kids = [{ id: "1_1", role: "link", name: "開", url: "https://other.example/x" }];
+  const cli = (urls) => (a, pages) => { if (a[0] !== "click") return null; urls.forEach((url, i) => pages.push({ id: 7 + i, url })); return { message: "ok" }; };
+  const m = await steps({ children: kids, cli: cli(["https://mine.example/私人", "https://other.example/x"]) }, [{ action: "click", uid: "1_1" }, { action: "snapshot" }]);
+  assert.equal(m.job.status, "done", m.job.reason); assert.ok(m.calls.includes("take_snapshot 8") && m.calls.includes("close_page 8"));
+  assert.ok(!m.calls.some((c) => / 7$/.test(c)), "沒有碰使用者的分頁");
+  const n = await steps({ children: kids, cli: cli(["https://mine.example/私人"]) }, [{ action: "click", uid: "1_1" }, { action: "snapshot" }]);
+  assert.ok(!n.calls.some((c) => / 7$/.test(c)));
 });
