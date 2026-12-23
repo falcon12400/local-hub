@@ -20,7 +20,14 @@ function wakeUser(body) {
 // 平台加的開頭 → { role, source, relayId, text }
 // Claude Code 會把長的貼上內容包成 <pasted_content id="…">…</pasted_content id="…">：先拆掉，平台開頭才認得出來
 // （2026-12-23 #4622：沒拆時 relayId 是空的，App 對不上待送訊息，一直卡在畫面底下）
-export const unwrapPasted = (text) => { const m = String(text).match(/^\s*<pasted_content id="[^"]*">\r?\n?([\s\S]*?)\r?\n?<\/pasted_content id="[^"]*">\s*$/); return m ? m[1] : text; };
+// 長訊息常只有前約 900 字在外殼裡、後半接在外面（切在字中間），也可能前面有字或有好幾段（#4650）：成對的標籤都拿掉、前後直接接回。
+export const unwrapPasted = (text) => {
+  let s = String(text);
+  const ids = new Set([...s.matchAll(/<pasted_content id="([^"]*)">/g)].map((m) => m[1]).filter((id) => s.includes(`</pasted_content id="${id}">`)));
+  for (const id of ids) s = s.split(`<pasted_content id="${id}">`).map((p, k) => (k ? p.replace(/^\r?\n/, "") : p)).join("")
+    .split(`</pasted_content id="${id}">`).map((p, k, all) => { if (k) p = p.replace(/^(\r?\n){1,2}/, ""); return k < all.length - 1 ? p.replace(/\r?\n$/, "") : p; }).join("");
+  return ids.size ? s.trim() : text;
+};
 export function parseHead(text) {
   text = unwrapPasted(text);
   const m = text.match(HEAD_RE);
@@ -197,14 +204,15 @@ CREATE TABLE IF NOT EXISTS tl_meta (k TEXT PRIMARY KEY, v TEXT);`);
 
   // 一次性修補（2026-12-08）：舊索引裡黏在一起的訊息拆開。不整個重建（媒體與失敗狀態無法從紀錄重讀），
   // 拆出來的接在最後面，App 增量同步才拿得到，卡在最下面的待送訊息才會消掉。
-  if (!db.prepare("SELECT 1 FROM tl_meta WHERE k = 'pasted-repair'").get()) { // 舊資料補救：不升 TL_VERSION（升版會清空，Claude 舊訊息只剩這份）
-    for (const r of db.prepare("SELECT * FROM tl_items WHERE text LIKE '<pasted_content%'").all()) {
+  if (!db.prepare("SELECT 1 FROM tl_meta WHERE k = 'pasted-repair-2'").get()) { // 舊資料補救：不升 TL_VERSION（升版會清空，Claude 舊訊息只剩這份）
+    for (const r of db.prepare("SELECT * FROM tl_items WHERE role <> 'assistant' AND text LIKE '%<pasted_content id=%'").all()) {
       const h = parseHead(r.text);
       if (h.text === r.text) continue;
-      if (h.relayId != null && q.relaySeq.get(r.conv_id, h.relayId)) { db.prepare("UPDATE tl_items SET text = ? WHERE conv_id = ? AND seq = ?").run(h.text, r.conv_id, r.seq); continue; }
-      db.prepare("UPDATE tl_items SET role = ?, source = ?, relay_id = ?, text = ? WHERE conv_id = ? AND seq = ?").run(h.role, h.source, h.relayId, h.text, r.conv_id, r.seq);
+      const known = r.relay_id != null || h.relayId == null || q.relaySeq.get(r.conv_id, h.relayId); // 來源早就認出來（或本來就沒有）：只清文字
+      if (known) db.prepare("UPDATE tl_items SET text = ? WHERE conv_id = ? AND seq = ?").run(h.text, r.conv_id, r.seq);
+      else db.prepare("UPDATE tl_items SET role = ?, source = ?, relay_id = ?, text = ? WHERE conv_id = ? AND seq = ?").run(h.role, h.source, h.relayId, h.text, r.conv_id, r.seq);
     }
-    db.prepare("INSERT INTO tl_meta (k, v) VALUES ('pasted-repair', '1')").run();
+    db.prepare("INSERT INTO tl_meta (k, v) VALUES ('pasted-repair-2', '1')").run();
   }
   if (!db.prepare("SELECT 1 FROM tl_meta WHERE k = 'split-repair'").get()) {
     for (const r of db.prepare("SELECT * FROM tl_items WHERE relay_id IS NOT NULL AND role <> 'assistant' AND text LIKE '%[local-hub #%]【%'").all()) {

@@ -10,3 +10,11 @@ test("Claude Code 包成 pasted_content 的平台訊息：拆掉外殼後認得�
   assert.equal(a.role, "agent"); assert.equal(a.relayId, 12);
   assert.equal(parseHead("一般文字").text, "一般文字");
 });
+
+test("外殼只包住前半、後半在外面：接回完整一則，來源仍是代轉（#4650）", () => {
+  const h = parseHead('<pasted_content id="2a2f">\n[local-hub #4642]【程式代轉的通知｜來源：local-hub／agy:甲】 第一行 ⏎ 2026-12-\n</pasted_content id="2a2f">\n\n08 後半');
+  assert.deepEqual([h.role, h.relayId, h.text], ["agent", 4642, "第一行\n2026-12-08 後半"]);
+  const two = parseHead('[local-hub #7]【使用者本人經手機傳送】 前言\n<pasted_content id="a">\n甲\n</pasted_content id="a">\n\n乙<pasted_content id="b">\n丙\n</pasted_content id="b">');
+  assert.deepEqual([two.role, two.relayId, two.text], ["user", 7, "前言\n甲乙丙"]);
+  const lone = '在講 <pasted_content id="x"> 這個標籤'; assert.equal(parseHead(lone).text, lone, "沒有成對就不動");
+});
