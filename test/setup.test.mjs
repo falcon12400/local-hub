@@ -125,3 +125,15 @@ test("額度回報：沒有狀態列才加，移除時只拿掉自己加的", ()
   uninstall({ root, home });
   assert.equal(JSON.parse(fs.readFileSync(settings, "utf8")).statusLine.command, "mine");
 });
+
+test("掛勾與狀態列：以前指到 versions/ 舊版的改指家目錄，使用者自己寫的路徑不重複加", () => {
+  const root = temp(), home = temp(), settings = path.join(home, ".claude", "settings.json");
+  const old = (f) => ({ type: "command", command: `"node" "C:\\hub\\versions\\233225869702\\scripts\\${f}"` });
+  put(settings, JSON.stringify({ hooks: { Stop: [{ hooks: [old("claude-stop-hook.mjs")] }] }, statusLine: old("claude-statusline.mjs") }));
+  installStopHook({ root, home }); installStatusLine({ root, home });
+  let s = JSON.parse(fs.readFileSync(settings, "utf8"));
+  assert.equal(s.hooks.Stop.length, 1);
+  assert.ok(s.hooks.Stop[0].hooks[0].command.includes(root) && s.statusLine.command.includes(root));
+  put(settings, JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: 'node "D:/hub/scripts/claude-stop-hook.mjs"' }] }] } }));
+  assert.deepEqual(installStopHook({ root, home }), ["掛勾已經在了"]);
+});

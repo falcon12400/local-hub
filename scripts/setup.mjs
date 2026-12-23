@@ -11,12 +11,18 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { WIN, findClaudeSync, findCodexUnix, agyExePath, workRoot } from "../src/platform.mjs";
+import { WIN, claudeHomeDir, codexHomeDir, findClaudeSync, findCodexUnix, agyExePath, workRoot } from "../src/platform.mjs";
 import { homePaths } from "../src/paths.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SKILLS = ["local-hub-messaging", "ask-user-decision", "clickable-links"];
 const LABEL = "com.local-hub.server";
+// Claude／Codex 的設定資料夾可能用環境變數改過位置；測試傳別的 home 時照傳入的
+const claudeDir = (home) => (home === os.homedir() ? claudeHomeDir() : path.join(home, ".claude"));
+const codexDir = (home) => (home === os.homedir() ? codexHomeDir() : path.join(home, ".codex"));
+// 寫進別人設定的路徑要用平台家目錄，不用 versions/<id>（換版後會停在舊版）
+const stableRoot = (root) => { const h = homePaths(root).home; return fs.existsSync(path.join(h, "scripts", "claude-stop-hook.mjs")) ? h : root; };
+const inVersions = (command) => /[\\/]versions[\\/][0-9a-f]+[\\/]/.test(command || "");
 
 const readJson = (f, fallback) => { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch (e) { if (e.code === "ENOENT") return fallback; throw new Error(`${f} 讀不懂，請先修好：${e.message}`); } };
 const writeFile = (f, text) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, text); };
@@ -60,14 +66,14 @@ const loadManifest = (root) => ({ skills: [], stopHook: null, autostart: null, .
 
 export function installSkills({ root = ROOT, home = os.homedir() } = {}) {
   const m = loadManifest(root), done = [];
-  for (const base of [".claude", ".codex"]) {
-    if (!fs.existsSync(path.join(home, base))) continue;
+  for (const base of [claudeDir(home), codexDir(home)]) {
+    if (!fs.existsSync(base)) continue;
     for (const name of SKILLS) {
       const source = path.join(root, "skills", name, "SKILL.md");
       if (!fs.existsSync(source)) continue;
-      const target = path.join(home, base, "skills", name, "SKILL.md");
+      const target = path.join(base, "skills", name, "SKILL.md");
       if (fs.existsSync(target) && !m.skills.includes(target)) { done.push(`保留原有的 ${target}`); continue; }
-      writeFile(target, fs.readFileSync(source, "utf8").replaceAll("<local-hub>", root.replaceAll("\\", "/")));
+      writeFile(target, fs.readFileSync(source, "utf8").replaceAll("<local-hub>", stableRoot(root).replaceAll("\\", "/")));
       if (!m.skills.includes(target)) m.skills.push(target);
       done.push(`裝好 ${target}`);
     }
@@ -77,12 +83,14 @@ export function installSkills({ root = ROOT, home = os.homedir() } = {}) {
 }
 
 export function installStopHook({ root = ROOT, home = os.homedir() } = {}) {
-  const file = path.join(home, ".claude", "settings.json");
+  const file = path.join(claudeDir(home), "settings.json");
   const settings = readJson(file, {});
-  const command = `"${process.execPath}" "${path.join(root, "scripts", "claude-stop-hook.mjs")}"`;
+  const command = `"${process.execPath}" "${path.join(stableRoot(root), "scripts", "claude-stop-hook.mjs")}"`;
   const list = ((settings.hooks ||= {}).Stop ||= []);
-  if (list.some((g) => (g.hooks || []).some((h) => h.command === command))) return ["掛勾已經在了"];
-  list.push({ hooks: [{ type: "command", command }] });
+  const mine = list.flatMap((g) => g.hooks || []).filter((h) => String(h.command).includes("claude-stop-hook.mjs"));
+  if (mine.some((h) => !inVersions(h.command))) return ["掛勾已經在了"];
+  if (mine.length) mine[0].command = command; // 以前裝的指到某一版的資料夾：改指家目錄
+  else list.push({ hooks: [{ type: "command", command }] });
   writeJson(file, settings);
   writeJson(manifestFile(root), { ...loadManifest(root), stopHook: { file, command } });
   return [`掛勾加到 ${file}`];
@@ -90,10 +98,10 @@ export function installStopHook({ root = ROOT, home = os.homedir() } = {}) {
 
 // Claude 只在狀態列的資料裡給帳號額度；使用者原本有自己的狀態列就不動
 export function installStatusLine({ root = ROOT, home = os.homedir() } = {}) {
-  const file = path.join(home, ".claude", "settings.json");
+  const file = path.join(claudeDir(home), "settings.json");
   const settings = readJson(file, {});
-  const command = `"${process.execPath}" "${path.join(root, "scripts", "claude-statusline.mjs")}"`;
-  if (settings.statusLine) return [settings.statusLine.command === command ? "已經設定好了" : "你的 Claude 已有自己的狀態列，沒有更動"];
+  const command = `"${process.execPath}" "${path.join(stableRoot(root), "scripts", "claude-statusline.mjs")}"`;
+  if (settings.statusLine && !(String(settings.statusLine.command).includes("claude-statusline.mjs") && inVersions(settings.statusLine.command))) return [settings.statusLine.command === command ? "已經設定好了" : "你的 Claude 已有自己的狀態列，沒有更動"];
   writeJson(file, { ...settings, statusLine: { type: "command", command } });
   writeJson(manifestFile(root), { ...loadManifest(root), statusLine: { file, command } });
   return ["已加上。Claude 回覆過一次後，額度就會出現。"];
@@ -209,7 +217,7 @@ export function status({ root = ROOT } = {}) {
     remote: remoteState(),
     skills: m.skills.length > 0, stopHook: Boolean(m.stopHook), autostart: Boolean(m.autostart),
     steward: cfg.responseWatch?.stewards?.[0] || null,
-    statusLine: Boolean(readJson(path.join(os.homedir(), ".claude", "settings.json"), {}).statusLine),
+    statusLine: Boolean(readJson(path.join(claudeHomeDir(), "settings.json"), {}).statusLine),
     done: fs.existsSync(path.join(homePaths(root).data, "setup-done")),
     keepAwake: fs.existsSync(path.join(homePaths(root).data, "keep-awake")),
   };

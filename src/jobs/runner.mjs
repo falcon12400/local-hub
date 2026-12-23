@@ -74,7 +74,7 @@ export function createJobRunner({ dataDir, logsDir = path.join(dataDir, "..", "l
 
   function start({ owner, command, args = [], cwd, title, project, notify = true } = {}) {
     owner = String(owner || "").trim(); command = String(command || "").trim();
-    if (!/^(claude|codex|agy):[A-Za-z0-9_.-]{1,160}$/.test(owner)) throw new Error("owner 必須是 claude:、codex: 或 agy: 對話 ID");
+    if (!/^(claude|codex|agy):[^\u0000-\u001f"<>|\\/]{1,160}$/u.test(owner)) throw new Error("owner 必須是 claude:、codex: 或 agy: 對話 ID");
     if (!command || command.length > 500) throw new Error("需要可執行檔 command");
     if (!Array.isArray(args) || args.length > 80 || args.some((arg) => typeof arg !== "string" || arg.length > 8000)) throw new Error("args 必須是最多 80 個字串");
     if (!cwd || !path.isAbsolute(cwd) || !fs.existsSync(cwd) || !fs.statSync(cwd).isDirectory()) throw new Error("cwd 必須是存在的絕對資料夾");

@@ -20,7 +20,7 @@ export function createProjects({ dataDir }) {
   const mtimeOf = (f) => { try { return fs.statSync(f).mtimeMs; } catch { return 0; } };
   function load() {
     const mtime = mtimeOf(file), mm = mtimeOf(membersFile);
-    if (!mtime) return [];
+    if (!mtime && !mm) return []; // 只有平台建立的專案（沒有匯入檔）也要讀得到
     if (mtime !== cache.mtime || mm !== cache.mm) {
       let list = []; try { const j = JSON.parse(fs.readFileSync(file, "utf8").replace(/^\ufeff/, "")); list = Array.isArray(j.projects) ? j.projects : []; } catch {}
       const members = readMembers();

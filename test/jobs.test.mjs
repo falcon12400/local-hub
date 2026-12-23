@@ -80,3 +80,10 @@ test("查詢只讀記憶體：工作在跑時反覆查清單不會重寫 jobs.js
   assert.notEqual(fs.readFileSync(file, "utf8"), before, "flush 會把記憶體中的 lastSeenAt 寫出去");
   assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).jobs[0].state, "running");
 });
+
+test("owner：中文與含空白的對話名稱可用；路徑與控制字元仍拒絕", () => {
+  const src = fs.readFileSync(new URL("../src/jobs/runner.mjs", import.meta.url), "utf8");
+  const re = new RegExp(src.match(/if \(!\/(.+)\/u\.test\(owner\)\)/)[1], "u");
+  for (const ok of ["claude:本機整合平台", "claude:PC 對話", "codex:01a00000-0000-7000-8000-000000000001"]) assert.ok(re.test(ok), ok);
+  for (const bad of ["claude:", "x:甲", "claude:a/b", "claude:a\\b", "claude:a\nb", 'claude:"a"']) assert.ok(!re.test(bad), bad);
+});

@@ -165,7 +165,7 @@ else if (cmd === "dry-run") {
       const list = await (await fetch(`${base}?${q}`, { headers: H })).json();
       const hit = (list.items || list.jobs || []).filter((j) => j.title === arg("--title"));
       const stopped = [];
-      for (const j of hit) { const r = await fetch(`${base}/${encodeURIComponent(j.id)}/stop`, { method: "POST", headers: H, body: "{}" }); stopped.push({ id: j.id, ok: r.ok }); }
+      for (const j of hit) { const r = await fetch(`${base}/${encodeURIComponent(j.id)}/stop`, { method: "POST", headers: H, body: "{}" }); await r.text(); stopped.push({ id: j.id, ok: r.ok }); }
       response = new Response(JSON.stringify({ stopped }), { status: 200, headers: { "content-type": "application/json" } });
     }
     else if (sub === "stop") response = await fetch(`${base}/${encodeURIComponent(process.argv[4] || "")}/stop`, { method: "POST", headers: H, body: "{}" });
@@ -284,4 +284,6 @@ else if (cmd === "activity") {
 else if (cmd === "devices") out(await api("GET", "/api/app/devices"));
 else if (cmd === "revoke") out(await api("POST", `/api/app/devices/${encodeURIComponent(process.argv[3] || "")}/revoke`));
 else { console.log("未知指令：" + cmd); process.exitCode = 1; }
-process.exit();
+// 不直接 process.exit()：Windows 上剛做完幾次 fetch 就強制結束，Node 會當掉（libuv Assertion，退出碼不是 0，#4667）。
+// 讓它自然結束；真的還有東西開著（計時器等）才在半秒後強制結束。
+setTimeout(() => process.exit(), 500).unref();

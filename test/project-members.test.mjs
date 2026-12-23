@@ -45,3 +45,13 @@ test("codexCreateThread：thread/start 指定資料夾並取名", async () => {
   assert.deepEqual(r, { ok: true, threadId: "t-123" });
   assert.deepEqual(calls, [["thread/start", { cwd: "D:\\p" }], ["thread/name/set", { threadId: "t-123", name: "p-Codex" }]]);
 });
+
+test("全新安裝（沒有 projects.json）也能建立並讀到專案", async () => {
+  const [fs, os, path, { createProjects }] = await Promise.all([import("node:fs"), import("node:os"), import("node:path"), import("../src/app/projects.mjs")]);
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "hub-proj-new-"));
+  const p = createProjects({ dataDir });
+  assert.deepEqual(p.load(), []);
+  const r = p.createProject({ name: "第一個專案" });
+  assert.equal(r.code, 201); assert.equal(r.project.name, "第一個專案");
+  assert.equal(createProjects({ dataDir }).load().length, 1);
+});
