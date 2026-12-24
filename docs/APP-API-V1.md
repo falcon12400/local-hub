@@ -241,3 +241,7 @@ App 與網頁會把下列 Markdown 連結視為**平台內跳轉**，在同一�
 
 - 2026-12-21（使用者 #4186）專案成員：`GET /api/v1/projects` → `{items:[{id,name,lead,conversations}]}`；`POST /api/v1/projects/members {project, add?:[], remove?:[], lead?}`（X-Relay-Key）。變更存 `data/project-members.json`，覆蓋在匯入的 projects.json 之上；主對話＝清單第一個。CLI：`project list|join|leave|lead`，技能 `skills/project-conversations`。
 - 2026-12-21（使用者 #4213）建立專案：`POST /api/v1/projects/create {name, from, folder?, note?, group?, text?, providers?, useExisting?}` → `{project, folder, git:{ok, missing?, suggestion?}, conversations, errors}`；CLI `project create`。
+
+## 新版檢查（#4882）
+
+`GET /app/v1/platform-update` → `{ current, latest, available }`。平台每 6 小時在背景用 `git ls-remote` 看 GitHub 的正式版 tag；第一次呼叫可能還沒有結果。舊版平台沒有這個路徑。

@@ -83,6 +83,8 @@ class MainActivity : ComponentActivity() {
                         // Do not infer a user's manager from a personal conversation title.
                         onOpenManager = null,
                         links = s.links,
+                        platformUpdate = s.platformUpdate,
+                        onMenuOpen = { vm.refreshQuota() },
                         serverName = s.pairing?.serverName?.takeIf { it.isNotBlank() } ?: s.pairing?.baseUrl,
                         onOpenServers = { vm.openServerPicker(true) },
                         onOpenMaintenance = { vm.openMaintenanceConsole(true) },

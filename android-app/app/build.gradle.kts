@@ -20,8 +20,8 @@ android {
         applicationId = "com.localhub.app"
         minSdk = 30
         targetSdk = 37
-        versionCode = 125
-        versionName = "0.28.23"
+        versionCode = 126
+        versionName = "0.28.24"
     }
 
     buildTypes {

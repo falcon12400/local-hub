@@ -207,6 +207,8 @@ data class UiState(
     val maintenanceBusy: Boolean = false,
     /** 常用網頁（☰ 選單） */
     val links: List<HubLink> = emptyList(),
+    /** GitHub 上的新版版號；null＝沒有（☰ 目錄的小泡泡） */
+    val platformUpdate: String? = null,
     /** 設定頁（不常用的功能） */
     val settingsOpen: Boolean = false,
     /** App-private message history available for offline-first conversation opening. */
@@ -1593,6 +1595,8 @@ class HubViewModel(app: Application, private val savedState: SavedStateHandle) :
                 val q = io { a.quota() }
                 _state.update { it.copy(quota = q) }
                 runCatching { io { a.links() } }.getOrNull()?.let { l -> _state.update { it.copy(links = l) } }
+                val newVersion = io { a.platformUpdate() }
+                _state.update { it.copy(platformUpdate = newVersion) }
             } catch (e: Throwable) { if (e is HubException && e.isAuth) fail(e) }
         }
     }

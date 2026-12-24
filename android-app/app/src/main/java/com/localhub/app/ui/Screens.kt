@@ -1536,12 +1536,26 @@ fun HubMenu(
     onOpenServers: (() -> Unit)? = null,
     onOpenMaintenance: (() -> Unit)? = null,
     onOpenPlatform: (() -> Unit)? = null,
+    platformUpdate: String? = null,
+    onMenuOpen: () -> Unit = {},
 ) {
     var open by remember { mutableStateOf(false) }
     val uri = androidx.compose.ui.platform.LocalUriHandler.current
     Box {
-        TextButton(onClick = { open = true }) { Text("☰", style = MaterialTheme.typography.titleLarge) }
+        TextButton(onClick = { open = true; onMenuOpen() }) { Text("☰", style = MaterialTheme.typography.titleLarge) }
         androidx.compose.material3.DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            platformUpdate?.let { version ->
+                Text(
+                    "有新版 $version",
+                    color = MaterialTheme.colorScheme.onError,
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier
+                        .padding(horizontal = 12.dp, vertical = 2.dp)
+                        .background(MaterialTheme.colorScheme.error, androidx.compose.foundation.shape.RoundedCornerShape(50))
+                        .clickable(enabled = onOpenPlatform != null) { open = false; onOpenPlatform?.invoke() }
+                        .padding(horizontal = 8.dp, vertical = 2.dp),
+                )
+            }
             MenuSection("系統")
             if (onOpenServers != null) androidx.compose.material3.DropdownMenuItem(
                 text = { Text("● ${serverName ?: "平台"}") },

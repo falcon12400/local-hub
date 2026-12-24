@@ -340,6 +340,11 @@ class HubApi(baseUrl: String, private val token: String?, private val requestObs
     fun commentIssue(id: Long, text: String) { request("POST", "/app/v1/issues/$id/comment", JSONObject().put("text", text)) }
     fun updateIssue(id: Long, status: String) { request("POST", "/app/v1/issues/$id", JSONObject().put("status", status)) }
 
+    /** GitHub 上有比平台新的版本時回傳版號，否則 null（舊版平台沒有這個路徑也是 null） */
+    fun platformUpdate(): String? = runCatching {
+        request("GET", "/app/v1/platform-update").second?.takeIf { it.optBoolean("available") }?.optString("latest")
+    }.getOrNull()
+
     fun links(): List<HubLink> {
         val a = (request("GET", "/app/v1/links").second ?: JSONObject()).optJSONArray("items") ?: return emptyList()
         return List(a.length()) { a.getJSONObject(it).let { o -> HubLink(o.getString("title"), o.getString("url"), o.optStringOrNull("note")) } }

@@ -47,7 +47,8 @@ import { classifyScreen, canConfirmScreen, dialogOptions } from "./screen-classi
 import { createIncidentReview, NEEDS_HUMAN } from "./incident-review.mjs";
 import { findClaudeExe, peekClaudeScreen } from "../relay/deliver.mjs";
 import { codexHomeDir, availableMemoryMB } from "../platform.mjs";
-import { hubCliPath } from "../paths.mjs";
+import { hubCliPath, homePaths } from "../paths.mjs";
+import { createUpdateCheck } from "./update-check.mjs";
 
 const sha = (s) => crypto.createHash("sha256").update(s).digest("hex");
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // 去掉易混淆的 0/O、1/I
@@ -99,6 +100,7 @@ export function isExecRollout(file, cache = new Map()) {
 }
 
 export function createAppApi({ dataDir, apiV1, conversations, convState, jobs = null, now = () => Date.now(), codexRateLimits = rateLimits, memFreeMB = availableMemoryMB, hostContext = null, plugins = null }) {
+  const updateCheck = createUpdateCheck({ home: homePaths().home }); // GitHub 有無新版（#4882）
   let platformOps = null; // 由 server 設定：平台資訊、重啟（App 平台頁用）
   const configFile = path.join(dataDir, "app-config.json");
   function config() {
@@ -1007,6 +1009,7 @@ ${part}`, "local-hub 代轉回覆");
       }
 
       if (req.method === "GET" && p === "/app/v1/quota") return send(res, 200, await quota());
+      if (req.method === "GET" && p === "/app/v1/platform-update") { const { current, latest, available } = updateCheck(); return send(res, 200, { current, latest, available }); }
       // 手機只能停止平台已登記、且能對應到既有對話的工作；不能藉此執行任意命令。
       { const jm = p.match(/^\/app\/v1\/jobs\/([^/]+)\/stop$/); if (req.method === "POST" && jm) {
         const id = decodeURIComponent(jm[1]); const job = jobs?.get?.(id);

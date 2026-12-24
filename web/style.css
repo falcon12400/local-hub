@@ -224,6 +224,7 @@ body.offline .chat-title .muted { color: var(--red); }
 @media (max-width: 760px) { .side-head { padding-right: 64px; } }
 .menu-head { display: flex; justify-content: space-between; align-items: center; }
 .menu-head h2 { margin: 0; }
+.update-pill { font-size: 11px; font-weight: 600; vertical-align: middle; padding: 1px 8px; border: 0; border-radius: 999px; background: var(--red); color: #fff; cursor: pointer; }
 .menu-row { display: flex; flex-direction: column; align-items: flex-start; width: 100%; text-align: left; padding: 10px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: inherit; text-decoration: none; font-weight: 600; cursor: pointer; }
 .menu-row:hover { border-color: var(--muted); }
 .menu-row span { font-weight: 400; font-size: 12.5px; color: var(--muted); }

@@ -1429,8 +1429,19 @@ function quotaBar(label, remaining, resetsAt) {
 }
 const quotaCard = (name, ...kids) => el("div", { class: "quota-card" }, el("b", {}, name), ...kids);
 const usedLeft = (w) => (w && w.usedPercent != null ? 100 - w.usedPercent : null);
+// GitHub 上有新版時，目錄標題旁放一個小泡泡（#4882）；平台每 6 小時查一次
+async function refreshUpdatePill() {
+  const pill = $("#update-pill"); if (!pill) return;
+  try {
+    const u = (await api("GET", "/app/v1/platform-update")).body;
+    pill.classList.toggle("hidden", !u.available);
+    if (u.available) pill.textContent = `有新版 ${u.latest}`;
+  } catch {} // 舊版平台沒有這個路徑
+}
+$("#update-pill")?.addEventListener("click", () => { $("#menu-dialog").close(); $("#platform-admin-open").click(); });
 $("#menu-btn").addEventListener("click", async () => {
   $("#menu-dialog").showModal();
+  refreshUpdatePill();
   renderPlatforms();
   renderThemeToggle();
   refreshSteward();
@@ -1577,6 +1588,7 @@ function start() {
   }).catch(() => renderPlatforms());
   setTab(S.tab);
   refreshConversations(); refreshProjects(); refreshNotifications(); refreshSteward();
+  refreshUpdatePill(); // 先叫平台查一次，開目錄時就有結果
   timers.forEach(clearInterval);
   timers = [
     setInterval(() => {
