@@ -86,7 +86,7 @@ export function createPlugins({ dataDir, safeMode = false, catalogDir = null }) 
     const base = { id, dir, state: "disabled", error: null };
     if (!v.ok) return { ...base, name: id, state: "broken", error: v.error };
     const m = v.manifest, provides = m.provides || {};
-    const out = { ...base, name: m.name, version: m.version || null, description: m.description || "", source: m.source || null, permissions: Array.isArray(m.permissions) ? m.permissions.map(String) : [],
+    const out = { ...base, computerOnly: m.enableOnComputerOnly === true, name: m.name, version: m.version || null, description: m.description || "", source: m.source || null, permissions: Array.isArray(m.permissions) ? m.permissions.map(String) : [],
       provides: Object.fromEntries(Object.keys(provides).map((k) => [k, Array.isArray(provides[k]) ? provides[k].length : 1])),
       notYetWorking: Object.keys(provides).filter((k) => !SUPPORTED.includes(k)), hash: v.hash.slice(0, 12), files: v.files,
       links: (provides.links || []).map((l) => ({ title: l.title, url: l.url, localUrl: l.localUrl || null, note: l.note || null })),

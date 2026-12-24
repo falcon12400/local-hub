@@ -1060,6 +1060,7 @@ ${part}`, "local-hub 代轉回覆");
         if (pm && req.method === "POST") {
           if (!plugins) return err(res, 503, "unavailable", "這個平台沒有外掛功能");
           const b = await readBody(req).catch(() => ({})), id = String(b?.id || "");
+          if (pm[1] === "enable" && plugins.list().some((x) => x.id === id && x.computerOnly)) return send(res, 400, { ok: false, message: "這個插件風險高，只能在電腦的平台設定頁啟用" });
           const r = pm[1] === "install" ? plugins.installOfficial(String(b?.official || "")) : pm[1] === "enable" ? plugins.enable(id, b?.hash) : pm[1] === "disable" ? plugins.disable(id) : pm[1] === "remove" ? plugins.remove(id) : plugins.disableAll();
           return send(res, r.ok ? 200 : 400, r);
         } }

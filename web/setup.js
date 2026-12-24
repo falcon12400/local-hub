@@ -85,7 +85,7 @@ function pluginsItem() {
     const body = el("details", {}, el("summary", { class: "hint" }, "看內容（啟用前請先看）"), el("div", { class: "hint" },
       p.error ? el("div", { class: "todo" }, p.error) : null,
       el("div", {}, `版本 ${p.version || "?"}　識別碼 ${p.hash || "?"}${p.source ? "　來源 " + p.source : ""}`),
-      p.permissions?.length ? el("div", {}, "它宣告會做：" + p.permissions.join("、")) : el("div", {}, "沒有宣告特別權限"),
+      p.permissions?.length ? el("div", {}, "它宣告會做：", el("ul", {}, ...p.permissions.map((x) => el("li", {}, x)))) : el("div", {}, "沒有宣告特別權限"),
       p.notYetWorking?.length ? el("div", { class: "todo" }, "這一版還不會作用的項目：" + p.notYetWorking.join("、")) : null,
       p.jobs?.length ? el("div", { class: "todo" }, "會在電腦上執行程式：" + p.jobs.map((j) => `${j.run}（每 ${j.everySec} 秒）`).join("、")) : null,
       p.capabilities?.length ? el("div", {}, "要用平台的能力：" + p.capabilities.join("、")) : null,
@@ -93,7 +93,7 @@ function pluginsItem() {
       p.files?.length ? el("div", {}, "檔案：" + p.files.join("、")) : null));
     const buttons = el("div", {});
     if (p.state === "enabled") buttons.append(el("button", { type: "button", onclick: (e) => run("/api/setup/plugins/disable", { id: p.id }, e.currentTarget) }, "停用"));
-    else if (p.state !== "broken") buttons.append(el("button", { type: "button", onclick: (e) => { if (confirm(`啟用「${p.name}」？\n它會新增 ${p.links?.length || 0} 個連結到「我的工具」${p.jobs?.length ? `，並在這台電腦上定時執行 ${p.jobs.length} 個程式` : ""}。請確認你看過內容。`)) run("/api/setup/plugins/enable", { id: p.id, hash: p.hash }, e.currentTarget); } }, "啟用"));
+    else if (p.state !== "broken") buttons.append(el("button", { type: "button", onclick: (e) => { if (confirm(`啟用「${p.name}」？\n${p.computerOnly ? `\n高風險，啟用前請確認每一項：\n${p.permissions.join("\n")}\n\n` : ""}它會新增 ${p.links?.length || 0} 個連結到「我的工具」${p.jobs?.length ? `，並在這台電腦上定時執行 ${p.jobs.length} 個程式` : ""}。請確認你看過內容。`)) run("/api/setup/plugins/enable", { id: p.id, hash: p.hash }, e.currentTarget); } }, "啟用"));
     buttons.append(" ", el("button", { type: "button", onclick: (e) => { if (confirm(`移除「${p.name}」？它提供的連結都會撤掉，資料夾會刪除。`)) run("/api/setup/plugins/remove", { id: p.id }, e.currentTarget); } }, "移除"));
     return el("div", { class: "item" }, el("div", {}, el("div", {}, `${p.name}　`, el("span", { class: cls }, label)), el("div", { class: "hint" }, p.description || ""), body), buttons);
   };
