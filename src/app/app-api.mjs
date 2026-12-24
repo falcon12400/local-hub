@@ -103,9 +103,24 @@ export function createAppApi({ dataDir, apiV1, conversations, convState, jobs = 
   const updateCheck = createUpdateCheck({ home: homePaths().home }); // GitHub 有無新版（#4882）
   let platformOps = null; // 由 server 設定：平台資訊、重啟（App 平台頁用）
   const configFile = path.join(dataDir, "app-config.json");
+  // 設定檔讀壞（例如手改多打逗號）時：沿用上一份讀得到的內容，而且絕不寫回，避免用預設值蓋掉使用者的設定。
+  const goodFile = `${configFile}.good`;
+  let lastGood = null, broken = false;
+  const parseConfig = (f) => JSON.parse(fs.readFileSync(f, "utf8").replace(/^\uFEFF/, ""));
+  function saveFile(file, c) { const tmp = `${file}.${process.pid}.tmp`; fs.writeFileSync(tmp, JSON.stringify(c, null, 2)); fs.renameSync(tmp, file); }
+  const saveConfig = (c) => { if (!broken) saveFile(configFile, c); };
   function config() {
     let c = {};
-    try { c = JSON.parse(fs.readFileSync(configFile, "utf8").replace(/^﻿/, "")); } catch {}
+    try {
+      c = parseConfig(configFile); broken = false;
+      const text = JSON.stringify(c);
+      if (text !== lastGood) { lastGood = text; try { saveFile(goodFile, c); } catch {} }
+    } catch (e) {
+      const bad = e.code !== "ENOENT";
+      if (bad && !broken) console.error(`[設定] app-config.json 讀不懂，沿用上一份可用的內容，不會覆蓋原檔：${e.message}`);
+      broken = bad;
+      if (bad) { try { c = lastGood ? JSON.parse(lastGood) : parseConfig(goodFile); } catch {} }
+    }
     c.port ??= 8706;
     c.allowedLogins ??= [];
     c.codexThreads ??= [];
@@ -113,7 +128,7 @@ export function createAppApi({ dataDir, apiV1, conversations, convState, jobs = 
     c.pairingMinutes ??= 10;
     c.sendPerMinute ??= 30;
     c.uploadMaxMB ??= 25;
-    if (!fs.existsSync(configFile)) fs.writeFileSync(configFile, JSON.stringify(c, null, 2));
+    if (!fs.existsSync(configFile)) saveConfig(c);
     return c;
   }
   config();
@@ -149,7 +164,8 @@ CREATE INDEX IF NOT EXISTS media_artifacts_conv ON media_artifacts (conv_id, cre
   if (!db.prepare("PRAGMA table_info(app_uploads)").all().some((c) => c.name === "upload_id")) db.exec("ALTER TABLE app_uploads ADD COLUMN upload_id TEXT");
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS app_uploads_dedupe ON app_uploads (device_id, upload_id) WHERE upload_id IS NOT NULL");
   // serverId：這個平台的固定識別碼（隨機產生一次）。放進配對 QR 與 /info，App 配對前先確認 /info 的 serverId 和 QR 一致才送配對碼。
-  function serverId() { const c = config(); if (!c.serverId) { c.serverId = crypto.randomBytes(12).toString("hex"); fs.writeFileSync(configFile, JSON.stringify(c, null, 2)); } return c.serverId; }
+  let tempServerId = null; // 設定檔壞掉又沒有備份時，這次執行期間固定用同一個
+  function serverId() { const c = config(); if (!c.serverId) { c.serverId = broken ? (tempServerId ||= crypto.randomBytes(12).toString("hex")) : crypto.randomBytes(12).toString("hex"); saveConfig(c); } return c.serverId; }
   serverId();
   // serverName：給人看的平台名稱（手機／網頁同時連多個平台時用來區分，例如「Windows」「Mac」）。app-config.json 的 serverName 可改；沒設就用電腦名稱。
   const serverName = () => String(config().serverName || os.hostname() || "local-hub").trim().slice(0, 40);
@@ -866,12 +882,13 @@ ${part}`, "local-hub 代轉回覆");
     }
     if (typeof id !== "string" || !/^(claude|codex|agy):./.test(id)) return { error: "需要 id（claude:名稱、codex:<threadId>、agy:<id>）或 create:true" };
     const cfg = config();
+    if (broken) return { error: "app-config.json 讀不懂，請先修好再設定" };
     const changed = cfg.responseWatch?.stewards?.[0] !== id;
     cfg.responseWatch = { ...cfg.responseWatch, stewards: [id] };
     const reviewer = cfg.incidentReview?.adminConversation;
     if (reviewer ? reviewer === cfg.stewardAssigned : !known("claude:本機整合平台")) cfg.incidentReview = { ...cfg.incidentReview, adminConversation: id };
     cfg.stewardAssigned = id;
-    fs.writeFileSync(configFile, JSON.stringify(cfg, null, 2));
+    saveConfig(cfg);
     if (changed && !create) { try { apiV1.sendMessage(id, { from: "local-hub", origin: "platform", wake: "auto", text: `📢【不用回覆平台】使用者把你設為這台電腦的管理員對話。平台發現其他對話的訊息沒送到或沒回應、又判斷不出原因時會傳給你：查看該對話，能處理就處理；需要使用者決定或操作時簡短告訴使用者。不要替使用者同意任何事，不要停止或刪除別的對話。做法見 ${path.resolve(dataDir, "..", "docs", "platform-admin", "RESPONSE-WATCH.md")}` }); } catch {} }
     return { ok: true, steward: id };
   }
