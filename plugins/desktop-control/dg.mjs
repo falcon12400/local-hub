@@ -89,7 +89,8 @@ if (!(await healthy())) {
   // 透過 wscript（ShellExecute，不繼承 handle）啟動，而不是直接 spawn node：
   // 直接 spawn 的話，常駐伺服器會繼承本程序的 stdout／stderr 管線；呼叫端（例如 dg-hidden.ps1 的 ReadToEnd）
   // 會一直等管線關閉，第一次叫起伺服器的那次呼叫就永遠卡住（2026-11-27 實測發現）。環境變數（含 DESKTOP_GATEWAY_PORT）照常傳下去。
-  const child = spawn("wscript.exe", [path.join(root, "scripts", "start-gateway.vbs")], { cwd: root, detached: true, stdio: "ignore", windowsHide: true, env: process.env });
+  const [cmd, cmdArgs] = process.platform === "win32" ? ["wscript.exe", [path.join(root, "scripts", "start-gateway.vbs")]] : [process.execPath, [path.join(root, "src", "http-server.mjs")]];
+  const child = spawn(cmd, cmdArgs, { cwd: root, detached: true, stdio: "ignore", windowsHide: true, env: process.env });
   child.unref();
   const deadline = Date.now() + 15000;
   while (!(await healthy())) { if (Date.now() > deadline) die("共用的 desktop-gateway 叫不起來，請看 logs\\http-server.log", 3); await new Promise((r) => setTimeout(r, 100)); }

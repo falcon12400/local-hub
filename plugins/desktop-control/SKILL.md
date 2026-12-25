@@ -10,5 +10,6 @@ description: 使用者要你看螢幕或操作這台 Windows 電腦上的程式�
 ```
 powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File <local-hub>\data\plugins\desktop-control\dg-hidden.ps1 help
 ```
+Mac 用 `node <local-hub>/data/plugins/desktop-control/dg.mjs help`。
 把 `help` 換成 `list_windows`、`capture_window windowId=…`、`read_ui_tree windowId=…`、`click …`、`type_text text="…"`、`press_keys keys=…`、`release_desktop`。
 3. 回應「插件沒有啟用」或「急停中」就停下來告訴使用者，不要自己啟用或解除。

@@ -2,8 +2,9 @@
   "id": "desktop-control",
   "apiVersion": 1,
   "name": "電腦操控（高風險）",
-  "version": "0.1.0",
-  "description": "讓這台電腦上的 AI 看螢幕、操作滑鼠和鍵盤（僅 Windows）。啟用後 AI 能做任何你坐在電腦前能做的事，包括傳訊息、刪檔案、下單付款，工具不會擋。預設停用，只能在電腦上啟用。啟用前請看下面的每一項風險。",
+  "version": "0.2.0",
+  "platforms": ["win32", "darwin"],
+  "description": "讓這台電腦上的 AI 看螢幕、操作滑鼠和鍵盤（Windows、Mac）。啟用後 AI 能做任何你坐在電腦前能做的事，包括傳訊息、刪檔案、下單付款，工具不會擋。預設停用，只能在電腦上啟用。啟用前請看下面的每一項風險。",
   "source": "官方（local-hub/plugins/desktop-control）",
   "enableOnComputerOnly": true,
   "permissions": [
@@ -15,7 +16,7 @@
     "【遠端觸發】你從手機傳給 AI 的訊息可能讓它在你不在電腦前時操作電腦",
     "【開關的限度】啟用開關只防誤用。本機任何程式（包含有終端機權限的 AI）有能力改開關或直接執行工具",
     "【系統行為】啟用後會在本機開一個服務（127.0.0.1:8714）並一直開著到電腦關機；停用後它還在但拒絕所有動作",
-    "【怎麼停】雙擊插件資料夾裡 scripts/stop-gateway.vbs 立刻急停，或在平台停用插件"
+    "【怎麼停】雙擊插件資料夾裡 scripts/stop-gateway.vbs（Mac 是 stop-gateway.command）立刻急停，或在平台停用插件"
   ],
   "provides": {}
 }

@@ -120,6 +120,7 @@ export function createPlugins({ dataDir, safeMode = false, catalogDir = null }) 
     if (!ids().includes(id)) return { ok: false, message: "沒有這個外掛" };
     const v = validate(path.join(pluginsDir, id));
     if (!v.ok) return { ok: false, message: `不能啟用：${v.error}` };
+    if (Array.isArray(v.manifest.platforms) && !v.manifest.platforms.includes(process.platform)) return { ok: false, message: "這個插件不支援這台電腦的系統，不能啟用" };
     if (hash && v.hash.slice(0, 12) !== String(hash)) return { ok: false, message: "你看到的內容和現在的不同，請重新整理再確認" };
     const s = load(); s.enabled[id] = { at: new Date().toISOString(), hash: v.hash, version: v.manifest.version || null }; save(s);
     return { ok: true, message: `已啟用「${v.manifest.name}」` };

@@ -5,6 +5,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { createDriver } from "./driver.mjs";
+import { createMacDriver } from "./driver-mac.mjs";
 import { createLease } from "./lease.mjs";
 import { blockedReason, dataDir as pluginData } from "./gate.mjs";
 
@@ -22,7 +23,7 @@ export function createGateway({ log = () => {} } = {}) {
   const leaseSeconds = Number(process.env.DESKTOP_GATEWAY_LEASE_SECONDS) || 60;
   const waitSeconds = Number(process.env.DESKTOP_GATEWAY_WAIT_SECONDS) || 30;
   const lease = createLease({ file: path.join(dataDir, "desktop-lease.json"), ttlMs: leaseSeconds * 1000, waitMs: waitSeconds * 1000 });
-  const driver = createDriver({ log });
+  const driver = process.platform === "darwin" ? createMacDriver() : createDriver({ log });
 
   // ---------- 金鑰 ----------
   function loadKeys() { try { return JSON.parse(fs.readFileSync(path.join(dataDir, "keys.json"), "utf8")); } catch { return {}; } }
@@ -83,7 +84,7 @@ export function createGateway({ log = () => {} } = {}) {
     { name: "scroll", description: `在 x、y（螢幕座標，或加 windowId 為視窗內座標）捲動滾輪。clicks：正數往上、負數往下。${QUEUE}`, inputSchema: { type: "object", properties: { x: { type: "number" }, y: { type: "number" }, clicks: { type: "number" }, windowId: { type: "number" } }, required: ["x", "y", "clicks"] } },
     { name: "drag", description: `按住左鍵從 (x1,y1) 拖到 (x2,y2)（螢幕座標，或加 windowId 為視窗內座標）。${QUEUE}`, inputSchema: { type: "object", properties: { x1: { type: "number" }, y1: { type: "number" }, x2: { type: "number" }, y2: { type: "number" }, windowId: { type: "number" } }, required: ["x1", "y1", "x2", "y2"] } },
     { name: "type_text", description: `輸入文字（Unicode，不經剪貼簿；打字期間暫時關閉輸入法；\\n 會按 Enter）。有 windowId 會先切到那個視窗，沒有就打在目前前景視窗。${QUEUE}`, inputSchema: { type: "object", properties: { text: { type: "string" }, windowId: { type: "number" } }, required: ["text"] } },
-    { name: "press_keys", description: `按鍵或組合鍵，例如 enter、ctrl+s、alt+tab、win+d。有 windowId 會先切到那個視窗。${QUEUE}`, inputSchema: { type: "object", properties: { keys: { type: "string" }, windowId: { type: "number" } }, required: ["keys"] } },
+    { name: "press_keys", description: `按鍵或組合鍵，例如 enter、ctrl+s、alt+tab、win+d（Mac 用 cmd+s、cmd+tab）。有 windowId 會先切到那個視窗。${QUEUE}`, inputSchema: { type: "object", properties: { keys: { type: "string" }, windowId: { type: "number" } }, required: ["keys"] } },
     { name: "window_state", description: "查一個視窗的狀態（不動滑鼠）：minimized、maximized、foreground（是否在最前面）、visible、位置大小。最小化時 x、y 會是 -32000。", inputSchema: { type: "object", properties: { windowId: { type: "number" } }, required: ["windowId"] } },
     { name: "restore_window", description: `若最小化就還原；maximize=true 會最大化；foreground=true 會帶到最前面。不動滑鼠。帶不到前景（Windows 前景鎖）時回傳 foreground:false 與原因，視為失敗。回傳操作後的狀態。${QUEUE}`, inputSchema: { type: "object", properties: { windowId: { type: "number" }, foreground: { type: "boolean" }, maximize: { type: "boolean" } }, required: ["windowId"] } },
     { name: "release_desktop", description: "做完後歸還借用的電腦，讓其他 AI 可以操作。", inputSchema: { type: "object", properties: {} } },
