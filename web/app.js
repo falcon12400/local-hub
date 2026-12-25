@@ -240,10 +240,12 @@ let projectsRefreshRequest = null;
 // 若很久仍找不到，保留它只會造成每次輪詢重繪一個幽靈泡泡；真正紀錄仍在平台端。
 const DELIVERED_GHOST_TTL_MS = 15 * 60 * 1000;
 function prunePending(seenRelayIds = new Set()) {
+  // 對帳可能晚於正式訊息才補到 messageId（平台卡住、回應遺失時），所以每次都要跟畫面上已有的紀錄比。
+  const shown = new Set([...seenRelayIds, ...[...S.msgs.values()].flatMap((m) => m.items.map((x) => x.relayMessageId).filter(Boolean))]);
   const now = Date.now();
   const before = S.pending.length;
   S.pending = S.pending.filter((p) => {
-    if (p.messageId && seenRelayIds.has(p.messageId)) return false;
+    if (p.messageId && shown.has(p.messageId)) return false;
     if (p.state !== "delivered" || !p.messageId) return true;
     const deliveredAt = Date.parse(p.deliveredAt || p.createdAt || "");
     return !Number.isFinite(deliveredAt) || now - deliveredAt < DELIVERED_GHOST_TTL_MS;
