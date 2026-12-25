@@ -28,7 +28,7 @@ object Updater {
      * 同步呼叫（IO 執行緒）。onProgress(已下載, 總數)
      * 斷線會自動重試（最多 6 次），並從已下載的位置續傳（平台支援 Range；If-Range 確保是同一版，換版就從頭下載）。
      */
-    fun download(baseUrl: String, token: String, info: UpdateInfo, dest: File, onProgress: (Long, Long) -> Unit) {
+    fun download(baseUrl: String, token: String, info: UpdateInfo, dest: File, test: Boolean = false, onProgress: (Long, Long) -> Unit) {
         val tmp = File(dest.parentFile, "update.part")
         val tag = File(dest.parentFile, "update.part.sha")
         if (!tag.exists() || tag.readText() != info.sha256) { tmp.delete(); tag.writeText(info.sha256) }
@@ -36,7 +36,7 @@ object Updater {
         for (attempt in 0 until 6) {
             if (attempt > 0) Thread.sleep(3_000L * attempt)
             try {
-                downloadOnce(baseUrl, token, info, tmp, onProgress)
+                downloadOnce(baseUrl, token, info, tmp, test, onProgress)
                 lastError = null
                 break
             } catch (e: IOException) { lastError = e }
@@ -55,9 +55,9 @@ object Updater {
         tag.delete()
     }
 
-    private fun downloadOnce(baseUrl: String, token: String, info: UpdateInfo, tmp: File, onProgress: (Long, Long) -> Unit) {
+    private fun downloadOnce(baseUrl: String, token: String, info: UpdateInfo, tmp: File, test: Boolean, onProgress: (Long, Long) -> Unit) {
         val have = if (tmp.exists() && tmp.length() < info.size) tmp.length() else { tmp.delete(); 0L }
-        val conn = URL("${baseUrl.trimEnd('/')}/app/v1/app-update/apk").openConnection() as HttpURLConnection
+        val conn = URL("${baseUrl.trimEnd('/')}/app/v1/app-update/apk${if (test) "?channel=test" else ""}").openConnection() as HttpURLConnection
         try {
             conn.connectTimeout = 10_000
             conn.readTimeout = 30_000

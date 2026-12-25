@@ -20,13 +20,15 @@ android {
         applicationId = "com.localhub.app"
         minSdk = 30
         targetSdk = 37
-        versionCode = 126
-        versionName = "0.28.24"
+        versionCode = 127
+        versionName = "0.28.25"
     }
 
     buildTypes {
         debug {
             applicationIdSuffix = ".debug"
+            // 分支測試版：gradlew assembleDebug -PtestLabel=<名稱>；versionCode 保持和正式版相同，才能來回切換
+            providers.gradleProperty("testLabel").orNull?.let { versionNameSuffix = "-test.$it" }
         }
         release {
             optimization {

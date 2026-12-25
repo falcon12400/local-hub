@@ -134,9 +134,10 @@ export function createAppApi({ dataDir, apiV1, conversations, convState, jobs = 
   config();
   // App 更新：android-appdist 的 app.apk＋release.json（由 `node src/cli.mjs publish-apk` 發布）
   const updateDir = () => config().updateDir || path.join(path.dirname(dataDir), "android-app", "dist");
-  function release() {
+  // channel=test：分支打包的測試版（publish-apk --test 產生 test.json＋app-test.apk）
+  function release(channel) {
     try {
-      const meta = JSON.parse(fs.readFileSync(path.join(updateDir(), "release.json"), "utf8"));
+      const meta = JSON.parse(fs.readFileSync(path.join(updateDir(), channel === "test" ? "test.json" : "release.json"), "utf8"));
       // 每版一個檔名（app-<versionCode>.apk），手機正在下載舊版時也能發布新版；舊格式用 app.apk
       const apk = path.join(updateDir(), meta.file && path.basename(meta.file) === meta.file ? meta.file : "app.apk");
       const size = fs.statSync(apk).size;
@@ -1065,13 +1066,13 @@ ${part}`, "local-hub 代轉回覆");
           return send(res, r.ok ? 200 : 400, r);
         } }
       if (req.method === "GET" && p === "/app/v1/app-update") {
-        const r = release();
+        const r = release(url.searchParams.get("channel"));
         if (!r) return err(res, 404, "no-update", "平台上沒有發布的 App");
         const { versionCode, versionName, size, sha256, publishedAt, notes } = r.meta;
         return send(res, 200, { versionCode, versionName, size, sha256, publishedAt, notes: notes || "" });
       }
       if (req.method === "GET" && p === "/app/v1/app-update/apk") {
-        const r = release();
+        const r = release(url.searchParams.get("channel"));
         if (!r) return err(res, 404, "no-update", "平台上沒有發布的 App");
         // 支援續傳（Range: bytes=N-）；ETag 是 sha256，App 用 If-Range 確保續傳的是同一版
         const head = { "Content-Type": "application/vnd.android.package-archive", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Accept-Ranges": "bytes", ETag: `"${r.meta.sha256}"` };

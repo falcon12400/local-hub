@@ -223,15 +223,27 @@ else if (cmd === "dry-run") {
   }
 } else if (cmd === "publish-apk") {
   const fs = await import("node:fs"); const crypto = await import("node:crypto");
-  const out1 = path.join(root, "android-app", "app", "build", "outputs", "apk", "debug");
+  // --test：發到測試版位置，不影響正式版；--from <資料夾>：用那個分支工作區打包出來的 APK；--test --clear：撤掉測試版
+  const args = process.argv.slice(3), test = args.includes("--test"), fromAt = args.indexOf("--from");
+  const from = fromAt >= 0 ? path.resolve(args[fromAt + 1] || "") : root;
+  const notes = args.filter((a, i) => !a.startsWith("--") && !(fromAt >= 0 && i === fromAt + 1)).join(" ");
+  if (test && args.includes("--clear")) {
+    for (const f of ["test.json", "app-test.apk"]) fs.rmSync(path.join(root, "android-app", "dist", f), { force: true });
+    out({ cleared: true }); process.exit(0);
+  }
+  const out1 = path.join(from, "android-app", "app", "build", "outputs", "apk", "debug");
   const meta = JSON.parse(fs.readFileSync(path.join(out1, "output-metadata.json"), "utf8")).elements[0];
   const src = path.join(out1, meta.outputFile);
   const dist = path.join(root, "android-app", "dist"); fs.mkdirSync(dist, { recursive: true });
   const buf = fs.readFileSync(src);
-  const rel = { versionCode: meta.versionCode, versionName: meta.versionName, size: buf.length, sha256: crypto.createHash("sha256").update(buf).digest("hex"), publishedAt: new Date().toISOString(), notes: process.argv.slice(3).join(" ") };
+  const rel = { versionCode: meta.versionCode, versionName: meta.versionName, size: buf.length, sha256: crypto.createHash("sha256").update(buf).digest("hex"), publishedAt: new Date().toISOString(), notes };
   // 每版一個檔名：手機正在下載舊版時，舊檔被占用也不影響發布（Windows 不能覆蓋使用中的檔案）
-  rel.file = `app-${meta.versionCode}.apk`;
+  rel.file = test ? "app-test.apk" : `app-${meta.versionCode}.apk`;
   fs.writeFileSync(path.join(dist, rel.file + ".tmp"), buf); fs.renameSync(path.join(dist, rel.file + ".tmp"), path.join(dist, rel.file));
+  if (test) {
+    fs.writeFileSync(path.join(dist, "test.json"), JSON.stringify(rel, null, 2));
+    out(rel); process.exit(0);
+  }
   // 只留最新 3 版（刪不掉的＝正在下載，下次再清）
   for (const f of fs.readdirSync(dist).filter((n) => /^app(-\d+)?\.apk$/.test(n) && n !== rel.file).sort((a, b) => (parseInt(b.slice(4)) || 0) - (parseInt(a.slice(4)) || 0)).slice(2)) { try { fs.unlinkSync(path.join(dist, f)); } catch {} }
   fs.writeFileSync(path.join(dist, "release.json"), JSON.stringify(rel, null, 2));

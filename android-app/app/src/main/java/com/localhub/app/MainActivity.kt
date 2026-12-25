@@ -117,6 +117,8 @@ class MainActivity : ComponentActivity() {
                             onTestCompletionNotification = ::testCompletionNotification,
                             messageCacheStats = s.messageCacheStats,
                             onClearMessageCache = vm::clearMessageCache,
+                            testBuild = s.testBuild, channelText = s.channelText, channelBusy = s.channelBusy,
+                            onRefreshTestBuild = vm::refreshTestBuild, onSwitchChannel = vm::switchChannel,
                         )
                     }
                     s.platformOpen -> {

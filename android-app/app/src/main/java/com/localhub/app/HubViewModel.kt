@@ -183,6 +183,10 @@ data class UiState(
     val banner: String? = null,
     val busy: Boolean = false,
     val update: UpdateUi = UpdateUi(),
+    /** 平台上的分支測試版；沒有就是 null。 */
+    val testBuild: UpdateInfo? = null,
+    val channelText: String = "",
+    val channelBusy: Boolean = false,
     /** 手機替電腦網頁簽發的一次性配對碼；不寫入磁碟。 */
     val computerPairingCode: HubApi.ComputerPairingCode? = null,
     val computerPairingCodeBusy: Boolean = false,
@@ -2175,6 +2179,32 @@ class HubViewModel(app: Application, private val savedState: SavedStateHandle) :
                 if (silent) _state.update { it.copy(update = it.update.copy(busy = false)) }
                 else _state.update { it.copy(update = it.update.copy(busy = false, text = "檢查失敗：${e.message}")) }
             }
+        }
+    }
+
+    fun refreshTestBuild() {
+        val a = api() ?: return
+        viewModelScope.launch { runCatching { io { a.appUpdate(test = true) } }.onSuccess { info -> _state.update { it.copy(testBuild = info, channelText = "") } } }
+    }
+
+    /** 換成測試版或換回正式版。兩邊 versionCode 相同時 Android 允許直接覆蓋，配對和設定保留。 */
+    fun switchChannel(test: Boolean) {
+        val p = _state.value.pairing ?: return
+        if (_state.value.channelBusy || _state.value.update.busy) return
+        val app = getApplication<Application>()
+        fun say(text: String, busy: Boolean) = _state.update { it.copy(channelText = text, channelBusy = busy) }
+        viewModelScope.launch {
+            try {
+                say("確認版本…", true)
+                val info = io { HubApi(p.baseUrl, p.token).appUpdate(test) }
+                if (info == null) { say(if (test) "目前沒有測試版" else "平台上沒有正式版", false); return@launch }
+                if (info.versionCode < BuildConfig.VERSION_CODE) { say("這個版本比目前的舊，Android 不允許安裝，要在電腦重新打包", false); return@launch }
+                val file = Updater.file(app)
+                io { Updater.download(p.baseUrl, p.token, info, file, test) { got, total -> say("下載中 ${if (total > 0) got * 100 / total else 0}%", true) } }
+                if (!Updater.ensureInstallAllowed(app)) { say("請在剛打開的設定頁允許「安裝不明應用程式」，回來再按一次", false); return@launch }
+                Updater.install(app, file)
+                say("請在系統畫面按「更新」", false)
+            } catch (e: Throwable) { say("切換失敗：${e.message}", false) }
         }
     }
 

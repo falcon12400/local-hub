@@ -327,6 +327,8 @@ test("App 更新：沒發布回 404；發布後回版本資訊與 APK；大小�
   const apk = Buffer.from("fake-apk-bytes");
   fs.writeFileSync(path.join(dist, "app.apk"), apk);
   fs.writeFileSync(path.join(dist, "release.json"), JSON.stringify({ versionCode: 9, versionName: "0.9.0", size: apk.length, sha256: "ab", publishedAt: "2026-11-22T00:00:00Z" }));
+  // 測試版是另一個位置，沒發布就是 404，不會拿到正式版
+  assert.equal((await call("GET", "/app/v1/app-update?channel=test", { token: t })).code, 404);
   const r = await call("GET", "/app/v1/app-update", { token: t });
   assert.equal(r.code, 200);
   assert.equal(r.body.versionCode, 9);

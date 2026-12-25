@@ -281,8 +281,8 @@ class HubApi(baseUrl: String, private val token: String?, private val requestObs
     }
 
     /** 平台上發布的版本；沒有發布回傳 null */
-    fun appUpdate(): UpdateInfo? {
-        val o = try { request("GET", "/app/v1/app-update").second } catch (e: HubException) { if (e.code == "no-update") return null else throw e } ?: return null
+    fun appUpdate(test: Boolean = false): UpdateInfo? {
+        val o = try { request("GET", if (test) "/app/v1/app-update?channel=test" else "/app/v1/app-update").second } catch (e: HubException) { if (e.code == "no-update") return null else throw e } ?: return null
         return UpdateInfo(o.getInt("versionCode"), o.optString("versionName"), o.getLong("size"), o.getString("sha256"), o.optString("notes"))
     }
 

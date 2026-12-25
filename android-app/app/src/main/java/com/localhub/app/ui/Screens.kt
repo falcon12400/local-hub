@@ -1819,6 +1819,8 @@ fun SettingsScreen(
     completionNotificationsEnabled: Boolean = false, notificationsAllowed: Boolean = false,
     onCompletionNotificationsChange: (Boolean) -> Unit = {}, onOpenAndroidNotificationSettings: () -> Unit = {}, onTestCompletionNotification: () -> Unit = {},
     messageCacheStats: com.localhub.app.MessageCache.Stats = com.localhub.app.MessageCache.Stats(0, 0), onClearMessageCache: () -> Unit = {},
+    testBuild: com.localhub.app.UpdateInfo? = null, channelText: String = "", channelBusy: Boolean = false,
+    onRefreshTestBuild: () -> Unit = {}, onSwitchChannel: (Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
     val prefs = remember { ListPrefs(context) }
@@ -1846,6 +1848,20 @@ fun SettingsScreen(
             }
             if (update.text.isNotBlank()) Text(update.text, style = MaterialTheme.typography.bodySmall)
             update.progress?.let { LinearProgressIndicator(progress = { it }, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) }
+            // 沒有測試版、目前也不是測試版時（例如朋友的平台），整塊不顯示。
+            LaunchedEffect(Unit) { onRefreshTestBuild() }
+            val onTest = BuildConfig.VERSION_NAME.contains("-test.")
+            if (testBuild != null || onTest) {
+                HorizontalDivider(Modifier.padding(vertical = 12.dp))
+                Text("測試版本", style = MaterialTheme.typography.labelLarge)
+                Text(if (onTest) "現在用的是測試版" else "現在用的是正式版", style = MaterialTheme.typography.bodySmall)
+                testBuild?.notes?.takeIf { it.isNotBlank() }?.let { Text("測試內容：$it", style = MaterialTheme.typography.bodySmall) }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (testBuild != null) Button(onClick = { onSwitchChannel(true) }, enabled = !channelBusy) { Text(if (onTest) "重裝最新測試版" else "安裝測試版") }
+                    if (onTest) OutlinedButton(onClick = { onSwitchChannel(false) }, enabled = !channelBusy) { Text("回到正式版") }
+                }
+                if (channelText.isNotBlank()) Text(channelText, style = MaterialTheme.typography.bodySmall)
+            }
             HorizontalDivider(Modifier.padding(vertical = 12.dp))
             Text("完成通知", style = MaterialTheme.typography.labelLarge)
             Row(verticalAlignment = Alignment.CenterVertically) {
