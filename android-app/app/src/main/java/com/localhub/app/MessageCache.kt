@@ -171,6 +171,7 @@ class MessageCache(context: Context) : SQLiteOpenHelper(context, "local-hub-mess
         put("seq", seq); put("id", id); put("role", role); put("kind", kind); put("at", at); put("text", text)
         put("source", source); put("toolCount", toolCount); put("relayMessageId", relayMessageId); put("replySeq", replySeq)
         put("final", final); put("deliveryState", deliveryState); put("mediaId", mediaId); put("revision", revision)
+        ask?.let { put("ask", it.toJson()) }
     }.toString()
 
     private companion object {

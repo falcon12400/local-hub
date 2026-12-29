@@ -44,6 +44,12 @@ test("preflight：平台受控工作會明確列為等待項目，而非被當�
   assert.match(p.blockers[0], /受控工作/);
 });
 
+test("preflight：只是在等排程的常駐工作撐得過重啟，不擋", () => {
+  const g = createRestartGuard({ dataDir: tmp(), relay: fakeRelay([]), jobsRunning: () => [{ id: "job-2", owner: "agy:x", title: "看守", state: "waiting", pid: 78, waitingReason: "等待 01:00 排程", restartPolicy: "survive-hub-restart" }] });
+  const p = g.preflight();
+  assert.equal(p.jobs.length, 0); assert.equal(p.survivingJobs.length, 1);
+});
+
 test("drain：只等臨界區到上限，不等整個 AI 工作；寫交接檔；重啟後套用並從不重送", async () => {
   const dir = tmp();
   const relay = fakeRelay([{ id: 1, target: "claude:B", status: "waking" }, { id: 3, target: "codex:T", status: "sending" }]);

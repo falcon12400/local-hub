@@ -25,3 +25,12 @@ test("診斷報告只留最近 N 份", () => {
   assert.equal(pruneDiagnostics(d, { keep: 5 }), 3);
   assert.equal(fs.readdirSync(d).length, 5);
 });
+
+test("手動回報不會被自動紀錄擠掉", () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), "diag-manual-"));
+  fs.writeFileSync(path.join(d, "2026-01-01-diag_a-manual.json"), "{}");
+  for (let i = 0; i < 6; i++) fs.writeFileSync(path.join(d, `2026-01-02-diag_${i}.json`), "{}");
+  assert.equal(pruneDiagnostics(d, { keep: 3 }), 3);
+  assert.ok(fs.existsSync(path.join(d, "2026-01-01-diag_a-manual.json")));
+  fs.rmSync(d, { recursive: true, force: true });
+});

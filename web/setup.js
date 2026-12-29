@@ -23,6 +23,7 @@ async function act(action, button) {
     const r = await (await fetch("/api/setup/action", { method: "POST", headers: { "content-type": "application/json", "x-requested-with": "local-hub" }, body: JSON.stringify({ action }) })).json();
     say(r.message || (r.ok ? "完成" : "沒有成功"), r.url);
     if (r.code) $("#message").append(el("br"), "配對碼：", el("code", {}, r.code), " ", copyButton(r.code));
+    for (const q of r.qrs || []) $("#message").append(el("div", {}, el("p", {}, q.label), el("img", { src: "data:image/svg+xml;charset=utf-8," + encodeURIComponent(q.svg), width: "200", height: "200", alt: q.label })));
     if (r.ok && r.refresh) await load();
   } catch (e) { say(`連不上平台：${e.message}`); }
   button.disabled = false;
@@ -157,8 +158,8 @@ async function load() {
       "把平台開給你 Tailscale 裡的裝置使用。關掉後手機就連不到。",
       "第一次開啟，Tailscale 可能要你到網頁上啟用 HTTPS：點下方出現的網址，按 Enable，回來再按一次「開啟」。",
     ]),
-    item(null, "手機配對", "手機瀏覽器打開上面的手機網址，輸入配對碼（10 分鐘有效、用一次）。", [["顯示配對碼", "phone-code"]], [
-      "1. 手機打開 Tailscale。2. 用手機瀏覽器開上面的手機網址。3. 輸入這裡顯示的配對碼。",
+    item(null, "手機配對", "手機相機掃 QR 就能配對（10 分鐘有效、用一次）。", [["顯示配對 QR", "phone-code"]], [
+      "1. 手機打開 Tailscale。2. 用相機掃「配對」QR。3. 按「用 App 開啟」，確認電腦名稱與網址。",
       "每台手機只要做一次。配對碼過期就再按一次拿新的。",
     ]));
   section("3. 讓電腦保持可用",
@@ -186,7 +187,7 @@ let showWizard = location.hash === "#wizard";
 function renderSettings(s, mac, section) {
   section("手機與連線",
     item(s.remote.on, "遠端連線", s.remote.on ? el("span", {}, "手機網址：", linkWithCopy(s.remote.url)) : "關閉中，手機連不到。", s.remote.on ? [["關閉", "remote-off"]] : [["開啟", "remote-on"]]),
-    item(null, "配對新裝置", "手機或另一台電腦的瀏覽器打開手機網址，輸入配對碼（10 分鐘有效、用一次）。", [["顯示配對碼", "phone-code"]]),
+    item(null, "配對新裝置", "手機相機掃配對 QR；另一台電腦用瀏覽器開手機網址後輸入配對碼（10 分鐘有效、用一次）。", [["顯示配對 QR", "phone-code"]]),
     item(Boolean(s.tailscale.login), "Tailscale", s.tailscale.login ? `帳號 ${s.tailscale.login}` : "還沒登入", [["打開 Tailscale", "tailscale-open"]]));
   section("外觀",
     item(null, "深色模式", s.remote.on ? el("span", {}, "在網頁版選單的「📱 這台裝置」裡選（跟隨系統／淺色／深色），每台裝置各自記住。網頁版：", linkWithCopy(s.remote.url.replace(/\/?$/, "/web/"))) : "在網頁版選單的「📱 這台裝置」裡選（跟隨系統／淺色／深色），每台裝置各自記住。", []));

@@ -35,7 +35,7 @@ export function createRestartGuard({ dataDir, relay, agyBusyIds = () => [], code
     const browser = browserRunning().filter((j) => j.status !== "queued").map((j) => ({ jobId: j.id, owner: j.owner, status: j.status, type: j.type, note: "瀏覽器工作；重啟後標為 uncertain，不自動重送" }));
     // 已在執行、設計成「平台重啟後用 PID 接回」的受控工作（下載等長時間工作）不擋重啟（2026-12-22：一個下載讓重啟等了 7 小時）
     const allJobs = jobsRunning().map((j) => ({ id: j.id, owner: j.owner, title: j.title, state: j.state, pid: j.pid, startedAt: j.startedAt, waitingReason: j.waitingReason, restartPolicy: j.restartPolicy, note: "平台受控 CLI 工作；hub 重啟後會用 PID 重新接上，但本次重啟前仍應等它收尾" }));
-    const survives = (j) => j.state === "running" && j.restartPolicy === "survive-hub-restart" && j.pid;
+    const survives = (j) => (j.state === "running" || (j.state === "waiting" && /排程/.test(j.waitingReason || ""))) && j.restartPolicy === "survive-hub-restart" && j.pid;
     const jobs = allJobs.filter((j) => !survives(j)), survivingJobs = allJobs.filter(survives);
     const sendingLong = msgs.filter((m) => m.status === "sending" && !isClaude(m.target));
     const blockers = [];

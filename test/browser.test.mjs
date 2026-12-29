@@ -297,3 +297,24 @@ test("CLI 錯誤：陣列格式就是失敗，不能當成完成；座標點擊�
   assert.equal(cliError([{ type: "text", text: "Element uid 1_2 not found" }]), "Element uid 1_2 not found");
   assert.ok(cliError([])); assert.ok(cliError({ isError: true }));
 });
+
+test("saveImages：只存已載入的 https 圖片；太小、不是圖片、重複、非 200 的不留", async () => {
+  const jpg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(20000)]);
+  const bodies = { 1: jpg, 2: Buffer.from([0xff, 0xd8, 0xff, 0]), 3: Buffer.from("<html>".padEnd(20000, "x")) };
+  const { svc, calls } = mk({ cli: (args) => {
+    if (args[0] === "list_network_requests") return { networkRequests: [
+      { requestId: 1, url: "https://img.example/a.jpg", status: "200" }, { requestId: 1, url: "https://img.example/a.jpg", status: "200" },
+      { requestId: 2, url: "https://img.example/pixel.gif", status: "200" }, { requestId: 3, url: "https://img.example/err", status: "200" },
+      { requestId: 4, url: "https://img.example/gone.jpg", status: "404" }, { requestId: 5, url: "data:image/png;base64,AA", status: "200" },
+    ] };
+    if (args[0] === "get_network_request") { fs.writeFileSync(args[5].replace(/\.bin$/, ".network-response"), bodies[args[3]]); return {}; }
+  } });
+  const r = svc.submit({ owner: "o", domain: "example.com", steps: [{ action: "open", url: "https://example.com/a" }, { action: "saveImages" }] });
+  await svc.idle();
+  const j = svc.get(r.body.jobId);
+  assert.equal(j.status, "done", j.reason);
+  assert.equal(j.result.files.length, 1);
+  assert.match(j.result.files[0], /img2-001\.jpg$/);
+  assert.deepEqual(j.result.images[0].skipped, { small: 1, big: 0, notImage: 1, unreadable: 0 });
+  assert.equal(calls.filter((c) => c.startsWith("get_network_request")).length, 3);
+});

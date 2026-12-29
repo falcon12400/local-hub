@@ -13,6 +13,24 @@ class LogicTest {
 
     private fun conv(id: String, provider: String, at: String?) = Conversation(id, provider, id, "idle", at, 0)
 
+    @Test fun appLinkPairingRequiresTheLocalhubSchemeAndTrustedPlatformUrl() {
+        val payload = java.net.URLEncoder.encode(
+            """{"v":2,"baseUrl":"https://desk.example.ts.net","code":"ABCD-EFGH","serverId":"server-1","serverName":"Desk"}""",
+            "UTF-8",
+        )
+        val link = requireNotNull(Logic.parsePairLink("localhub://pair?data=$payload"))
+        assertEquals("https://desk.example.ts.net", link.pairing.baseUrl)
+        assertEquals("ABCD-EFGH", link.pairing.code)
+        assertEquals("server-1", link.pairing.serverId)
+        assertEquals("Desk", link.pairing.serverName)
+        assertNull(Logic.parsePairLink("https://pair?data=$payload"))
+        val unsafe = java.net.URLEncoder.encode(
+            """{"v":2,"baseUrl":"https://example.com","code":"ABCD-EFGH","serverId":"server-1"}""",
+            "UTF-8",
+        )
+        assertNull(Logic.parsePairLink("localhub://pair?data=$unsafe"))
+    }
+
     @Test fun connectionAlertWaitsTwoMinutesThenOnlyAlertsOnceUntilRecovery() {
         val first = ConnectionAlertPolicy.failed(ConnectionAlertState(), 1_000L)
         assertFalse(first.shouldNotify)
@@ -88,6 +106,32 @@ class LogicTest {
         assertFalse(ConversationDialog("idle-prompt", null, false, null, true, options = emptyList()).isActionableConfirmation())
         assertFalse(ConversationDialog("working", null, false, null, true, options = emptyList()).isActionableConfirmation())
         assertFalse(ConversationDialog("permission", null, true, null, true, options = listOf(option), afterKind = "idle-prompt").isActionableConfirmation())
+    }
+
+    @Test fun dialogParsesReadOnlyRecentSnapshotWithoutMakingItActionable() {
+        val dialog = ConversationDialog.from(JSONObject("""{
+          "kind":"idle-prompt", "canConfirm":false,
+          "recentSnapshot":{"at":"2026-12-27T01:00:00Z","kind":"permission","screen":"Allow?","options":[{"n":1,"text":"Yes","selected":true}],"readOnly":true,"note":"The dialog has closed."}
+        }"""))
+        assertFalse(dialog.isActionableConfirmation())
+        assertEquals("Allow?", dialog.recentSnapshot?.screen)
+        assertEquals("Yes", dialog.recentSnapshot?.options?.single()?.text)
+        assertTrue(dialog.recentSnapshot?.readOnly == true)
+    }
+
+    @Test fun contextSummaryOnlyTreatsActivePinnedEntriesAsVisible() {
+        val bundle = ContextSummaryBundle.from(JSONObject("""{
+          "summary":{"updatedAt":"2026-12-27T01:00:00Z",
+          "pinned":[{"id":"p1","text":"Keep","validity":"active"},{"id":"p2","text":"Old","validity":"superseded"}],
+          "active":[{"id":"a1","text":"Build APK"}],
+          "tree":[{"id":"root","title":"Platform","status":"active"},{"id":"child","title":"App","status":"active","parent":"root"}],
+          "handoff":"Continue after tests"}}
+        }"""))
+        val summary = requireNotNull(bundle.summary)
+        assertTrue(summary.hasVisibleContent)
+        assertEquals(listOf("Keep"), summary.pinned.filter { it.validity == "active" }.map { it.text })
+        assertEquals(listOf("Platform"), summary.tree.filter { it.parent == null }.map { it.title })
+        assertEquals("Continue after tests", summary.handoff)
     }
 
     @Test fun codexModelParsesServerProvidedReasoningEfforts() {

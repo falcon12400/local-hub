@@ -29,16 +29,21 @@ export function parseUsage(text, now = Date.now()) {
     if (/Five Hour Limit/.test(line) && !line.includes("│")) { win = "fiveHour"; g.fiveHour = { remainingPercent: null, resetsAt: null }; continue; }
     if (!win || !g[win]) continue;
     const pct = line.match(/([\d.]+)%/);
-    if (pct) { g[win].remainingPercent = Number(pct[1]); continue; }
+    // 每個視窗只收第一個百分比：畫面重畫的殘字（例如「.48%   39%」）會跟在後面蓋掉正確值（2026-12-25 使用者 #5170）
+    if (pct) { if (g[win].remainingPercent == null) g[win].remainingPercent = Number(pct[1]); continue; }
+    if (/Quota available/.test(line)) { win = null; continue; }
     const r = line.match(/Refreshes in\s*(.*)$/);
     if (r) {
       let ms = 0, any = false;
       for (const [, n, u] of r[1].matchAll(/(\d+(?:\.\d+)?)\s*([dhms])\b/g)) { any = true; ms += Number(n) * { d: 86400000, h: 3600000, m: 60000, s: 1000 }[u]; }
       g[win].resetsAt = any ? new Date(now + ms).toISOString() : null; // 讀不懂就回 null，不用現在時間
+      win = null;
       continue;
     }
   }
-  return { groups: groups.filter((x) => x.weekly || x.fiveHour) };
+  // 畫面重畫會讓同一組出現兩次，第二份常帶殘字：同名只收第一份完整的
+  const seen = new Set();
+  return { groups: groups.filter((x) => x.weekly && x.fiveHour || x.weekly || x.fiveHour).filter((x) => !seen.has(x.id) && seen.add(x.id)) };
 }
 
 // 工作資料夾用平台給 Antigravity 的那個（在系統 Temp 開會卡住）

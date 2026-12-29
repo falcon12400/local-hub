@@ -177,7 +177,7 @@ export const agyBusyIds = () => [...chains.keys()];
 const active = new Map();
 // 每次停止都遞增版本；已排隊、但尚未開始的舊訊息看到版本不同就不會再啟動。
 const stopEpoch = new Map();
-export function agySend(entryId, text, { onUpdate = () => {}, workdir = AGY_WORKDIR, timeoutMinutes = 30, model = null } = {}) {
+export function agySend(entryId, text, { onUpdate = () => {}, workdir = AGY_WORKDIR, timeoutMinutes = 30, model = null, onModelFallback = null } = {}) {
   const id = resolveAgyId(entryId); // 項目已接到新對話就送給新對話
   const prev = chains.get(id) || Promise.resolve();
   const queuedEpoch = stopEpoch.get(id) || 0;
@@ -191,7 +191,10 @@ export function agySend(entryId, text, { onUpdate = () => {}, workdir = AGY_WORK
   chains.set(id, job);
   job.finally(() => { if (chains.get(id) === job) chains.delete(id); if (active.get(id) === launched) active.delete(id); });
   return job.then(async (r) => {
-    if (r.redirect) return agySend(entryId, text, { onUpdate, workdir, timeoutMinutes, model });
+    if (r.redirect) return agySend(entryId, text, { onUpdate, workdir, timeoutMinutes, model, onModelFallback });
+    if (r.status === "failed" && AGY_MODEL_ERR_RE.test(r.detail || "")) {
+      r = await agyFallbackModel(entryId, id, text, { workdir, timeoutMinutes, model, onUpdate, onModelFallback }, r);
+    }
     if (r.status === "failed" && AGY_DEAD_RE.test(r.detail || "")) {
       onUpdate({ status: "sending", via: "agy-print", detail: "原本的對話已無法繼續，平台正在自動換新並接手" });
       r = await agyRecover(entryId, id, text, { workdir, timeoutMinutes, model }, r);
@@ -226,6 +229,81 @@ function sendOnce(id, text, { workdir = AGY_WORKDIR, timeoutMinutes = 30, model 
 // 對話本身壞死（重送多少次都一樣）時自動換新並接手（使用者 #3366：以前要有人發現、手動開新對話再手動接上）。
 // 只認確定不會自己好的錯誤；額度用完、斷線、逾時不換。
 export const AGY_DEAD_RE = /mediaresolve|inline media budget|request media exceeds/i;
+// 模型不存在或已下線（還沒進執行就失敗，重送無副作用；使用者 #5635）：
+// 例：unknown model key MODEL_PLACEHOLDER_M532: model not found / invalid model selection (--model "..."): model ... is not recognized
+export const AGY_MODEL_ERR_RE = /unknown model key|model not found|invalid model selection|not recognized as a known model/i;
+
+const EFFORT_RANK = { low: 0, medium: 1, high: 2, xhigh: 3 };
+const modelEffort = (id) => {
+  const m = String(id || "").toLowerCase().match(/(?:^|[-_. ])(xhigh|high|medium|low)(?:$|\b)/);
+  return m ? m[1] : null;
+};
+const isExpensiveModel = (id) => /opus|xhigh/i.test(String(id || ""));
+const modelFamily = (id) => {
+  const m = String(id || "").toLowerCase();
+  if (/orchestrator/.test(m)) return { broad: "orchestrator", sub: "orchestrator" };
+  if (/claude/.test(m)) return { broad: "claude", sub: /opus/.test(m) ? "claude-opus" : /sonnet/.test(m) ? "claude-sonnet" : /haiku/.test(m) ? "claude-haiku" : "claude" };
+  if (/gemini/.test(m)) {
+    const sub = ["neon", "carbon", "helium", "hydrogen", "pro", "flash"].find((k) => m.includes(k));
+    return { broad: "gemini", sub: sub ? `gemini-${sub}` : "gemini" };
+  }
+  return { broad: m.split(/[-_.]/)[0] || "other", sub: m.split(/[-_.]/)[0] || "other" };
+};
+
+// 模型失效時挑最接近的適合模型（使用者 #5635）：
+// 1. 原模型還在最新清單裡（瞬間認不到）→ 原模型重試一次（same: true）。
+// 2. 原模型已下線 → 找同家族＋最接近檔位；原非昂貴模型時絕不擅自升到 Opus／XHigh。
+// 3. 原為預設模型（空值）→ 選中階 Gemini Medium，不擅自升貴模型。
+export function pickClosestAgyModel(oldModel, list) {
+  const items = Array.isArray(list) ? list.filter((x) => x && x.id) : [];
+  if (!items.length) return null;
+  const old = String(oldModel || "").trim();
+  if (old) {
+    const exact = items.find((x) => x.id === old);
+    if (exact) return { id: exact.id, name: exact.name || exact.id, same: true };
+    const allowExpensive = isExpensiveModel(old);
+    const pool = allowExpensive ? items : items.filter((x) => !isExpensiveModel(x.id));
+    const candidates = pool.length ? pool : items;
+    const oldFam = modelFamily(old);
+    const oldEff = modelEffort(old);
+    const oldRank = oldEff != null ? EFFORT_RANK[oldEff] : 1;
+    const score = (x) => {
+      const fam = modelFamily(x.id);
+      const eff = modelEffort(x.id);
+      const rank = eff != null ? EFFORT_RANK[eff] : 1;
+      const famScore = fam.sub === oldFam.sub ? 300 : fam.broad === oldFam.broad ? 200 : fam.broad === "gemini" ? 50 : 0;
+      const dist = Math.abs(rank - oldRank);
+      const effScore = (10 - dist * 3) + (rank <= oldRank ? 1 : 0);
+      return famScore + effScore;
+    };
+    const best = [...candidates].sort((a, b) => score(b) - score(a))[0];
+    return { id: best.id, name: best.name || best.id, same: false };
+  }
+  // 預設模型失效：優先非 orchestrator 的 Gemini Medium，再退 Gemini Low → 其他中低階非昂貴模型
+  const nonExp = items.filter((x) => !isExpensiveModel(x.id));
+  const pick = nonExp.find((x) => /gemini/i.test(x.id) && !/orchestrator/i.test(x.id) && modelEffort(x.id) === "medium")
+    || nonExp.find((x) => /gemini/i.test(x.id) && !/orchestrator/i.test(x.id) && modelEffort(x.id) === "low")
+    || nonExp.find((x) => !/orchestrator/i.test(x.id) && ["medium", "low"].includes(modelEffort(x.id)))
+    || nonExp[0]
+    || items[0];
+  return { id: pick.id, name: pick.name || pick.id, same: false };
+}
+
+export async function agyFallbackModel(entryId, id, text, opts, failure, { send = sendOnce, fetchModels = agyModels } = {}) {
+  let list = [];
+  try { list = await fetchModels({ force: true }); } catch {}
+  const picked = pickClosestAgyModel(opts.model, list);
+  if (!picked) return failure;
+  opts.onUpdate?.({ status: "sending", via: "agy-print", detail: picked.same ? `原模型 ${picked.id} 短暫未就緒，正在重試一次` : `原模型失效，正在改用 ${picked.name} 重試一次` });
+  const r2 = await send(id, text, { workdir: opts.workdir, timeoutMinutes: opts.timeoutMinutes, model: picked.id });
+  if (r2.status === "replied") {
+    if (!picked.same) {
+      try { opts.onModelFallback?.({ entryId: agyEntryId(entryId), oldModel: opts.model || null, newModel: picked.id, newModelName: picked.name }); } catch {}
+    }
+    return r2;
+  }
+  return { ...r2, detail: `${failure.detail}（已自動嘗試改用 ${picked.id} 重送一次仍失敗：${r2.detail}）` };
+}
 const recovering = new Map(); // 壞掉的對話 id → 換新中的 Promise（同時進來的訊息等同一次）
 const recoveredAt = new Map(); // 項目 id → 上次自動換新時間（避免新對話也失敗時一直開新的）
 let recoveryHook = null; // app-api 掛上：換完（或換不成）通知使用者
@@ -390,8 +468,8 @@ export function agyCreate(text, { onUpdate = () => {}, workdir = AGY_WORKDIR, ti
 
 // 可選模型（2026-11-25 使用者 #260：新 Antigravity 對話可選模型）：agy models 輸出「id<TAB>名稱」，快取 1 小時
 let modelsCache = { at: 0, list: null };
-export function agyModels() {
-  if (modelsCache.list && Date.now() - modelsCache.at < 3600000) return Promise.resolve(modelsCache.list);
+export function agyModels({ force = false } = {}) {
+  if (!force && modelsCache.list && Date.now() - modelsCache.at < 3600000) return Promise.resolve(modelsCache.list);
   return new Promise((resolve) => {
     let out = "", p;
     try { p = spawn(exePath(), ["models"], { windowsHide: true }); } catch { return resolve(modelsCache.list || []); }

@@ -27,6 +27,12 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="localhub" android:host="pair" />
+            </intent-filter>
             <!-- 從其他 App 分享檔案（截圖、照片、文件）到對話 -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
@@ -46,7 +52,5 @@
             android:name=".CompletionNotificationService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
-        <!-- 安裝 App 時就先下載 QR 掃描模組（Google Play 服務），第一次掃描不用等 -->
-        <meta-data android:name="com.google.mlkit.vision.DEPENDENCIES" android:value="barcode_ui" />
     </application>
 </manifest>

@@ -19,22 +19,40 @@
     </div>
   </section>
 
+  <section id="pair-choice" class="screen hidden">
+    <div class="pair-box">
+      <h1>配對這支手機</h1>
+      <p class="muted">要連的電腦：<strong id="choice-host"></strong></p>
+      <a id="choice-app" class="choice primary">用 App 開啟</a>
+      <button id="choice-copy">複製配對資料（貼到 App）</button>
+      <button id="choice-web">改用網頁版</button>
+      <p class="muted small">按「用 App 開啟」沒反應，代表還沒裝 App；裝好後回到這一頁再按一次。</p>
+      <p id="choice-msg" class="small" role="status"></p>
+    </div>
+  </section>
+
   <section id="main" class="screen hidden">
     <button id="menu-btn" title="額度與設定" aria-label="額度與設定">☰</button>
     <aside id="side">
+      <div id="side-title" class="phone-only">對話</div>
       <header class="side-head">
         <div class="tabs">
           <button data-tab="conversations" class="tab active">💬 對話</button>
           <button data-tab="projects" class="tab">📁 專案</button>
         </div>
         <div class="side-actions">
+          <button id="notify-btn" class="notify-btn" title="Notifications">🔔 <span id="notify-badge" class="hidden"></span></button>
           <button id="new-btn" title="建立新對話">＋ 新對話</button>
         </div>
       </header>
       <button id="platform-admin-quick" class="notify-btn" type="button" title="平台管理：更新與外掛">🧩 平台</button>
-      <button id="notify-btn" class="notify-btn" title="Notifications">🔔 <span id="notify-badge" class="hidden"></span></button>
       <div id="memory-warn" class="warn hidden"></div>
       <input id="filter" class="filter" placeholder="搜尋對話或專案">
+      <select id="arrange" class="arrange" aria-label="排列方式">
+        <option value="recent:recent">排列：最近問的・最近交辦 ▾</option>
+        <option value="recent:group">排列：最近問的・平台分組 ▾</option>
+        <option value="busy">排列：忙碌優先 ▾</option>
+      </select>
       <div id="conv-sort-mode" class="list-mode" aria-label="對話排序">
         <button data-sort="recent" class="active">最近問的</button>
         <button data-sort="busy">忙碌優先</button>
@@ -50,12 +68,14 @@
       <div id="chat" class="hidden">
         <header class="chat-head">
           <button id="back-btn" class="back">←</button>
+          <img id="chat-mark" class="phone-only" alt="">
           <div class="chat-title"><div id="chat-name"></div><div id="chat-hub-id" class="hub-id muted small hidden"></div><div id="chat-state" class="muted small"></div></div>
           <div id="chat-project-actions" class="chat-project-actions hidden"></div>
           <button id="admin-btn" class="hidden" title="平台遇到卡住的對話時交給管理員處理">設為管理員</button>
           <button id="model-btn" class="hidden" title="切換模型">模型</button>
           <button id="effort-btn" class="hidden" title="切換推理強度">用量</button>
           <button id="fresh-btn" class="hidden" title="清掉上下文，讀工作紀錄接手">開新</button>
+          <button id="chat-more" type="button" class="phone-only" aria-label="這個對話的操作">⋮</button>
         </header>
         <section id="chat-dialog" class="chat-dialog hidden" aria-live="polite"></section>
         <section id="chat-questions" class="chat-questions hidden" aria-live="polite"></section>
@@ -112,6 +132,7 @@
     <button id="admin-create" type="button" class="menu-row">★ 建立管理員對話<span class="admin-info">讀取中…</span></button>
     <a id="setup-link" class="menu-row" href="http://127.0.0.1:8702/setup" target="_blank" rel="noopener">⚙ 設定<span>連線、配對、管理員、外掛；設定精靈也在裡面（只能在跑平台的電腦上開）</span></a>
     <button id="platform-admin-open" type="button" class="menu-row">🧩 平台管理<span>更新平台、外掛、安全模式</span></button>
+    <button id="feedback-open" type="button" class="menu-row">💬 回報問題<span>把遇到的狀況告訴開發者</span></button>
     <button id="maintenance-open" type="button" class="menu-row">維修控制台<span>查看平台與修復狀態</span></button>
     <button id="msg-cache-clear" type="button" class="menu-row">🗂 清除瀏覽器存的訊息<span id="msg-cache-info">讀取中…</span></button>
     <details id="platform-box">
@@ -126,6 +147,16 @@
       <button id="unpair-btn" type="button" class="menu-row danger">移除配對<span id="device-info"></span></button>
     </details>
     <div id="links"></div>
+  </form>
+</dialog>
+
+<dialog id="feedback-dialog">
+  <form method="dialog">
+    <div class="menu-head"><h2>回報問題</h2><button value="close" aria-label="關閉">✕</button></div>
+    <p class="muted small">只會送出：你在下面打的文字、平台版本、作業系統。不附任何對話或紀錄。請不要寫密碼或個人資料。開發者看得到，你之後無法收回。</p>
+    <textarea id="feedback-text" maxlength="2000" rows="7" placeholder="什麼情況下、發生了什麼事"></textarea>
+    <p id="feedback-result" class="small" role="status"></p>
+    <button id="feedback-send" type="button" class="menu-row">送出</button>
   </form>
 </dialog>
 
@@ -147,6 +178,7 @@
 <script src="markdown-table.js"></script>
 <script src="conversation-links.js"></script>
 <script src="msg-cache.js"></script>
+<script src="phone.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

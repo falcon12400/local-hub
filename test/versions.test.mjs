@@ -5,8 +5,27 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { installFromGit, codeDirFor, readCurrent, switchTo, backupDatabases, latestStableTag, fetchReleaseApk } from "../src/versions.mjs";
+import { installFromGit, codeDirFor, readCurrent, switchTo, backupDatabases, latestStableTag, fetchReleaseApk, isBadVersion, lockCovered } from "../src/versions.mjs";
 import crypto from "node:crypto";
+
+test("套件清單只少不多可以共用，多了或版本變了不行", () => {
+  const lock = (p) => JSON.stringify({ packages: { "": {}, ...p } });
+  const a = { version: "1.0.0" }, b = { version: "2.0.0" };
+  assert.ok(lockCovered(lock({ "node_modules/a": a }), lock({ "node_modules/a": a, "node_modules/b": b })));
+  assert.ok(!lockCovered(lock({ "node_modules/a": a, "node_modules/c": a }), lock({ "node_modules/a": a })));
+  assert.ok(!lockCovered(lock({ "node_modules/a": b }), lock({ "node_modules/a": a })));
+});
+
+test("換版備份帶上設定 JSON；備份失敗不留半套", () => {
+  const data = tmp("data");
+  fs.writeFileSync(path.join(data, "app-config.json"), "{}"); fs.writeFileSync(path.join(data, "relay.key"), "k");
+  const b = backupDatabases(data);
+  assert.ok(fs.existsSync(path.join(b.dir, "app-config.json")));
+  assert.ok(!fs.existsSync(path.join(b.dir, "relay.key")));
+  fs.writeFileSync(path.join(data, "bad.sqlite"), "不是資料庫".repeat(200));
+  assert.throws(() => backupDatabases(data, { now: new Date(Date.now() + 1000) }));
+  assert.equal(fs.readdirSync(path.join(data, "backups")).length, 1);
+});
 
 function tmp(name) { return fs.mkdtempSync(path.join(os.tmpdir(), `hub-${name}-`)); }
 function repoWith(content) {
@@ -56,6 +75,11 @@ test("換版：健康就留下；不健康自動退回上一版", async () => {
   const bad = await switchTo({ home, id: "ccccccc", restart: async () => { restarts++; }, healthy: async () => readCurrent(home).id !== "ccccccc" });
   assert.equal(bad.ok, false); assert.equal(bad.recovered, true); assert.equal(readCurrent(home).id, "bbbbbbb");
   assert.equal(restarts, 3);
+  assert.equal(isBadVersion(home, "ccccccc"), true, "退回過的版本要記下來");
+  assert.equal(isBadVersion(home, "bbbbbbb"), false);
+  // 新舊版都起不來（不是新版的問題）就不記
+  await switchTo({ home, id: "ddddddd", restart: async () => {}, healthy: async () => false });
+  assert.equal(isBadVersion(home, "ddddddd"), false);
 });
 
 test("換版前備份資料庫，只留最近 3 份", () => {

@@ -20,32 +20,69 @@ const normalize = (p) => (!WIN && p.startsWith("/") ? p : p.replace(/\//g, "\\")
 
 // Claude 紀錄裡的工具呼叫：送給使用者的檔案、建立／修改的檔案、讀過的檔案
 const HOW_RANK = { sent: 4, written: 3, read: 1, mentioned: 2 };
-function claudeToolPaths(file) {
-  const out = [];
-  let text = ""; try { text = fs.readFileSync(file, "utf8"); } catch { return out; }
-  for (const line of text.split("\n")) {
-    if (!line.includes('"tool_use"')) continue;
-    let e; try { e = JSON.parse(line); } catch { continue; }
-    if (e.type !== "assistant" || e.isSidechain) continue;
-    for (const x of e.message?.content || []) {
-      if (x.type !== "tool_use" || !x.input) continue;
-      const at = e.timestamp;
-      if (x.name === "SendUserFile") for (const f of [].concat(x.input.files || x.input.file_path || [])) out.push({ path: String(f), at, how: "sent" });
-      else if (["Write", "Edit", "NotebookEdit"].includes(x.name) && x.input.file_path) out.push({ path: x.input.file_path, at, how: "written" });
-      else if (x.name === "Read" && x.input.file_path) out.push({ path: x.input.file_path, at, how: "read" });
-    }
+// 一行紀錄 → 工具呼叫裡的檔案
+function collectLine(buf, out) {
+  if (!buf.includes('"tool_use"')) return; // 先比位元組，絕大多數行不必解碼
+  let e; try { e = JSON.parse(buf.toString("utf8")); } catch { return; }
+  if (e.type !== "assistant" || e.isSidechain) return;
+  for (const x of e.message?.content || []) {
+    if (x.type !== "tool_use" || !x.input) continue;
+    const at = e.timestamp;
+    if (x.name === "SendUserFile") for (const f of [].concat(x.input.files || x.input.file_path || [])) out.push({ path: String(f), at, how: "sent" });
+    else if (["Write", "Edit", "NotebookEdit"].includes(x.name) && x.input.file_path) out.push({ path: x.input.file_path, at, how: "written" });
+    else if (x.name === "Read" && x.input.file_path) out.push({ path: x.input.file_path, at, how: "read" });
   }
-  return out;
 }
+
+// 對話紀錄可能上百 MB：分段非同步讀（不卡住平台），只讀上次之後新增的部分（紀錄只會往後加）
+const CHUNK = 1024 * 1024;
+async function readFrom(file, start, list) {
+  const tail = [];
+  let offset = start; // 已經處理完的完整行結尾
+  let fh; try { fh = await fs.promises.open(file, "r"); } catch { return { offset, tail }; }
+  try {
+    const chunk = Buffer.alloc(CHUNK);
+    let pos = start, pending = [];
+    for (;;) {
+      const { bytesRead } = await fh.read(chunk, 0, CHUNK, pos);
+      if (!bytesRead) break;
+      pos += bytesRead;
+      const data = chunk.subarray(0, bytesRead);
+      let from = 0;
+      for (let nl = data.indexOf(10); nl >= 0; nl = data.indexOf(10, from)) {
+        const part = data.subarray(from, nl);
+        const line = pending.length ? Buffer.concat([...pending, part]) : part;
+        pending = [];
+        collectLine(line, list);
+        offset += line.length + 1;
+        from = nl + 1;
+      }
+      if (from < bytesRead) pending.push(Buffer.from(data.subarray(from)));
+    }
+    // 最後一行還沒寫完換行：這次先算進結果，但不記進快取，下次重讀
+    if (pending.length) collectLine(Buffer.concat(pending), tail);
+  } finally { await fh.close(); }
+  return { offset, tail };
+}
+
 export { cachedToolPaths as toolPathsOf };
-const toolCache = new Map(); // file → { size, mtime, list }
+const toolCache = new Map(); // file → { size, mtime, offset, list, all }
+const reading = new Map(); // file → 進行中的讀取，同時被問到只讀一次
 function cachedToolPaths(file) {
-  let st; try { st = fs.statSync(file); } catch { return []; }
+  let p = reading.get(file);
+  if (!p) { p = loadToolPaths(file).finally(() => reading.delete(file)); reading.set(file, p); }
+  return p;
+}
+async function loadToolPaths(file) {
+  let st; try { st = await fs.promises.stat(file); } catch { return []; }
   const c = toolCache.get(file);
-  if (c && c.size === st.size && c.mtime === st.mtimeMs) return c.list;
-  const list = claudeToolPaths(file);
-  toolCache.set(file, { size: st.size, mtime: st.mtimeMs, list });
-  return list;
+  if (c && c.size === st.size && c.mtime === st.mtimeMs) return c.all;
+  const append = Boolean(c) && st.size > c.size;
+  const list = append ? c.list.slice() : [];
+  const { offset, tail } = await readFrom(file, append ? c.offset : 0, list);
+  const all = tail.length ? list.concat(tail) : list;
+  toolCache.set(file, { size: st.size, mtime: st.mtimeMs, offset, list, all });
+  return all;
 }
 
 export function kindOf(p) {
@@ -98,7 +135,7 @@ export function createMentions({ timeline, claudeFiles = () => [] }) {
     for (const convId of project.conversations || []) {
       try { await timeline.refresh(convId); } catch { continue; }
       for (const row of timeline.texts(convId)) for (const p of extractPaths(row.text)) add(p, row.at, "mentioned", convId);
-      for (const f of claudeFiles(convId)) for (const t of cachedToolPaths(f)) add(t.path, t.at, t.how, convId);
+      for (const f of claudeFiles(convId)) for (const t of await cachedToolPaths(f)) add(t.path, t.at, t.how, convId);
     }
     const out = [];
     for (const m of seen.values()) {

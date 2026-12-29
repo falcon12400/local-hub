@@ -139,6 +139,7 @@ test("手機診斷回報：需裝置權杖、只保存白名單欄位，不收�
     checks: [{ name: "平台連線", ok: false, detail: "逾時\n重試" }],
     events: [{ atMs: 1764410000001, event: "message-sync-failed", detail: "SocketTimeout" }],
     message: "這是對話內容，絕不能保存",
+    userNote: "按送出後沒反應", conversationId: "claude:測試",
   };
   assert.equal((await call("POST", "/app/v1/diagnostics/reports", { body })).code, 401);
   const r = await call("POST", "/app/v1/diagnostics/reports", { token: t, body });
@@ -148,6 +149,7 @@ test("手機診斷回報：需裝置權杖、只保存白名單欄位，不收�
   assert.deepEqual(saved.client.network.transports, ["wifi"]);
   assert.equal(saved.client.network.ssid, undefined); assert.equal(saved.client.network.ip, undefined);
   assert.ok(!JSON.stringify(saved).includes("這是對話內容"));
+  assert.equal(saved.userNote, "按送出後沒反應"); assert.equal(saved.conversationId, "claude:測試");
   assert.ok(!JSON.stringify(saved).includes("must-not-store"));
   assert.equal(saved.checks[0].detail, "逾時 重試");
 });
@@ -527,7 +529,7 @@ test("專案事項：舊待決策升級、可登記／回答／留言／結案�
   const list = (await call("GET", "/app/v1/projects", { token: t })).body;
   assert.equal(list.items.find((x) => x.id === "p2").openDecisions, 2);
   const d = (await call("GET", "/app/v1/projects/p2", { token: t })).body;
-  assert.deepEqual(d.decisions.map((x) => x.question), ["要選哪台印表機？", "用負責對話找專案"]);
+  assert.deepEqual(d.decisions.map((x) => x.question), ["#1 要選哪台印表機？", "#2 用負責對話找專案"]);
   assert.equal(d.extracts.length, 1); assert.match(d.extracts[0].heading, /在等誰/); assert.equal(d.extracts[0].text, "- 使用者：要不要買 A1？");
 
   const before = sent.length;
@@ -668,6 +670,9 @@ test("網頁版：/web/ 要 Tailscale 身分、回傳 HTML 與 CSP；不能跳�
   assert.match(await r.text(), /本機整合平台/);
   assert.equal((await fetch(base + "/web/app.js", { headers: ID })).status, 200);
   assert.equal((await fetch(base + "/web/..%2Fpackage.json", { headers: ID })).status, 404);
+  // 沒設定測試版時 /web-test/ 不提供任何檔案
+  assert.equal((await fetch(base + "/web-test/", { headers: ID })).status, 404);
+  assert.equal((await fetch(base + "/web-test/")).status, 403);
   assert.equal((await fetch(base + "/web/../data/relay.key", { headers: ID })).status, 404);
   const root = await fetch(base + "/", { headers: ID, redirect: "manual" });
   assert.equal(root.status, 302); assert.equal(root.headers.get("location"), "/web/");

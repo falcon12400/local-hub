@@ -55,7 +55,7 @@ const DELIVERY = { queued: "排隊中", waking: "叫醒中", sending: "送出中
 const PROVIDER = { claude: "Claude", codex: "Codex", antigravity: "Antigravity" };
 // 對使用者只顯示平台已判讀的「忙碌中／已完成」；不要把底層掃描到的一瞬 idle 當成工作已結束。
 const executionState = (c) => (c?.executionState?.state === "working" || ["busy", "waking"].includes(c?.state)) ? "working" : "completed";
-const executionLabel = (c) => executionState(c) === "working" ? "忙碌中" : "已完成";
+const executionLabel = (c) => executionState(c) === "working" ? "忙碌中" : c?.executionState?.jobState === "waiting" ? c.executionState.waitingReason : "已完成";
 const modelLabel = (c) => c?.model ? `${c.model}${c.reasoningEffort ? `・${String(c.reasoningEffort).replace(/^./, (x) => x.toUpperCase())}` : ""}` : "預設模型";
 const projectModelLabel = (conversation) => {
   const model = conversation.model || null;
@@ -288,6 +288,58 @@ document.querySelectorAll("#conv-sort-mode button").forEach((b) => b.addEventLis
   S.convSort = b.dataset.sort; store.set("convSort", S.convSort); renderList(true);
 }));
 
+$("#arrange").addEventListener("change", (e) => {
+  const [sort, mode] = e.target.value.split(":");
+  S.convSort = sort; store.set("convSort", sort);
+  if (mode) { S.convListMode = mode; store.set("convListMode", mode); }
+  renderList(true);
+});
+// 手機寬度照 App 的主畫面（使用者 #5908）
+const phone = window.matchMedia("(max-width: 760px)");
+phone.addEventListener("change", () => renderList(true));
+// 手機聊天頁的「⋮」：和 App 一樣的分段清單，實際動作沿用原本（在手機上藏起來）的按鈕
+function popList(entries) {
+  const dlg = el("dialog", { class: "pop" });
+  const close = () => { dlg.close(); dlg.remove(); };
+  for (const e of entries) dlg.append(e === "-" ? el("hr") : typeof e === "string" ? el("div", { class: "pop-sec" }, e) : el("button", { type: "button", disabled: !e[1], onclick: () => { close(); e[1](); } }, e[0]));
+  dlg.addEventListener("click", (ev) => { if (ev.target === dlg) close(); });
+  dlg.addEventListener("cancel", () => dlg.remove());
+  document.body.append(dlg); dlg.showModal();
+}
+function showSummary(s) {
+  const dlg = el("dialog", { class: "summary-dialog" });
+  const close = () => { dlg.close(); dlg.remove(); };
+  const part = (title, lines) => lines.length ? [el("h3", {}, title), ...lines.map((t) => el("p", {}, t))] : [];
+  dlg.append(el("h2", {}, "脈絡摘要"), el("div", { class: "summary-body" },
+    ...part("規則與決定", (s.pinned || []).filter((x) => x.validity === "active").map((x) => "• " + x.text)),
+    ...part("進行中／等待中", (s.active || []).map((x) => "• " + x.text)),
+    ...part("脈絡主幹", (s.tree || []).filter((n) => !n.parent).map((n) => `• ${n.title}［${n.status || "active"}］${n.decision ? "：" + n.decision : ""}`)),
+    ...part("最近交接", s.handoff ? [s.handoff] : []),
+    s.updatedAt ? el("p", { class: "muted small" }, `更新：${s.updatedAt}`) : null),
+    el("menu", {}, el("button", { type: "button", onclick: close }, "關閉")));
+  dlg.addEventListener("cancel", () => dlg.remove());
+  document.body.append(dlg); dlg.showModal();
+}
+$("#chat-more").addEventListener("click", async () => {
+  const c = conv(); if (!c) return;
+  let summary = null;
+  try { summary = (await api("GET", `/app/v1/conversations/${encodeURIComponent(c.id)}/summary`)).body.summary; } catch {}
+  const has = summary && ((summary.pinned || []).some((x) => x.validity === "active") || summary.active?.length || (summary.tree || []).some((n) => !n.parent) || summary.handoff?.trim());
+  const press = (label, id) => { const b = $(id); return !b.classList.contains("hidden") && !b.disabled ? [label, () => b.click()] : null; };
+  const own = [has ? ["脈絡摘要", () => showSummary(summary)] : null, press("切換模型", "#model-btn"), press("切換推理強度", "#effort-btn"), press("開新上下文", "#fresh-btn"), phone.matches ? null : press("設為管理員", "#admin-btn"), phone.matches || !c.hubId ? null : ["複製對話編號", () => navigator.clipboard?.writeText(c.hubId).then(() => banner(`已複製 ${c.hubId}`), () => banner("無法複製編號"))], c.provider === "antigravity" && !c.readOnly && !isMaintenance() ? ["停止目前工作", () => stopCurrent(c.id)] : null].filter(Boolean);
+  popList([["回報此對話問題", () => reportConversation(c.id)],
+    ...(relatedProjects(c.id).length ? ["目前工作", ["專案對話", () => openRelatedProject(c.id, "convs")]] : []),
+    ...(own.length ? ["本對話", ...own] : relatedProjects(c.id).length ? [] : [["這個對話目前沒有額外操作", null]])]);
+});
+
+function setGroup(c) {
+  const name = prompt(`「${c.title}」的分組名稱（清空＝不分組）`, c.group || "");
+  if (name === null) return;
+  api("PUT", `/app/v1/conversations/${encodeURIComponent(c.id)}/group`, { body: { group: name.trim() } })
+    .then(() => { S.convEtag = null; refreshConversations(); })
+    .catch(() => banner("分組沒有存成功"));
+}
+
 let listInteracting = false, listRenderPending = false, listInteractionTimer = null;
 function markListInteraction() {
   listInteracting = true;
@@ -465,6 +517,9 @@ function renderList(force = false) {
   const scrollTop = list.scrollTop; list.innerHTML = "";
   $("#conv-list-mode").classList.toggle("hidden", S.tab === "projects" || S.convSort === "busy");
   $("#conv-sort-mode").classList.toggle("hidden", S.tab === "projects");
+  phoneTitle();
+  $("#arrange").classList.toggle("hidden", S.tab === "projects");
+  $("#arrange").value = S.convSort === "busy" ? "busy" : `recent:${S.convListMode}`;
   const f = S.filter;
   if (S.tab === "projects") {
     const items = S.projects.filter((p) => !f || (p.name + (p.note || "")).toLowerCase().includes(f));
@@ -487,47 +542,16 @@ function renderList(force = false) {
     if (!followers.has(c.project.lead)) followers.set(c.project.lead, []); followers.get(c.project.lead).push(c);
   }
   const hidden = new Set([...followers.values()].flat().map((c) => c.id));
-  const items = matched.filter((c) => !hidden.has(c.id));
+  // 手機寬度：小幫手固定在最上面，不再出現在下面的清單
+  const helper = phone.matches && !f ? matched.find((c) => c.id === S.steward) : null;
+  const items = matched.filter((c) => !hidden.has(c.id) && c !== helper);
+  if (helper) list.append(phoneHelper(helper, S.unreadByConversation[helper.id] || 0));
   // 「最近」只看使用者本人最後傳訊；AI 工作和 Agent／平台轉交不可讓對話往前排。
   const recent = [...items].sort((a, b) => (b.lastUserMessageAt || "").localeCompare(a.lastUserMessageAt || "") || String(a.id).localeCompare(String(b.id)));
   document.querySelectorAll("#conv-list-mode button").forEach((b) => b.classList.toggle("active", b.dataset.mode === S.convListMode));
   document.querySelectorAll("#conv-sort-mode button").forEach((b) => b.classList.toggle("active", b.dataset.sort === S.convSort));
-  const contextMeter = (tokens) => {
-    const value = Number(tokens); if (!Number.isFinite(value) || value < 0) return null;
-    const band = value <= 80000 ? 1 : value <= 200000 ? 2 : value <= 400000 ? 3 : value <= 700000 ? 4 : 5;
-    const label = ["", "低", "偏低", "適中", "偏高", "高"][band];
-    return el("div", { class: `context-meter level-${band}`, role: "img", "aria-label": `上下文負擔：${label}` },
-      el("span", { class: "context-label" }, "上下文"),
-      el("span", { class: "context-bars" }, ...Array.from({ length: 5 }, (_, i) => el("i", { class: i < band ? "on" : "" }))),
-      el("span", { class: "context-label" }, label));
-  };
-  const appendConversation = (c, sub = false) => {
-    const unread = S.unreadByConversation[c.id] || 0;
-    const copyHubId = (event) => {
-      event.stopPropagation();
-      if (!navigator.clipboard?.writeText) return banner("這個瀏覽器無法複製編號");
-      navigator.clipboard.writeText(c.hubId).then(() => banner(`已複製 ${c.hubId}`)).catch(() => banner("無法複製編號"));
-    };
-    list.append(el("button", { class: "row" + (unread ? " unread" : "") + (S.open?.type === "conv" && S.open.id === c.id ? " active" : ""), onclick: () => openConv(c.id) },
-      el("div", { class: "row-top" }, unread ? el("span", { class: "unread-dot", "aria-label": "有未讀通知" }) : null, el("span", { class: `prov ${c.provider}` }, PROVIDER[c.provider] || c.provider), el("span", { class: "row-title" }, c.title), el("span", { class: "state " + executionState(c) }, executionLabel(c)), unread ? el("span", { class: "badge unread-badge" }, `未讀 ${unread}`) : null),
-      c.hubId ? el("span", { class: "hub-id", title: "長按（或按右鍵）複製固定對話編號", oncontextmenu: copyHubId }, c.hubId) : null,
-      el("div", { class: "muted small" }, c.lastUserMessageAt ? tw(c.lastUserMessageAt) : "尚無本人訊息", c.group ? `・${c.group}` : ""),
-      c.model ? el("div", { class: "muted small" }, `模型 ${modelLabel(c)}`, c.modelTier ? el("b", { class: "tier tier-" + c.modelTier }, `・${c.modelTier}`) : null) : null,
-      contextMeter(c.contextTokens)));
-    if (sub) list.lastElementChild.classList.add("sub-row");
-    const fl = !sub && followers.get(c.id);
-    if (fl?.length) {
-      S.expandedLeads ||= new Set();
-      const open = S.expandedLeads.has(c.id);
-      const busy = fl.filter((x) => executionState(x) === "working").length, unreadSub = fl.reduce((n, x) => n + (S.unreadByConversation[x.id] || 0), 0);
-      const extra = [busy ? `${busy} 個忙碌` : "", unreadSub ? `${unreadSub} 則未讀` : ""].filter(Boolean).join("、");
-      // 放在主對話卡片右下角，不另佔一行（使用者 #4152）
-      const toggle = (e) => { e.stopPropagation(); e.preventDefault(); open ? S.expandedLeads.delete(c.id) : S.expandedLeads.add(c.id); renderList(); };
-      list.lastElementChild.append(el("span", { class: "sub-toggle" + (unreadSub ? " unread" : ""), role: "button", tabindex: "0", onclick: toggle, onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") toggle(e); } },
-        `${open ? "▾" : "▸"} 協作 ${fl.length}${extra ? `・${extra}` : ""}`));
-      if (open) fl.forEach((x) => appendConversation(x, true));
-    }
-  };
+  // 卡片手機與電腦共用（phone.js）；編號、模型、上下文收在「⋯」的屬性裡（使用者 #5933）
+  const appendConversation = (c, sub = false) => phoneCard(list, c, sub, followers, appendConversation);
   if (S.convSort === "busy") {
     const isWorking = (c) => executionState(c) === "working";
     const completionAt = (c) => Date.parse(c.executionState?.at || "");
@@ -588,7 +612,7 @@ window.addEventListener("popstate", () => {
   closingByPopstate = true;
   try {
     if (S.open?.type === "conv") backFromConversation();
-    else { S.open = null; showContent("empty"); renderList(); }
+    else { S.open = null; store.del("last-conv"); showContent("empty"); renderList(); }
   } finally { closingByPopstate = false; }
 });
 async function openConv(id, navigation = "clear") {
@@ -596,6 +620,7 @@ async function openConv(id, navigation = "clear") {
   if (navigation === "push") S.conversationBackStack = globalThis.LocalHubConversationLinks.pushHistory(S.conversationBackStack, current, id);
   else if (navigation === "clear") S.conversationBackStack = [];
   S.open = { type: "conv", id }; S.unseen = 0; S.attachments = []; S.questionsExpanded = false; renderAttachments();
+  store.set("last-conv", id); // 重新整理後回到這個對話
   refreshProjects();
   showContent("chat"); renderList(); renderChatHead();
   $("#input").value = store.get("draft:" + id, "");
@@ -612,24 +637,28 @@ async function openConv(id, navigation = "clear") {
   await loadNewer(id, true);
   globalThis.LocalHubPrefetch?.(); // 當前對話載完，其他對話在背景接著補（#4595）
   api("POST", "/app/v1/notifications/read", { body: { conversationId: id } }).then(refreshNotifications).catch(() => {});
-  $("#input").focus();
+  // 紀錄載入可能花好幾秒，使用者已經在別的欄位打字就不要搶走。
+  if (!document.activeElement?.matches("input, textarea")) $("#input").focus();
 }
 function backFromConversation() {
   const previous = S.conversationBackStack.pop();
   if (previous) openConv(previous, "preserve");
   else { S.open = null; showContent("empty"); renderList(); }
 }
+// 手機照 App：「模型：x・狀態」
+const chatStateText = (c) => phone.matches ? [c.model ? `模型：${modelLabel(c)}` : "", executionLabel(c)].filter(Boolean).join("・") : `${PROVIDER[c.provider] || c.provider}${c.model ? `・${modelLabel(c)}` : ""}・${executionLabel(c)}`;
 function renderChatHead() {
   const c = conv(); if (!c) return;
   $("#chat-name").textContent = c.title;
   const hubId = $("#chat-hub-id");
-  hubId.textContent = c.hubId || "";
+  hubId.textContent = !c.hubId ? "" : phone.matches ? `編號：${c.hubId}・點一下複製` : c.hubId;
+  phoneChatHead(c);
   hubId.classList.toggle("hidden", !c.hubId);
   hubId.onclick = c.hubId ? async () => {
     if (!navigator.clipboard?.writeText) return banner("這個瀏覽器無法複製編號");
     try { await navigator.clipboard.writeText(c.hubId); banner(`已複製 ${c.hubId}`); } catch { banner("無法複製編號"); }
   } : null;
-  $("#chat-state").textContent = `${PROVIDER[c.provider] || c.provider}${c.model ? `・${modelLabel(c)}` : ""}・${executionLabel(c)}`;
+  $("#chat-state").textContent = chatStateText(c);
   $("#fresh-btn").classList.toggle("hidden", c.provider !== "claude");
   $("#fresh-btn").disabled = isMaintenance();
   renderAdminButton();
@@ -763,10 +792,7 @@ async function loadQuestions(id, force = false) {
       // 不變就不重建問題列，避免使用者正在輸入的自訂答案被清掉。
       if (JSON.stringify(previous) !== JSON.stringify(items) && S.open?.type === "conv" && S.open.id === id) renderChatQuestions();
     } catch {
-      // 舊平台或尚未重啟時不讓這個新功能干擾正常聊天。
-      const previous = S.questions.get(id) || [];
-      S.questions.set(id, []);
-      if (previous.length && S.open?.type === "conv" && S.open.id === id) renderChatQuestions();
+      // 抓不到（平台忙、舊平台）就保留原本的問題；清空再長回來會搶走正在打字的焦點。
     } finally { S.questionRequests.delete(id); }
   })();
   S.questionRequests.set(id, request);
@@ -778,18 +804,18 @@ function renderChatQuestions() {
   const questions = c ? (S.questions.get(c.id) || []) : [];
   // 輪詢剛好在打字時，也先把 DOM 裡尚未觸發 input 事件的文字收回草稿。
   box.querySelectorAll("input[data-question-id]").forEach((input) => S.questionDrafts.set(input.dataset.questionId, input.value));
-  box.innerHTML = "";
   box.classList.toggle("hidden", !questions.length);
-  if (!questions.length) return;
-  box.append(el("button", { class: "question-toggle", onclick: () => { S.questionsExpanded = !S.questionsExpanded; renderChatQuestions(); } },
+  // 沒變的元素原地保留：只要從畫面移除再加回，游標和中文組字就會中斷。
+  const old = new Map([...box.children].map((n) => [n.dataset.key, n])), next = [];
+  const keep = (key, make) => { let n = old.get(key); if (!n) { n = make(); n.dataset.key = key; } next.push(n); };
+  if (questions.length) keep(`toggle|${questions.length}|${!!S.questionsExpanded}`, () => el("button", { class: "question-toggle", onclick: () => { S.questionsExpanded = !S.questionsExpanded; renderChatQuestions(); } },
     el("span", {}, `❓ ${questions.length} 個問題等你決定`),
     el("span", { class: "muted small" }, S.questionsExpanded ? "收合" : "展開")));
-  if (!S.questionsExpanded) return;
-  for (const q of questions) {
+  for (const q of S.questionsExpanded ? questions : []) keep(`q|${c.id}|${JSON.stringify(q)}`, () => {
     const card = el("div", { class: "question-card" },
       el("strong", {}, q.title || "待回答問題"),
       !q.own ? el("div", { class: "muted small" }, `由 ${q.from || "其他對話"} 提出・會交由目前對話接手`) : null,
-      el("div", { class: "question-text" }, q.question || ""));
+      q.question && q.question !== q.title ? el("div", { class: "question-text" }, q.question) : null);
     if (q.background) card.append(el("details", { class: "question-background" }, el("summary", {}, "背景"), el("div", { class: "small" }, q.background)));
     if (q.next) card.append(el("div", { class: "muted small" }, `回答後：${q.next}`));
     if ((q.files || []).length) card.append(el("div", { class: "muted small" }, `相關檔案：${q.files.join("、")}`));
@@ -799,8 +825,10 @@ function renderChatQuestions() {
     input.value = S.questionDrafts.get(draftKey) || "";
     input.addEventListener("input", () => S.questionDrafts.set(draftKey, input.value));
     card.append(el("div", { class: "row-inline" }, input, el("button", { class: "primary", onclick: () => { const text = input.value.trim(); if (text) answerConversationQuestion(q.id, text); } }, "送出")));
-    box.append(card);
-  }
+    return card;
+  });
+  for (const n of [...box.children]) if (!next.includes(n)) n.remove();
+  next.forEach((n, i) => { if (box.children[i] !== n) box.insertBefore(n, box.children[i] || null); });
 }
 
 async function answerConversationQuestion(id, answer) {
@@ -1020,7 +1048,11 @@ function renderInline(s) {
     if (m.index > last) frag.append(s.slice(last, m.index));
     const t = m[0];
     if (t.startsWith("**")) frag.append(el("strong", {}, t.slice(2, -2)));
-    else if (t.startsWith("`")) frag.append(el("code", {}, t.slice(1, -1)));
+    else if (t.startsWith("`")) {
+      // 整段只有一個網址：程式碼樣式照舊，但可以點開（使用者 #5911）
+      const inner = t.slice(1, -1).trim(), code = el("code", {}, t.slice(1, -1));
+      frag.append(/^https?:\/\/\S+$/.test(inner) && safeHttpUrl(inner) ? el("a", { href: inner, target: "_blank", rel: "noopener" }, code) : code);
+    }
     else if (t.startsWith("[")) {
       const end = t.indexOf("]("); const label = t.slice(1, end); const url = t.slice(end + 2, -1);
       const conversationId = globalThis.LocalHubConversationLinks?.idFromUrl(url);
@@ -1060,8 +1092,9 @@ function codeBlock(code, language) {
     } catch { banner("無法存取剪貼簿，請直接選取程式碼複製"); }
   };
   button = el("button", { onclick: copy }, "複製");
+  const only = /^https?:\/\/[^\s<>"']+$/.test(code.trim()) ? code.trim() : null;
   return el("section", { class: "code-block" },
-    el("div", { class: "code-head" }, el("span", {}, language || "程式碼"), button),
+    el("div", { class: "code-head" }, el("span", {}, language || "程式碼"), only ? el("a", { href: only, target: "_blank", rel: "noopener" }, "開啟") : null, button),
     el("pre", {}, el("code", {}, code || " ")),
   );
 }
@@ -1091,9 +1124,31 @@ function renderText(s) {
   return frag;
 }
 const deliveryFor = (item) => item.replySeq != null ? "replied" : item.deliveryState;
+// 快問泡泡：作答就是在這個對話傳一則訊息；不答就照常捲走
+function askCard(m, convId) {
+  const done = (S.answered ||= new Map()), key = `${convId}:${m.seq}`, a = m.ask;
+  const card = el("div", { class: "ask-card" }, el("strong", {}, a.question), a.default ? el("div", { class: "muted small" }, `你沒回的話：${a.default}`) : null);
+  if (done.has(key)) { card.append(el("div", {}, `已回覆：${done.get(key)}`)); return card; }
+  const answer = async (value) => {
+    if (!value || done.has(key) || isMaintenance()) return;
+    done.set(key, value);
+    const p = { clientMessageId: uuid(), convId, text: a.reply + value, state: "local", messageId: null, error: null, files: [], fileNames: [], createdAt: new Date().toISOString() };
+    S.pending.push(p); renderMessages(true); await submit(p);
+  };
+  if (a.type === "single") card.append(...a.options.map((o) => el("button", { onclick: () => answer(o) }, o)));
+  else if (a.type === "multi") {
+    const boxes = a.options.map((o) => el("input", { type: "checkbox", value: o }));
+    card.append(...a.options.map((o, i) => el("label", { class: "ask-option" }, boxes[i], o)), el("button", { class: "primary", onclick: () => answer(boxes.filter((b) => b.checked).map((b) => b.value).join("、")) }, "送出所選"));
+  } else {
+    const input = el("textarea", { rows: "2", placeholder: "回答" });
+    card.append(input, el("button", { class: "primary", onclick: () => answer(input.value.trim()) }, "送出"));
+  }
+  return card;
+}
 function bubble(m, convId) {
   if (m.kind === "event") return el("div", { class: "event" }, "· " + m.text);
   if (m.kind === "media") return artifactCard(m);
+  if (m.ask) return askCard(m, convId);
   if (["session-break", "compact", "status"].includes(m.kind)) return el("div", { class: "divider" }, `— ${m.text} —`);
   const who = m.role === "user" ? (m.source === "手機" ? "我（手機）" : m.source ? `我（${m.source}）` : "我") : m.role === "assistant" ? "AI" : m.role === "agent" ? `由「${m.source || "程式"}」轉交` : (m.source || "平台");
   const other = m.role === "agent" || m.role === "platform";
@@ -1193,6 +1248,8 @@ document.addEventListener("paste", (e) => { if (!S.open || S.open.type !== "conv
 $("#messages").addEventListener("dragover", (e) => e.preventDefault());
 $("#messages").addEventListener("drop", (e) => { e.preventDefault(); for (const f of e.dataTransfer.files) S.attachments.push({ file: f, uploadId: uuid() }); renderAttachments(); });
 function renderAttachments() {
+  // 平台一則訊息只收 10 個，多的以前會默默丟掉（待辦 #64）
+  if (S.attachments.length > 10) { S.attachments.length = 10; banner("一則訊息最多附 10 個檔案，多的沒有加進去，請分批傳"); }
   const box = $("#attach-list"); box.innerHTML = "";
   for (const a of S.attachments) box.append(el("div", { class: "chip" }, `📎 ${a.file.name}`, el("button", { class: "link", onclick: () => { S.attachments = S.attachments.filter((x) => x !== a); renderAttachments(); } }, "移除")));
 }
@@ -1441,7 +1498,19 @@ async function refreshUpdatePill() {
   } catch {} // 舊版平台沒有這個路徑
 }
 $("#update-pill")?.addEventListener("click", () => { $("#menu-dialog").close(); $("#platform-admin-open").click(); });
+// 回報問題（#4945）
+$("#feedback-open")?.addEventListener("click", () => { $("#menu-dialog").close(); $("#feedback-result").textContent = ""; $("#feedback-dialog").showModal(); });
+$("#feedback-send")?.addEventListener("click", async (e) => {
+  const btn = e.currentTarget, out = $("#feedback-result"); btn.disabled = true; out.textContent = "送出中…";
+  try {
+    const r = (await api("POST", "/app/v1/feedback", { body: { text: $("#feedback-text").value } })).body;
+    out.textContent = r.message || r.error || "";
+    if (r.ok) $("#feedback-text").value = "";
+  } catch (err) { out.textContent = err.message || "送出失敗"; }
+  btn.disabled = false;
+});
 $("#menu-btn").addEventListener("click", async () => {
+  if (phone.matches) return phoneMenu();
   $("#menu-dialog").showModal();
   refreshUpdatePill();
   renderPlatforms();
@@ -1533,7 +1602,7 @@ function renderTransport() {
   $("#file-input")?.toggleAttribute("disabled", disabled);
   if (S.open?.type === "conv") {
     const c = conv();
-    $("#chat-state").textContent = disabled ? "平台維修中" : document.body.classList.contains("offline") ? "連不上平台，重試中" : c ? `${PROVIDER[c.provider] || c.provider}・${executionLabel(c)}` : "";
+    $("#chat-state").textContent = disabled ? "平台維修中" : document.body.classList.contains("offline") ? "連不上平台，重試中" : c ? chatStateText(c) : "";
   }
 }
 function noteTransportFailure(e) {
@@ -1589,7 +1658,11 @@ function start() {
     if (S.syncV1) syncOnce();
   }).catch(() => renderPlatforms());
   setTab(S.tab);
-  refreshConversations(); refreshProjects(); refreshNotifications(); refreshSteward();
+  refreshConversations().then(() => {
+    const last = store.get("last-conv");
+    if (last && !S.open && S.conversations.some((c) => c.id === last)) openConv(last);
+  });
+  refreshProjects(); refreshNotifications(); refreshSteward();
   refreshUpdatePill(); // 先叫平台查一次，開目錄時就有結果
   timers.forEach(clearInterval);
   timers = [
@@ -1614,7 +1687,25 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden && st
 // 電腦上的「開啟平台」捷徑把一次性配對碼放在網址 # 後面（不會送到伺服器），這裡自動配對
 let autoPair = location.hash.match(/^#pair=([A-Za-z0-9-]+)$/)?.[1];
 if (autoPair) history.replaceState(null, "", location.pathname);
-if (store.get("token")) start(); else showPair();
+const startWeb = () => (store.get("token") ? start() : showPair());
+// 手機相機掃設定頁 QR 進來：先讓使用者選交給 App 或用網頁版，選 App 時配對碼不在這裡用掉
+async function choosePair(code) {
+  let info = {};
+  try { info = (await api("GET", "/app/v1/info")).body || {}; } catch {}
+  const data = JSON.stringify({ v: 2, baseUrl: location.origin, code, serverId: info.serverId, serverName: info.serverName });
+  $("#choice-host").textContent = [info.serverName, location.host].filter(Boolean).join("　");
+  // 指定套件名，別的 App 接不走；沒裝 App 時留在本頁（配對碼保留在網址上）
+  $("#choice-app").href = `intent://pair?data=${encodeURIComponent(data)}#Intent;scheme=localhub;package=com.localhub.app.debug;S.browser_fallback_url=${encodeURIComponent(`${location.origin}${location.pathname}#pair=${code}`)};end`;
+  $("#choice-copy").onclick = async () => {
+    try { await navigator.clipboard.writeText(data); $("#choice-msg").textContent = "已複製，到 App 的配對欄貼上。"; }
+    catch { $("#choice-msg").textContent = "複製不了，請在 App 手打配對碼 " + code; }
+  };
+  $("#choice-web").onclick = () => { $("#pair-choice").classList.add("hidden"); if (store.get("token")) { autoPair = null; start(); } else showPair(); };
+  $("#pair-choice").classList.remove("hidden");
+}
+if (autoPair && /Android/i.test(navigator.userAgent)) choosePair(autoPair); else startWeb();
+// 退回網址或再掃一次時只換 # 後面，要重新讀
+window.addEventListener("hashchange", () => { if (/^#pair=/.test(location.hash)) location.reload(); });
 
 $("#platform-add")?.addEventListener("click", () => {
   const value = prompt("另一個平台的 Tailscale HTTPS 網址（例如 https://mac.example.ts.net:8706）");

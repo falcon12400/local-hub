@@ -44,7 +44,10 @@ class MainActivity : ComponentActivity() {
         applySecure(ListPrefs(this).secureScreen)
         systemNotificationsAllowed = CompletionNotifications.canPost(this)
         if (ListPrefs(this).completionNotificationsEnabled && systemNotificationsAllowed) CompletionNotificationService.start(this)
-        if (savedInstanceState == null) handleShare(intent)
+        if (savedInstanceState == null) {
+            handleShare(intent)
+            handlePairLink(intent) // 轉向重建時不重複跳確認畫面
+        }
         enableEdgeToEdge()
         setContent {
             val appPrefs = remember { ListPrefs(this@MainActivity) }
@@ -63,6 +66,7 @@ class MainActivity : ComponentActivity() {
                 com.localhub.app.ui.LocalArtifactDownload provides vm::downloadArtifact,
               ) {
                 val s by vm.state.collectAsStateWithLifecycle()
+                val pairLinkConfirmation = s.pairLinkConfirmation
                 s.downloaded?.let { file ->
                     androidx.compose.material3.AlertDialog(
                         onDismissRequest = vm::dismissDownloaded,
@@ -89,13 +93,24 @@ class MainActivity : ComponentActivity() {
                         onOpenServers = { vm.openServerPicker(true) },
                         onOpenMaintenance = { vm.openMaintenanceConsole(true) },
                         onOpenPlatform = { vm.openPlatform(true) },
+                        onReport = { toDeveloper, note, attachLog -> if (toDeveloper) vm.sendFeedback(note, attachLog) else vm.uploadDiagnosticsReport(null, note, attachLog) },
+                        onPreview = vm::feedbackPreview,
                     )
                 }
+                if (s.quotaOpen) com.localhub.app.ui.QuotaDialog(s.quota, { vm.refreshQuota(force = true) }, { vm.openQuota(false) })
                 if (s.serverPickerOpen) com.localhub.app.ui.ServerPickerDialog(
                     servers = s.servers, onSelect = vm::selectServer, onAdd = vm::addServer,
                     onRemove = vm::removeServer, onDismiss = { vm.openServerPicker(false) },
                 )
                 when {
+                    pairLinkConfirmation != null -> {
+                        com.localhub.app.ui.PairLinkConfirmationScreen(
+                            confirmation = pairLinkConfirmation,
+                            busy = s.busy,
+                            onConfirm = vm::confirmPairLink,
+                            onCancel = vm::dismissPairLinkConfirmation,
+                        )
+                    }
                     s.pairing == null || s.addingServer -> PairScreen(vm.defaultBaseUrl, s.busy, s.banner, vm::pair, vm::dismissBanner,
                         onBack = if (s.pairing != null) vm::cancelAddServer else null)
                     s.downloads != null -> {
@@ -105,7 +120,6 @@ class MainActivity : ComponentActivity() {
                     s.settingsOpen -> {
                         BackHandler { vm.openSettings(false) }
                         com.localhub.app.ui.SettingsScreen(
-                            update = s.update, onCheckUpdate = { vm.checkUpdate() }, onInstallUpdate = vm::installUpdate,
                             onSecureChange = ::applySecure, onUnpair = { vm.openSettings(false); vm.unpair() }, onBack = { vm.openSettings(false) },
                             themeMode = themeMode, onThemeChange = { themeMode = it; appPrefs.themeMode = it },
                             computerPairingCode = s.computerPairingCode, computerPairingCodeBusy = s.computerPairingCodeBusy,
@@ -117,27 +131,21 @@ class MainActivity : ComponentActivity() {
                             onTestCompletionNotification = ::testCompletionNotification,
                             messageCacheStats = s.messageCacheStats,
                             onClearMessageCache = vm::clearMessageCache,
-                            testBuild = s.testBuild, channelText = s.channelText, channelBusy = s.channelBusy,
-                            onRefreshTestBuild = vm::refreshTestBuild, onSwitchChannel = vm::switchChannel,
+                            serverName = s.pairing?.serverName?.takeIf { it.isNotBlank() } ?: s.pairing?.baseUrl,
+                            onOpenServers = { vm.openServerPicker(true) },
+                            platform = s.platform, platformBusy = s.platformBusy, platformText = s.platformText, onRefreshPlatform = vm::refreshPlatform,
+                            onInstallPlugin = vm::installOfficialPlugin, onEnablePlugin = vm::enablePlugin, onDisablePlugin = vm::disablePlugin,
+                            onRemovePlugin = vm::removePlugin, onDisableAllPlugins = vm::disableAllPlugins,
                         )
                     }
                     s.platformOpen -> {
                         BackHandler { vm.openPlatform(false) }
-                        com.localhub.app.ui.PlatformScreen(
-                            platform = s.platform,
-                            busy = s.platformBusy,
-                            message = s.platformText,
-                            onRefresh = vm::refreshPlatform,
-                            onRestart = vm::restartPlatform,
-                            onSafeModeRestart = vm::restartPlatformSafeMode,
-                            onInstall = vm::installOfficialPlugin,
-                            onEnable = vm::enablePlugin,
-                            onDisable = vm::disablePlugin,
-                            onRemove = vm::removePlugin,
-                            onDisableAll = vm::disableAllPlugins,
-                            update = s.update,
-                            onCheckUpdate = vm::checkUpdate,
-                            onInstallUpdate = vm::installUpdate,
+                        com.localhub.app.ui.UpdateScreen(
+                            app = s.appUpdateUi, onCheckApp = vm::checkAppUpdate, onPickSource = vm::pickUpdateSource, onPickChannel = vm::pickUpdateChannel, onInstallApp = vm::installApp,
+                            host = s.hostUpdateUi, platform = s.platform, busy = s.platformBusy, message = s.platformText,
+                            onCheckHost = vm::checkHostUpdate, onPickHostTest = vm::pickHostTest,
+                            onRestart = vm::restartPlatform, onSafeModeRestart = vm::restartPlatformSafeMode,
+                            onOpenMaintenance = { vm.openPlatform(false); vm.openMaintenanceConsole(true) },
                             onBack = { vm.openPlatform(false) },
                         )
                     }
@@ -162,10 +170,6 @@ class MainActivity : ComponentActivity() {
                         BackHandler { vm.openMaintenanceConsole(false) }
                         com.localhub.app.ui.MaintenanceScreen(s.maintenanceSnapshot, s.maintenanceBusy, s.maintenance != null, vm::refreshMaintenanceStatus, vm::wakeRepairer, { vm.openMaintenanceConsole(false) })
                     }
-                    s.quotaOpen -> {
-                        BackHandler { vm.openQuota(false) }
-                        com.localhub.app.ui.QuotaScreen(s.quota, { vm.refreshQuota(force = true) }, { vm.openQuota(false) })
-                    }
                     s.openConv != null -> {
                         BackHandler { vm.backFromConversation() }
                         ChatScreen(
@@ -178,6 +182,7 @@ class MainActivity : ComponentActivity() {
                             onBack = vm::backFromConversation,
                             onOlder = { vm.loadOlder(s.openConv!!) },
                             onSend = { vm.send(s.openConv!!, it) },
+                            onAction = { vm.send(s.openConv!!, it, withDraftFiles = false) },
                             onRetry = vm::retry,
                             onDiscard = vm::discard,
                             onDismissBanner = vm::dismissBanner,
@@ -200,6 +205,7 @@ class MainActivity : ComponentActivity() {
                             answeringQuestionIds = s.answeringQuestions,
                             onAnswerQuestion = { id, answer -> vm.answerConversationQuestion(s.openConv!!, id, answer) },
                             dialog = s.dialogs[s.openConv], onLoadDialog = { vm.loadDialog(s.openConv!!) }, onConfirmDialog = { option -> vm.confirmDialog(s.openConv!!, option) },
+                            contextSummary = s.contextSummaries[s.openConv],
                             agyModels = s.agyModels,
                             onSetAgyModel = vm::setAgyModel,
                             onNeedAgyModels = vm::refreshAgyModels,
@@ -220,16 +226,8 @@ class MainActivity : ComponentActivity() {
                         com.localhub.app.ui.ProjectScreen(s.projectDetail, s.projects.find { it.id == s.openProject }?.name ?: "專案", s.banner, vm::dismissBanner,
                             { vm.openProject(null) }, { vm.open(it) }, menu)
                     }
-                    else -> androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.fillMaxSize()) {
-                      androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.weight(1f)) {
-                        if (s.tab == "projects") com.localhub.app.ui.ProjectListScreen(s.projects, s.projectGroups, s.banner, vm::dismissBanner, { vm.openProject(it) }, menu)
-                        else ConversationListScreen(s.conversations, s.banner, vm::open, vm::refreshConversations, vm::unpair, vm::dismissBanner, s.sync, s.update, { vm.checkUpdate() }, vm::installUpdate, s.shared, vm::clearShared, ::applySecure, s.quota, { vm.refreshQuota(force = true) }, s.groupOrder, vm::setGroup, menu, s.memory, vm::createConversation, s.busy, s.projects, vm::refreshProjects, s.agyModels, vm::refreshAgyModels, s.claudeModels, vm::refreshClaudeModels, s.unreadByConversation, vm::lifecycleConversation, vm::stopManagedJob, { vm.openPlatform(true) })
-                      }
-                      androidx.compose.material3.NavigationBar {
-                        NavigationBarItem(selected = s.tab != "projects", onClick = { vm.setTab("conversations") }, icon = { androidx.compose.material3.Text("💬") }, label = { androidx.compose.material3.Text("對話") })
-                        NavigationBarItem(selected = s.tab == "projects", onClick = { vm.setTab("projects") }, icon = { androidx.compose.material3.Text("📁") }, label = { androidx.compose.material3.Text("專案") })
-                      }
-                    }
+                    else -> com.localhub.app.ui.ConversationListScreen(s.conversations, s.banner, vm::open, vm::refreshConversations, vm::unpair, vm::dismissBanner, s.sync, s.update, { vm.checkUpdate() }, vm::installUpdate, s.shared, vm::clearShared, ::applySecure, s.quota, { vm.refreshQuota(force = true) }, s.groupOrder, vm::setGroup, menu, s.memory, vm::createConversation, s.busy, s.projects, vm::refreshProjects, s.agyModels, vm::refreshAgyModels, s.claudeModels, vm::refreshClaudeModels, s.unreadByConversation, vm::lifecycleConversation, vm::stopManagedJob, { vm.openPlatform(true) }, steward = s.steward,
+                        servers = s.servers, onSelectServer = vm::selectServer, onAddServer = vm::addServer)
                 }
               }
             }
@@ -246,6 +244,7 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleShare(intent)
+        handlePairLink(intent)
         openNotificationConversation(intent)
     }
 
@@ -286,6 +285,11 @@ class MainActivity : ComponentActivity() {
             intent.getStringExtra(EXTRA_SERVER_ID)?.takeIf { it.isNotBlank() }?.let(vm::selectServer)
             vm.open(convId)
         }
+    }
+
+    private fun handlePairLink(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_VIEW) return
+        intent.dataString?.let(vm::receivePairLink)
     }
 
     companion object {

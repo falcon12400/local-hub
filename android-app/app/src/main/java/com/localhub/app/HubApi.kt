@@ -91,6 +91,21 @@ class HubApi(baseUrl: String, private val token: String?, private val requestObs
     fun wakeRepairer(): JSONObject = request("POST", "/maint/wake-repairer", JSONObject()).second ?: JSONObject()
 
     /** 診斷頁明確送出的、已去除訊息與憑證的連線紀錄。 */
+    /** 寄給開發者：平台附上出事時段的紀錄後送出。 */
+    fun sendFeedback(body: JSONObject) { request("POST", "/app/v1/feedback", body) }
+    fun feedbackPreview(atMs: Long): String = request("GET", "/app/v1/feedback/preview?atMs=$atMs").second?.optString("platformLog").orEmpty()
+
+    /** 主機伺服器：目前正式版號、有沒有新版、是不是測試版、有沒有測試版可換。舊主機沒有的欄位就是 null。 */
+    fun hostUpdate(): HostUpdateUi {
+        val u = runCatching { request("GET", "/app/v1/platform-update").second }.getOrNull()
+        val t = runCatching { request("GET", "/app/v1/platform-test").second }.getOrNull()
+        fun str(o: org.json.JSONObject?, k: String) = if (o == null || o.isNull(k)) null else o.optString(k).ifBlank { null }
+        val current = str(u, "current"); val latest = str(u, "latest"); val available = u?.optBoolean("available") == true
+        return HostUpdateUi(current, available, str(t, "ref"), str(t, "testRef"),
+            when { str(t, "ref") != null -> "換回正式版後才會比對有沒有新版"; u == null -> "這台主機查不到更新資訊"; available -> "有新版 $latest"; latest == null -> "還在向 GitHub 查詢，稍後按「重新檢查」"; else -> "已經是最新版" })
+    }
+    fun platformTest(on: Boolean) { request("POST", if (on) "/app/v1/platform-test/on" else "/app/v1/platform-test/off", JSONObject()) }
+
     fun reportDiagnostics(report: JSONObject): String {
         val o = request("POST", "/app/v1/diagnostics/reports", report).second
             ?: throw HubException(500, "empty", "平台沒有確認診斷紀錄")
@@ -142,6 +157,11 @@ class HubApi(baseUrl: String, private val token: String?, private val requestObs
     )
     fun confirmDialog(convId: String, option: DialogOption): ConversationDialog = ConversationDialog.from(
         request("POST", "/app/v1/conversations/${enc(convId)}/dialog/confirm", JSONObject().put("n", option.n).put("text", option.text)).second ?: JSONObject()
+    )
+
+    /** Read-only structured context; older platforms simply do not provide this route. */
+    fun contextSummary(convId: String): ContextSummaryBundle = ContextSummaryBundle.from(
+        request("GET", "/app/v1/conversations/${enc(convId)}/summary").second ?: JSONObject()
     )
 
     /** 只停止平台已登記的工作；伺服器會再次核對它的 owner，不能當成任意指令入口。 */
@@ -281,8 +301,8 @@ class HubApi(baseUrl: String, private val token: String?, private val requestObs
     }
 
     /** 平台上發布的版本；沒有發布回傳 null */
-    fun appUpdate(test: Boolean = false): UpdateInfo? {
-        val o = try { request("GET", if (test) "/app/v1/app-update?channel=test" else "/app/v1/app-update").second } catch (e: HubException) { if (e.code == "no-update") return null else throw e } ?: return null
+    fun appUpdate(channel: String? = null): UpdateInfo? {
+        val o = try { request("GET", if (channel != null) "/app/v1/app-update?channel=$channel" else "/app/v1/app-update").second } catch (e: HubException) { if (e.code == "no-update") return null else throw e } ?: return null
         return UpdateInfo(o.getInt("versionCode"), o.optString("versionName"), o.getLong("size"), o.getString("sha256"), o.optString("notes"))
     }
 
@@ -424,6 +444,9 @@ class HubApi(baseUrl: String, private val token: String?, private val requestObs
             throw HubException(0, "network", "連線中斷：${e.message}")
         } finally { conn.disconnect() }
     }
+
+    /** 平台指定的管理員對話（畫面上叫「小幫手」）；沒指定回 null。 */
+    fun steward(): String? = request("GET", "/app/v1/steward").second?.let { if (it.isNull("steward")) null else it.optString("steward").takeIf { v -> v.isNotBlank() } }
 
     fun quota(): Quota = Quota.from(request("GET", "/app/v1/quota").second ?: JSONObject())
 

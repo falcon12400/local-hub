@@ -10,6 +10,7 @@ import { promisify } from "node:util";
 import { runIgSaved, IG_COLLECTION_RE, POST_URL_RE } from "./ig-saved.mjs";
 import { runHfGate, HF_REPO_RE } from "./hf-gate.mjs";
 import { checkStep, findTarget, flatten, stepRefusal, uploadRefusal, PURCHASE_RE } from "./step-rules.mjs";
+import { saveImages } from "./save-images.mjs";
 export { findTarget, PURCHASE_RE };
 
 const execFileP = promisify(execFile);
@@ -570,6 +571,13 @@ export function createBrowserService({ dataDir, logsDir, runCli, runScript, runS
         await runCli(["take_screenshot", page, "--format=png", `--filePath=${path.join(dir, `shot-${i + 1}.png`)}`, ...(s.fullPage ? ["--fullPage"] : [])], 20000).catch((e) => { throw new Error(e.killed ? "截圖逾時（Chrome 視窗可能被最小化），請改用 snapshot" : e.message); });
         const f = fs.readdirSync(dir).find((x) => x.startsWith(`shot-${i + 1}.`)); if (!f) throw new Error("截圖沒有存成檔案");
         files.push(path.join(dir, f)); return;
+      }
+      if (s.action === "saveImages") {
+        const r = await saveImages({ runCli, page, step: s, dir: path.join(resultsDir, job.id), prefix: `img${i + 1}` });
+        files.push(...r.saved.map((x) => x.file));
+        (job.result.images ??= []).push({ step: i + 1, ...r });
+        audit(job, "save-images", { i, found: r.found, saved: r.saved.length });
+        return;
       }
       const el = s.uid || s.target ? pick(snap, s.uid, s.target) : null;
       if (el) audit(job, "target", { i, uid: el.uid, role: el.node.role, name: el.node.name });

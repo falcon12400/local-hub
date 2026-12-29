@@ -336,6 +336,8 @@ CREATE TABLE IF NOT EXISTS messages (
   const noteDetail = (id, text) => update(id, { detail: text });
   // 回覆代轉用（2026-12-04 使用者 #1471／#1472）：最近已送達、以 ❓ 開頭的 agent 詢問；以及某些來源名稱在某時間後有沒有送過訊息給某目標
   const pendingAsks = (sinceIso) => db.prepare("SELECT id, source, source_conv, target, text, delivered_at FROM messages WHERE origin = 'agent' AND status = 'delivered' AND delivered_at > ? AND text LIKE '❓%' ORDER BY id").all(sinceIso);
+  // 對話交辦出去、因對方額度用完而中斷的訊息（只用來在寄件對話畫面上提示使用者）
+  const quotaFailures = (sinceIso) => db.prepare("SELECT id, source, source_conv, target, detail FROM messages WHERE origin = 'agent' AND created_at > ? AND (detail LIKE '%usage limit%' OR detail LIKE '%quota reached%' OR detail LIKE '%RESOURCE_EXHAUSTED%' OR detail LIKE '%額度用完%') ORDER BY id").all(sinceIso);
   // 活動時間軸用：id 大於 cursor 的新訊息，加上指定還沒結案的訊息（不含訊息內文以外的敏感欄位）
   const activityRows = (cursor, pendingIds = []) => {
     const cols = "id, created_at, delivered_at, source, target, origin, status, detail, substr(text, 1, 8) AS text";
@@ -357,5 +359,5 @@ CREATE TABLE IF NOT EXISTS messages (
     return db.prepare("SELECT text FROM messages WHERE target = ? AND created_at > ? AND text LIKE ? LIMIT 20").all(target, afterIso, `%#${Number(replyTo)}%`).some((r) => re.test(r.text || ""));
   };
   const deliverable = (target) => allowed(target) || Boolean(hooks.isManaged?.(target.slice(target.indexOf(":") + 1)));
-  return { deliverable, userMessagesBetween, laneBusy: (target) => inflight.has(laneOf(target)), activityRows, cancel, maxMessageId, pendingAsks, sentAfter, snapshot, noteDetail, setDraining: (v) => { draining = Boolean(v); if (draining) { drainSince ||= Date.now(); } else { drainSince = null; explained.clear(); forced.clear(); } }, isDraining: () => draining, handle, queueCount, enqueue, expedite, retry, retarget, setStatus, get, keyOk, FORGED_RE, stop: () => clearInterval(interval) };
+  return { deliverable, userMessagesBetween, laneBusy: (target) => inflight.has(laneOf(target)), activityRows, cancel, maxMessageId, pendingAsks, quotaFailures, sentAfter, snapshot, noteDetail, setDraining: (v) => { draining = Boolean(v); if (draining) { drainSince ||= Date.now(); } else { drainSince = null; explained.clear(); forced.clear(); } }, isDraining: () => draining, handle, queueCount, enqueue, expedite, retry, retarget, setStatus, get, keyOk, FORGED_RE, stop: () => clearInterval(interval) };
 }

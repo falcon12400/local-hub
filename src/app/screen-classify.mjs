@@ -30,7 +30,8 @@ export function classifyScreen({ lines = [], box = null } = {}) {
   let kind;
   if (/Do you want to (proceed|make this edit|create|run|allow)|Yes, and don't ask again|❯\s*1\.\s*Yes|Esc to cancel|requires approval|Allow this/i.test(text)) kind = "permission";
   else if (/(usage|rate) limit (reached|hit)|You've hit your (usage )?limit|limit (will )?resets?/i.test(text)) kind = "rate-limit";
-  else if (/^\s*[❯›>]?\s*\d\.\s+\S/m.test(text) && !/esc to interrupt/i.test(text)) kind = "menu";
+  // 選單一定有游標停在某個編號上；只有編號清單的是一般回覆內容（使用者 #5913、#5914 誤報）
+  else if (/^\s*[❯›]\s*\d\.\s+\S/m.test(text) && !/esc to interrupt/i.test(text)) kind = "menu";
   else if (/esc to interrupt/i.test(text)) kind = "working";
   else if (typeof box === "string" && box.trim()) kind = "draft-in-input";
   else if (box === "") kind = "idle-prompt";

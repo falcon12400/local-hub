@@ -3,6 +3,7 @@
 // - 只讀紀錄檔，不修改；依檔案位移逐步讀（只處理完整的行），不必每次整份解析。
 // - 只收使用者訊息、助理文字、必要的系統狀態；工具內容不收，只記數量。
 // - item 寫入後不再改內容（只有 final 旗標會補上），App 可以安心用 seq 增量同步。
+import path from "node:path";
 import fs from "node:fs";
 import { transcriptPath, forgetTranscriptPath } from "../lifecycle/transcript.mjs";
 import { rolloutPath } from "../codex/adapter.mjs";
@@ -120,9 +121,10 @@ function claudeEntry(e) {
   let text = Array.isArray(c) ? c.filter((x) => x.type === "text").map((x) => x.text).join("\n").trim() : typeof c === "string" ? c.trim() : "";
   // 用 SendUserFile 傳給使用者的檔案（2026-11-23 使用者 #113：對話說傳了圖，App 卻看不到）
   const sent = Array.isArray(c) ? c.filter((x) => x.type === "tool_use" && x.name === "SendUserFile" && x.input) : [];
+  const sentFiles = sent.flatMap((x) => [].concat(x.input.files || []).map(String));
   if (sent.length) text = [text, ...sent.flatMap((x) => [x.input.caption ? String(x.input.caption) : null, ...[].concat(x.input.files || []).map((f) => `傳送檔案：${f}`)])].filter(Boolean).join("\n");
   if (!text) return { tools };
-  return { id: `c:${e.uuid}`, role: "assistant", kind: "text", at: e.timestamp, text, tools, final: e.message?.stop_reason === "end_turn" && !tools };
+  return { id: `c:${e.uuid}`, role: "assistant", kind: "text", at: e.timestamp, text, tools, final: e.message?.stop_reason === "end_turn" && !tools, ...(sentFiles.length ? { sentFiles } : {}) };
 }
 
 // Antigravity transcript.jsonl 的一行 → item 或 null（USER_INPUT／PLANNER_RESPONSE；其他步驟算工具）
@@ -186,13 +188,15 @@ CREATE INDEX IF NOT EXISTS tl_last_final ON tl_items (conv_id, seq) WHERE role =
 CREATE TABLE IF NOT EXISTS tl_turns (conv_id TEXT NOT NULL, session TEXT NOT NULL, turn_id TEXT NOT NULL,
   state TEXT NOT NULL, at TEXT, error TEXT, PRIMARY KEY (conv_id, session, turn_id));
 CREATE INDEX IF NOT EXISTS tl_turn_latest ON tl_turns (conv_id, at DESC);
-CREATE TABLE IF NOT EXISTS tl_meta (k TEXT PRIMARY KEY, v TEXT);`);
+CREATE TABLE IF NOT EXISTS tl_meta (k TEXT PRIMARY KEY, v TEXT);
+CREATE TABLE IF NOT EXISTS tl_sent (conv_id TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY (conv_id, path));`);
   // 索引格式版本：解析規則改了就整個重建（下次打開對話時重讀紀錄）。2：收進工作中途送進來的訊息（queued_command）；3：其中帶圖片的內容陣列
   const TL_VERSION = "6";
   if (db.prepare("SELECT v FROM tl_meta WHERE k = 'version'").get()?.v !== TL_VERSION) {
     db.exec("DELETE FROM tl_items; DELETE FROM tl_sources; DELETE FROM tl_turns;");
     db.prepare("INSERT OR REPLACE INTO tl_meta (k, v) VALUES ('version', ?)").run(TL_VERSION);
   }
+  if (!db.prepare("PRAGMA table_info(tl_items)").all().some((c) => c.name === "data")) db.exec("ALTER TABLE tl_items ADD COLUMN data TEXT");
   const q = {
     src: db.prepare("SELECT * FROM tl_sources WHERE conv_id = ? AND key = ?"),
     addSrc: db.prepare("INSERT INTO tl_sources (conv_id, key, file) VALUES (?, ?, ?)"),
@@ -219,7 +223,13 @@ CREATE TABLE IF NOT EXISTS tl_meta (k TEXT PRIMARY KEY, v TEXT);`);
   };
   const locks = new Map();
 
+  // 對話傳過的檔案：解析當下就記下來，打開圖片不必再掃整份紀錄（掃描超過閘道時限會讓預覽失敗，使用者 #5910）
+  const sentKey = (p) => path.resolve(String(p)).toLowerCase();
+  const markSent = (convId, p) => { db.prepare("INSERT OR IGNORE INTO tl_sent (conv_id, path) VALUES (?,?)").run(convId, sentKey(p)); };
+  const wasSent = (convId, p) => Boolean(db.prepare("SELECT 1 FROM tl_sent WHERE conv_id = ? AND path = ?").get(convId, sentKey(p)));
+
   function insert(convId, it, session, pendingTools) {
+    for (const f of it.sentFiles || []) markSent(convId, f);
     const seq = q.maxSeq.get(convId).s + 1;
     const r = q.add.run(convId, seq, it.id, it.role, it.kind, it.at || null, String(it.text).slice(0, 200000), it.source || null,
       (it.tools || 0) + pendingTools, it.relayId ?? null, session, it.final ? 1 : 0);
@@ -330,7 +340,15 @@ CREATE TABLE IF NOT EXISTS tl_meta (k TEXT PRIMARY KEY, v TEXT);`);
     return { ...r, role: "platform", kind: "event", source: kindName, text: `${kindName}：${sum}`.slice(0, 160) };
   }
   const view0 = (r) => ({ seq: r.seq, id: r.id, role: r.role, kind: r.kind, at: r.at, text: r.text, source: r.source, toolCount: r.tool_count, relayMessageId: r.relay_id, final: Boolean(r.final), mediaId: r.kind === "media" ? r.id.replace(/^media:/, "") : null });
-  const view = (r) => asEvent(view0(r));
+  // 快問（使用者 #5818、#5819）：聊天裡的泡泡，作答＝在這個對話送出 reply＋答案；不排隊、沒答就捲走。
+  // 「交辦對象額度用完」的提示（qn:）也是一題單選。
+  const askOf = (r) => {
+    const n = /^qn:(\d+)$/.exec(r.id)?.[1];
+    if (n) return { ask: { type: "single", question: `⚠️ ${r.text.replace(/^（|）$/g, "")}`, options: ["請你接手"], default: "等它額度恢復", reply: `回覆 #${n} 的中斷提示（先確認它做到哪裡，不要重做已完成的部分）：` } };
+    if (!r.id.startsWith("ask:") || !r.data) return {};
+    try { return { ask: JSON.parse(r.data) }; } catch { return {}; }
+  };
+  const view = (r) => asEvent({ ...view0(r), ...askOf(r) });
   function page(convId, { after = null, before = null, limit = 50 } = {}) {
     limit = Math.max(1, Math.min(200, Number(limit) || 50));
     if (before != null) {
@@ -362,6 +380,13 @@ CREATE TABLE IF NOT EXISTS tl_meta (k TEXT PRIMARY KEY, v TEXT);`);
   const texts = (convId) => textsQ.all(convId);
   // 平台自己知道、但對話紀錄裡沒有的狀態（例如 Antigravity 因額度用完根本沒收進訊息）→ 插一則狀態
   function addStatus(convId, id, prefix, detail, at = new Date().toISOString()) { return insert(convId, { id, role: "platform", kind: "status", at, text: `（${prefix}${shortError(String(detail || "失敗"))}）` }, "platform", 0); }
+  // 快問：text 是舊版 App 看得到的純文字版，data 給新版畫泡泡
+  function addAsk(convId, id, ask, at = new Date().toISOString()) {
+    const text = [`（快問）${ask.question}`, ask.options.length ? `選項：${ask.options.join("／")}` : "", `沒回的話：${ask.default}`].filter(Boolean).join("\n");
+    const ok = insert(convId, { id, role: "platform", kind: "status", at, text }, "platform", 0);
+    if (ok) db.prepare("UPDATE tl_items SET data = ? WHERE conv_id = ? AND id = ?").run(JSON.stringify(ask), convId, id);
+    return ok;
+  }
   // 明確發布的圖片產物：以獨立時間軸項目交給 App／Web 呈現，不從一般文字或絕對路徑猜測。
   function addFile(convId, artifactId, text, at = new Date().toISOString()) { return insert(convId, { id: `file:${artifactId}`, role: "platform", kind: "message", at, text, source: "傳送檔案" }, "platform", 0); }
   function addMedia(convId, artifactId, title, at = new Date().toISOString()) { return insert(convId, { id: `media:${artifactId}`, role: "platform", kind: "media", at, text: title || "圖片產物", source: "媒體產物" }, "platform", 0); }
@@ -372,7 +397,7 @@ CREATE TABLE IF NOT EXISTS tl_meta (k TEXT PRIMARY KEY, v TEXT);`);
   };
   const lastFinal = (convId) => q.lastFinal.get(convId) || null;
   const codexTurnState = (convId) => q.lastTurn.get(convId) || null;
-  return { version: TL_VERSION, firstFinalAfterRelay, lastFinal, codexTurnState, refresh, page, lastSeq, lastUserAt, delivery, texts, addStatus, addMedia, addFile };
+  return { version: TL_VERSION, firstFinalAfterRelay, lastFinal, codexTurnState, refresh, page, lastSeq, lastUserAt, delivery, texts, addAsk, addStatus, addMedia, addFile, wasSent, markSent };
 }
 
 // 對話 → 紀錄檔清單（舊的在前）

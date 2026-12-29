@@ -122,6 +122,8 @@ data class Message(
     val mediaId: String? = null,
     /** 同一 seq 被平台補改時遞增；舊平台沒有此欄位時為 0。 */
     val revision: Long = 0,
+    /** 快問：作答＝在這個對話送出 reply＋答案。沒答就隨對話捲走。 */
+    val ask: QuickAsk? = null,
 ) {
     companion object {
         fun from(o: JSONObject) = Message(
@@ -139,7 +141,22 @@ data class Message(
             deliveryState = o.optStringOrNull("deliveryState"),
             mediaId = o.optStringOrNull("mediaId"),
             revision = o.optLong("revision", 0),
+            ask = o.optJSONObject("ask")?.let(QuickAsk::from),
         )
+    }
+}
+
+/** type：single（按一個就送）、multi（勾幾個再送）、text（打字回答） */
+data class QuickAsk(val type: String, val question: String, val options: List<String>, val fallback: String?, val reply: String) {
+    fun toJson(): JSONObject = JSONObject().put("type", type).put("question", question).put("options", org.json.JSONArray(options))
+        .put("default", fallback).put("reply", reply)
+
+    companion object {
+        fun from(o: JSONObject): QuickAsk? {
+            val options = o.optJSONArray("options")?.let { a -> (0 until a.length()).map { a.optString(it) } }.orEmpty()
+            val ask = QuickAsk(o.optString("type"), o.optString("question"), options, o.optString("default").takeIf { it.isNotBlank() && it != "null" }, o.optString("reply"))
+            return ask.takeIf { it.question.isNotBlank() && (it.type == "text" || it.options.isNotEmpty()) }
+        }
     }
 }
 
@@ -187,13 +204,85 @@ data class DialogOption(val n: Int, val text: String, val selected: Boolean = fa
     companion object { fun from(o: JSONObject) = DialogOption(o.getInt("n"), o.getString("text"), o.optBoolean("selected")) }
 }
 
+/** A short-lived, read-only record of a terminal dialog which has already disappeared. */
+data class RecentDialogSnapshot(
+    val at: String?,
+    val kind: String?,
+    val screen: String?,
+    val options: List<DialogOption> = emptyList(),
+    val note: String?,
+    val readOnly: Boolean = true,
+) {
+    companion object {
+        fun from(o: JSONObject) = RecentDialogSnapshot(
+            at = o.optStringOrNull("at"),
+            kind = o.optStringOrNull("kind"),
+            screen = o.optStringOrNull("screen"),
+            options = o.optJSONArray("options")?.let { a -> List(a.length()) { DialogOption.from(a.getJSONObject(it)) } }.orEmpty(),
+            note = o.optStringOrNull("note"),
+            readOnly = o.optBoolean("readOnly", true),
+        )
+    }
+}
+
 /** Safe, read-only view of Claude's terminal confirmation dialog. */
-data class ConversationDialog(val kind: String?, val label: String?, val canConfirm: Boolean, val screen: String?, val pressed: Boolean, val stillWaiting: Boolean = false, val options: List<DialogOption> = emptyList(), val afterKind: String? = null, val screenAfter: String? = null) {
-    companion object { fun from(o: JSONObject) = ConversationDialog(o.optStringOrNull("kind"), o.optStringOrNull("label"), o.optBoolean("canConfirm"), o.optStringOrNull("screen"), o.optBoolean("pressed"), o.optBoolean("stillWaiting"), o.optJSONArray("options")?.let { a -> List(a.length()) { DialogOption.from(a.getJSONObject(it)) } }.orEmpty(), o.optStringOrNull("afterKind"), o.optStringOrNull("screenAfter")) }
+data class ConversationDialog(val kind: String?, val label: String?, val canConfirm: Boolean, val screen: String?, val pressed: Boolean, val stillWaiting: Boolean = false, val options: List<DialogOption> = emptyList(), val afterKind: String? = null, val screenAfter: String? = null, val recentSnapshot: RecentDialogSnapshot? = null) {
+    companion object { fun from(o: JSONObject) = ConversationDialog(o.optStringOrNull("kind"), o.optStringOrNull("label"), o.optBoolean("canConfirm"), o.optStringOrNull("screen"), o.optBoolean("pressed"), o.optBoolean("stillWaiting"), o.optJSONArray("options")?.let { a -> List(a.length()) { DialogOption.from(a.getJSONObject(it)) } }.orEmpty(), o.optStringOrNull("afterKind"), o.optStringOrNull("screenAfter"), o.optJSONObject("recentSnapshot")?.let(RecentDialogSnapshot::from)) }
 }
 
 /** Only these two platform dialog kinds have safe, numbered choices to relay. */
 fun ConversationDialog.isActionableConfirmation(): Boolean = (afterKind ?: kind) in setOf("permission", "menu") && options.isNotEmpty()
+
+data class ContextSummaryItem(val id: String?, val text: String, val validity: String? = null, val seq: Long? = null) {
+    companion object {
+        fun from(o: JSONObject) = ContextSummaryItem(
+            id = o.optStringOrNull("id"),
+            text = o.optString("text"),
+            validity = o.optStringOrNull("validity"),
+            seq = if (o.has("seq") && !o.isNull("seq")) o.optLong("seq") else null,
+        )
+    }
+}
+
+data class ContextSummaryTreeNode(val id: String, val title: String, val status: String, val decision: String, val parent: String? = null) {
+    companion object {
+        fun from(o: JSONObject) = ContextSummaryTreeNode(
+            id = o.optString("id"),
+            title = o.optString("title"),
+            status = o.optString("status", "active"),
+            decision = o.optString("decision"),
+            parent = o.optStringOrNull("parent"),
+        )
+    }
+}
+
+/** The user-facing, read-only subset of a platform context-summary bundle. */
+data class ConversationContextSummary(
+    val pinned: List<ContextSummaryItem> = emptyList(),
+    val active: List<ContextSummaryItem> = emptyList(),
+    val tree: List<ContextSummaryTreeNode> = emptyList(),
+    val handoff: String? = null,
+    val updatedAt: String? = null,
+) {
+    val hasVisibleContent: Boolean
+        get() = pinned.any { it.validity == "active" } || active.isNotEmpty() || tree.any { it.parent == null } || !handoff.isNullOrBlank()
+
+    companion object {
+        fun from(o: JSONObject) = ConversationContextSummary(
+            pinned = o.optJSONArray("pinned")?.let { a -> List(a.length()) { ContextSummaryItem.from(a.getJSONObject(it)) } }.orEmpty(),
+            active = o.optJSONArray("active")?.let { a -> List(a.length()) { ContextSummaryItem.from(a.getJSONObject(it)) } }.orEmpty(),
+            tree = o.optJSONArray("tree")?.let { a -> List(a.length()) { ContextSummaryTreeNode.from(a.getJSONObject(it)) } }.orEmpty(),
+            handoff = o.optStringOrNull("handoff")?.takeIf { it.isNotBlank() },
+            updatedAt = o.optStringOrNull("updatedAt"),
+        )
+    }
+}
+
+data class ContextSummaryBundle(val summary: ConversationContextSummary?) {
+    companion object {
+        fun from(o: JSONObject) = ContextSummaryBundle(o.optJSONObject("summary")?.let(ConversationContextSummary::from))
+    }
+}
 
 /** 平台的錯誤：httpStatus 0 代表網路連不上。
  *

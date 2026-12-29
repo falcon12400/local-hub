@@ -42,12 +42,16 @@ export function collectHostContext({ logsDir, dataDir, perf = null, fromMs, toMs
 }
 
 // 只留最近 N 份、且不超過 maxAgeDays 天
-export function pruneDiagnostics(dir, { keep = 300, maxAgeDays = 30, now = Date.now } = {}) {
+export function pruneDiagnostics(dir, { keep = 300, maxAgeDays = 30, keepManual = 100, manualAgeDays = 90, now = Date.now } = {}) {
   try {
     const files = fs.readdirSync(dir).filter((f) => f.endsWith(".json")).sort();
-    const old = files.slice(0, Math.max(0, files.length - keep));
-    const cutoff = now() - maxAgeDays * 86400_000;
-    for (const f of files) { if (old.includes(f)) continue; try { if (fs.statSync(path.join(dir, f)).mtimeMs < cutoff) old.push(f); } catch {} }
+    const old = [];
+    // 使用者手動回報和自動紀錄各有自己的名額與期限：自動紀錄一天就能寫滿 300 份。
+    const manual = (f) => f.endsWith("-manual.json");
+    for (const [group, max, days] of [[files.filter((f) => !manual(f)), keep, maxAgeDays], [files.filter(manual), keepManual, manualAgeDays]]) {
+      const cutoff = now() - days * 86400_000, over = Math.max(0, group.length - max);
+      group.forEach((f, i) => { try { if (i < over || fs.statSync(path.join(dir, f)).mtimeMs < cutoff) old.push(f); } catch {} });
+    }
     for (const f of old) { try { fs.unlinkSync(path.join(dir, f)); } catch {} }
     return old.length;
   } catch { return 0; }

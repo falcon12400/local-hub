@@ -9,7 +9,7 @@ import path from "node:path";
 import process from "node:process";
 import { appendActivity } from "../src/app/activity-log.mjs";
 import { homePaths } from "../src/paths.mjs";
-import { installFromGit, backupDatabases, switchTo, readCurrent, latestStableTag, fetchReleaseApk, githubRepoOf } from "../src/versions.mjs";
+import { installFromGit, backupDatabases, switchTo, readCurrent, latestStableTag, isBadVersion, fetchReleaseApk, githubRepoOf } from "../src/versions.mjs";
 
 const root = path.resolve(import.meta.dirname, "..");
 const statusFile = path.join(homePaths(root).data, "restart-wait-status.json");
@@ -70,22 +70,33 @@ async function main() {
   const startedAt = new Date().toISOString();
   logRestart("requested", { notify: notifyConversation });
   // 開發版管道（data/update-config.json {"channel":"dev"}）：重啟時先把開發版 main 裝成新版本再切換，失敗自動退回（#3935 第 1c 步）。
-  // 沒設定就和以前一樣只重啟。裝不起來就不重啟，直接回報原因。
+  // 沒設定就和以前一樣只重啟。裝不起來（套件不同、抓不到 GitHub…）照常重啟目前版本，通知裡寫原因：
+  // 手機上的「重啟」是平台出狀況時的救急手段，不能因為更新失敗就連重啟都不做。
   const home = homePaths(root).home, dataDir = homePaths(root).data;
   let updateCfg = null; try { updateCfg = JSON.parse(fs.readFileSync(path.join(dataDir, "update-config.json"), "utf8")); } catch {}
   // 沒設定時：從 GitHub clone 下來的公開版預設走穩定版；開發者自己的倉庫（沒有 GitHub origin）照舊只重啟
   updateCfg ||= githubRepoOf(home) ? { channel: "stable" } : {};
-  let target = null, stableTag = null;
-  if (updateCfg.channel === "dev") {
-    target = installFromGit({ home, repo: updateCfg.repo || home, ref: updateCfg.ref || "main" });
-    if (readCurrent(home)?.id === target.id) target = null; // 已經是這一版，只重啟
-    logRestart("update-prepared", { id: target?.id ?? null });
-  } else if (updateCfg.channel === "stable") {
-    // 穩定版管道：家目錄是公開倉庫的 clone，裝 GitHub 上最新的 vX.Y.Z（失敗一樣自動退回）
-    stableTag = latestStableTag(home);
-    target = installFromGit({ home, repo: home, ref: stableTag });
-    if (readCurrent(home)?.id === target.id) target = null;
-    logRestart("update-prepared", { id: target?.id ?? null, tag: stableTag });
+  let target = null, stableTag = null, updateProblem = null;
+  // 退回過的版本不再裝回去（解壓前就擋），只重啟目前這一版
+  const skip = (id) => isBadVersion(home, id);
+  try {
+    if (updateCfg.channel === "dev") {
+      target = installFromGit({ home, repo: updateCfg.repo || home, ref: updateCfg.ref || "main", skip });
+    } else if (updateCfg.channel === "stable") {
+      // 穩定版管道：家目錄是公開倉庫的 clone，裝 GitHub 上最新的 vX.Y.Z（失敗一樣自動退回）
+      stableTag = latestStableTag(home);
+      target = installFromGit({ home, repo: home, ref: stableTag, skip });
+    }
+    if (target?.skipped) {
+      logRestart("update-skipped-bad", { id: target.id, tag: stableTag });
+      if (readCurrent(home)?.id !== target.id) updateProblem = `新版 ${stableTag || target.id} 上次換版失敗過，這次沒有再裝。`;
+      target = null; stableTag = null;
+    } else if (target && readCurrent(home)?.id === target.id) target = null; // 已經是這一版，只重啟
+    if (updateCfg.channel) logRestart("update-prepared", { id: target?.id ?? null, tag: stableTag });
+  } catch (error) {
+    target = null; stableTag = null;
+    updateProblem = `新版沒裝成：${error.message.slice(0, 300)}`;
+    logRestart("update-failed", { error: error.message });
   }
   let lastWaitKey = "";
   // Keep the relay running while we wait for turns to finish.  Draining here used
@@ -138,17 +149,34 @@ async function main() {
       restarted = await api("/api/health").catch((e) => { if (Date.now() > end) { if (target) return false; throw e; } return null; });
     }
   };
-  // 新版要連續 30 秒都健康、同一個 pid（一開就當掉或反覆重啟都算失敗）
+  // 手機走的是另一條路（app gateway → 主程式）：換版前通的，換版後也要通。/app/v1/info 不需權杖。
+  const gatewayPort = Number(process.env.APP_GATEWAY_PORT ?? 8706);
+  const phoneRoute = async (tries) => {
+    for (let i = 0; i < tries; i++) {
+      // 本機直接打沒有 Tailscale 身分，主程式會回 403：有回 403 就代表 gateway → 主程式是通的（忙或斷是 503）
+      try { if ([200, 403].includes((await fetch(`http://127.0.0.1:${gatewayPort}/app/v1/info`, { signal: AbortSignal.timeout(8_000) })).status)) return true; } catch {}
+      await sleep(2_000);
+    }
+    return false;
+  };
+  let checkPhone = false;
+  // 新版要連續 30 秒都健康、同一個 pid（一開就當掉或反覆重啟都算失敗），手機路由也要通過一次
   const stayedHealthy = async () => {
     if (!restarted) return false;
     const pid = restarted.pid;
     for (let i = 0; i < 15; i++) { await sleep(2_000); const h = await api("/api/health").catch(() => null); if (!h || h.pid !== pid) return false; }
+    if (checkPhone && !(await phoneRoute(30))) { logRestart("update", { phase: "phone-route-failed", port: gatewayPort }); return false; }
     return true;
   };
   let update = null;
+  let backup = null;
   if (target) {
-    const backup = backupDatabases(dataDir);
-    logRestart("update-backup", { dir: backup.dir });
+    // 備份失敗就不換版：此時平台已停止派送，丟錯會讓訊息一直排著，所以照常重啟目前版本
+    try { backup = backupDatabases(dataDir); logRestart("update-backup", { dir: backup.dir }); }
+    catch (error) { updateProblem = `更新前備份失敗，這次沒有換版：${error.message.slice(0, 300)}`; logRestart("update-failed", { error: error.message }); target = null; stableTag = null; }
+  }
+  if (target) {
+    checkPhone = gatewayPort > 0 && await phoneRoute(3);
     update = await switchTo({ home, id: target.id, source: updateCfg.channel, restart: doRestart, healthy: stayedHealthy, log: (x) => logRestart("update", x) });
     if (!restarted) throw new Error(`新版 ${target.id} 起不來，退回後也沒有回應；資料庫備份在 ${backup.dir}`);
   } else {
@@ -168,18 +196,18 @@ async function main() {
         const response = await fetch(`${baseUrl}/api/app/notifications`, {
           method: "POST",
           headers: { "content-type": "application/json", "x-requested-with": "local-hub", "x-relay-key": key },
-          body: JSON.stringify({ conversationId: notifyConversation, title: "本機整合平台", summary: "平台已完成安全重啟並恢復服務。", source: "restart-waiter", status: "已完成" }),
+          body: JSON.stringify({ conversationId: notifyConversation, title: "本機整合平台", summary: `平台已完成安全重啟並恢復服務。${updateProblem ? `⚠️ ${updateProblem}` : ""}`, source: "restart-waiter", status: "已完成" }),
         });
         notification = response.ok ? await response.json() : { error: `HTTP ${response.status}` };
         break;
       } catch (e) { notification = { error: e.message }; }
     }
   }
-  const updateNote = !update ? "" : update.ok ? `已換成新版 ${update.id}（上一版 ${update.prev ?? "家目錄程式"}）。` : `⚠️ 新版 ${update.failed} 健康檢查沒過，已自動退回 ${update.id ?? "家目錄程式"}，請查 logs/server.log。`;
+  const updateNote = !update ? (updateProblem ? `⚠️ ${updateProblem}目前還是原本的版本。` : "") : update.ok ? `已換成新版 ${update.id}（上一版 ${update.prev ?? "家目錄程式"}）。` : `⚠️ 新版 ${update.failed} 健康檢查沒過，已自動退回 ${update.id ?? "家目錄程式"}，請查 logs/server.log。`;
   if (notifyApp) await appNotify(`平台已重啟完成（${clock()}）。${updateNote}`, "已完成");
   await tellRequesters(`📢【平台重啟完成】你申請的安全重啟已在 ${clock()}（台灣時間）完成。${updateNote}請驗證要生效的功能，並告訴使用者結果。`).catch(() => {});
   logRestart("restarted", { totalSec: Math.round((Date.now() - Date.parse(startedAt)) / 1000), pid: restarted.pid });
-  save({ state: "restarted", restartedAt: new Date().toISOString(), pid: restarted.pid, notification, update });
+  save({ state: "restarted", restartedAt: new Date().toISOString(), pid: restarted.pid, notification, update, updateProblem });
 }
 
 async function appNotify(summary, status) {

@@ -36,7 +36,7 @@ node scripts/setup.mjs --apply   # 寫初始設定（自動功能先關著）、
 
 ## 5. 讓手機連得到
 `tailscale serve --bg --https=8706 http://127.0.0.1:8706`（憑證申請不下來時可暫用 `--http=8708`）。
-手機瀏覽器開 `<網址>/web/`，配對碼用 `node src/cli.mjs pair`（10 分鐘有效）。
+手機配對：在首次設定頁按「顯示配對 QR」，用手機相機掃「下載 App」裝好，再掃「配對」QR 按「用 App 開啟」。沒有設定頁時，手機瀏覽器開 `<網址>/web/`，配對碼用 `node src/cli.mjs pair`（10 分鐘有效）。App 只能連 https。
 
 ## 6. 在這台電腦上使用
 - Mac：按兩下 `scripts/mac/open.command`；Windows：按兩下 `scripts/open-hub.cmd`。會用瀏覽器打開網頁版並自動配對。請幫使用者在桌面做捷徑（先問）。

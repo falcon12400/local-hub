@@ -22,13 +22,25 @@ data class UpdateInfo(val versionCode: Int, val versionName: String, val size: L
 object Updater {
     private const val MIME = "application/vnd.android.package-archive"
 
+    /** 手機上裝的 APK 是不是就是平台上這一版（側載安裝的 base.apk 和下載的檔案位元組相同）。要在 IO 執行緒呼叫。 */
+    fun isInstalled(context: Context, info: UpdateInfo): Boolean {
+        val apk = File(context.applicationInfo.sourceDir)
+        if (apk.length() != info.size) return false
+        val md = MessageDigest.getInstance("SHA-256")
+        apk.inputStream().use { input ->
+            val buf = ByteArray(64 * 1024)
+            while (true) { val n = input.read(buf); if (n < 0) break; md.update(buf, 0, n) }
+        }
+        return md.digest().joinToString("") { "%02x".format(it) }.equals(info.sha256, ignoreCase = true)
+    }
+
     fun file(context: Context): File = File(File(context.cacheDir, "updates").apply { mkdirs() }, "update.apk")
 
     /**
      * 同步呼叫（IO 執行緒）。onProgress(已下載, 總數)
      * 斷線會自動重試（最多 6 次），並從已下載的位置續傳（平台支援 Range；If-Range 確保是同一版，換版就從頭下載）。
      */
-    fun download(baseUrl: String, token: String, info: UpdateInfo, dest: File, test: Boolean = false, onProgress: (Long, Long) -> Unit) {
+    fun download(baseUrl: String, token: String, info: UpdateInfo, dest: File, channel: String? = null, url: String? = null, onProgress: (Long, Long) -> Unit) {
         val tmp = File(dest.parentFile, "update.part")
         val tag = File(dest.parentFile, "update.part.sha")
         if (!tag.exists() || tag.readText() != info.sha256) { tmp.delete(); tag.writeText(info.sha256) }
@@ -36,7 +48,7 @@ object Updater {
         for (attempt in 0 until 6) {
             if (attempt > 0) Thread.sleep(3_000L * attempt)
             try {
-                downloadOnce(baseUrl, token, info, tmp, test, onProgress)
+                downloadOnce(baseUrl, token, info, tmp, channel, url, onProgress)
                 lastError = null
                 break
             } catch (e: IOException) { lastError = e }
@@ -55,13 +67,14 @@ object Updater {
         tag.delete()
     }
 
-    private fun downloadOnce(baseUrl: String, token: String, info: UpdateInfo, tmp: File, test: Boolean, onProgress: (Long, Long) -> Unit) {
+    private fun downloadOnce(baseUrl: String, token: String, info: UpdateInfo, tmp: File, channel: String?, url: String?, onProgress: (Long, Long) -> Unit) {
         val have = if (tmp.exists() && tmp.length() < info.size) tmp.length() else { tmp.delete(); 0L }
-        val conn = URL("${baseUrl.trimEnd('/')}/app/v1/app-update/apk${if (test) "?channel=test" else ""}").openConnection() as HttpURLConnection
+        // url 有值＝從 GitHub 下載，不帶主機的權杖
+        val conn = URL(url ?: "${baseUrl.trimEnd('/')}/app/v1/app-update/apk${channel?.let { "?channel=$it" } ?: ""}").openConnection() as HttpURLConnection
         try {
             conn.connectTimeout = 10_000
             conn.readTimeout = 30_000
-            conn.setRequestProperty("Authorization", "Bearer $token")
+            if (url == null) conn.setRequestProperty("Authorization", "Bearer $token")
             if (have > 0) { conn.setRequestProperty("Range", "bytes=$have-"); conn.setRequestProperty("If-Range", "\"${info.sha256}\"") }
             val code = conn.responseCode
             if (code != 200 && code != 206) throw HubException(code, "download", "下載失敗：${httpMeaning(code)}")

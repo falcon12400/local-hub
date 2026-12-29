@@ -73,7 +73,15 @@ object Logic {
     /** 手機記憶體有限：每個對話最多保留 limit 則（保留最新的） */
     fun trim(list: List<Message>, limit: Int = 600): List<Message> = if (list.size <= limit) list else list.takeLast(limit)
 
-    data class PairingInput(val baseUrl: String?, val code: String, val serverId: String? = null)
+    data class PairingInput(
+        val baseUrl: String?,
+        val code: String,
+        val serverId: String? = null,
+        val serverName: String? = null,
+    )
+
+    /** A pairing request received from the phone-camera app link. */
+    data class PairLink(val pairing: PairingInput)
 
     /**
      * 接受三種輸入：QR 內容的 JSON（{"v":1,"baseUrl":"…","code":"ABCD-EFGH"}）、
@@ -85,10 +93,34 @@ object Logic {
             return try {
                 val o = JSONObject(s)
                 val code = normalizeCode(o.optString("code")) ?: return null
-                PairingInput(o.optString("baseUrl").ifBlank { null }, code, o.optString("serverId").ifBlank { null })
+                PairingInput(
+                    baseUrl = o.optString("baseUrl").ifBlank { null },
+                    code = code,
+                    serverId = o.optString("serverId").ifBlank { null },
+                    serverName = o.optString("serverName").ifBlank { null },
+                )
             } catch (_: Exception) { null }
         }
         return normalizeCode(s)?.let { PairingInput(null, it) }
+    }
+
+    /**
+     * Parses only the app link handed to us by Android.  The embedded value is
+     * deliberately passed through [parsePairing] and [validBaseUrl] again: a
+     * browser or camera app is not trusted to select an arbitrary endpoint.
+     */
+    fun parsePairLink(raw: String): PairLink? = try {
+        val uri = java.net.URI(raw)
+        if (!uri.scheme.equals("localhub", ignoreCase = true) || !uri.host.equals("pair", ignoreCase = true)) return null
+        val encoded = uri.rawQuery?.split('&')?.firstOrNull { it.substringBefore('=').equals("data", ignoreCase = true) }
+            ?.substringAfter('=', missingDelimiterValue = "")
+            ?.takeIf { it.isNotBlank() }
+            ?: return null
+        val pairing = parsePairing(java.net.URLDecoder.decode(encoded, Charsets.UTF_8)) ?: return null
+        if (pairing.baseUrl.isNullOrBlank() || pairing.serverId.isNullOrBlank() || !validBaseUrl(pairing.baseUrl)) return null
+        PairLink(pairing)
+    } catch (_: Exception) {
+        null
     }
 
     private const val ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
@@ -142,7 +174,11 @@ object Logic {
         }
         val hidden = followers.values.flatten().mapTo(mutableSetOf()) { it.id }
         return CollaborationLayout(
-            visible = items.filterNot { it.id in hidden },
+            // 主對話代表整組：使用者傳給任何一個協作對話，整組就往前排（#5070）
+            visible = items.filterNot { it.id in hidden }.map { lead ->
+                val newest = (followers[lead.id].orEmpty() + lead).maxByOrNull(::activityKey) ?: lead
+                if (newest === lead) lead else lead.copy(lastUserMessageAt = newest.lastUserMessageAt)
+            },
             followersByLead = followers.mapValues { (_, children) -> byRecent(children) },
         )
     }

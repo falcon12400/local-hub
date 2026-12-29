@@ -160,7 +160,7 @@ ${text}`, { model: codexModelOf(threadId), effort: codexEffortOf(threadId), onUp
       const msgId = relay.enqueue({ target: id, source, sourceConversation, text, origin, wake: "never", external: true });
       codexJobs.set(msgId, { status: "sending", via: "agy-print" });
       const head = origin === "user" ? `[local-hub #${msgId}]【使用者本人經手機傳送】` : origin === "platform" ? `[local-hub #${msgId}]【平台例行訊息】` : `[local-hub #${msgId}]【程式代轉的通知，不代表使用者授權｜來源：${source}】`;
-      agySend(id.slice(4), `${head}\n${text}`, { model: agyModelOf(id.slice(4)), onUpdate: (r) => { codexJobs.set(msgId, { status: r.status, detail: r.detail, via: r.via }); if (r.status === "failed") agyFailHook?.(id, msgId, r.detail); } }).then(() => refreshAgyQuota());
+      agySend(id.slice(4), `${head}\n${text}`, { model: agyModelOf(id.slice(4)), onUpdate: (r) => { codexJobs.set(msgId, { status: r.status, detail: r.detail, via: r.via }); if (r.status === "failed") agyFailHook?.(id, msgId, r.detail); }, onModelFallback: ({ entryId, oldModel, newModel, newModelName }) => { setAgyModel(entryId, newModel); agyModelFallbackHook?.(`agy:${entryId}`, oldModel, newModel, newModelName); } }).then(() => refreshAgyQuota());
       return { code: 202, body: { messageId: msgId, via: "agy-print" } };
     }
     const target = id.startsWith("claude:") ? id : `claude:${id}`;
@@ -182,6 +182,7 @@ ${text}`, { model: codexModelOf(threadId), effort: codexEffortOf(threadId), onUp
   const setAgyModel = (id, model) => { const m = readJson(agyModelFile, {}); m[id] = model; writeJson(agyModelFile, m); };
   // Antigravity 送訊失敗（額度用完等）時通知 App 時間軸（app-api 設定）
   let agyFailHook = null;
+  let agyModelFallbackHook = null;
   async function createAgy({ from, text, origin = "user", project = null, model = null, title = null }) {
     model = model ? String(model).trim() : null;
     if (model) { const ms = await agyModels(); if (ms.length && !ms.some((x) => x.id === model)) return { code: 400, body: { error: `沒有這個 Antigravity 模型：${model}` } }; }
@@ -485,5 +486,5 @@ ${text}`, { model: codexModelOf(threadId), effort: codexEffortOf(threadId), onUp
     const all = readJson(codexEffortFile, {}); all[id] = effort; writeJson(codexEffortFile, all);
     return { code: 200, body: { id: `codex:${id}`, reasoningEffort: effort, applies: "next-turn" } };
   }
-  return { registerMember, setCodexQueuedHook: (fn) => { codexQueuedHook = fn; }, ephemeralSubmit: (b, o) => ephemeral.submit(b, o), switchCodexEffort, codexEffortOf, userMessagesBetween: (a, b, t) => relay.userMessagesBetween(a, b, t), laneBusy: (t) => relay.laneBusy(t), isDraining: () => relay.isDraining(), activityRows: (c, p) => relay.activityRows(c, p), maxMessageId: () => relay.maxMessageId(), pendingAsks: (s) => relay.pendingAsks(s), sentAfter: (n, t, a, o) => relay.sentAfter(n, t, a, o), browserRunning: () => browser.running(), handle, sendMessage, createAgy, switchAgyModel, switchCodexModel, stopConversation, setAgyFailHook: (fn) => { agyFailHook = fn; }, agyModels, agyModelOf, codexModels, codexModelOf, codexState, expedite: (id) => relay.expedite(id), cancel: (id) => relay.cancel(id), retry: (id) => relay.retry(id), messageStatus, saveUpload, inboxDir };
+  return { registerMember, setCodexQueuedHook: (fn) => { codexQueuedHook = fn; }, ephemeralSubmit: (b, o) => ephemeral.submit(b, o), switchCodexEffort, codexEffortOf, userMessagesBetween: (a, b, t) => relay.userMessagesBetween(a, b, t), laneBusy: (t) => relay.laneBusy(t), isDraining: () => relay.isDraining(), activityRows: (c, p) => relay.activityRows(c, p), maxMessageId: () => relay.maxMessageId(), pendingAsks: (s) => relay.pendingAsks(s), quotaFailures: (s) => relay.quotaFailures(s), sentAfter: (n, t, a, o) => relay.sentAfter(n, t, a, o), browserRunning: () => browser.running(), handle, sendMessage, createAgy, switchAgyModel, switchCodexModel, stopConversation, setAgyFailHook: (fn) => { agyFailHook = fn; }, setAgyModelFallbackHook: (fn) => { agyModelFallbackHook = fn; }, agyModels, agyModelOf, codexModels, codexModelOf, codexState, expedite: (id) => relay.expedite(id), cancel: (id) => relay.cancel(id), retry: (id) => relay.retry(id), messageStatus, saveUpload, inboxDir };
 }

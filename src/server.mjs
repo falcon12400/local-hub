@@ -130,6 +130,11 @@ const pluginHost = createPluginHost({ plugins, dataDir, logsDir, port: PORT, cor
 appApi.setPlatformOps({
   info: () => ({ current: readJson(path.join(homeDir, "current.json")), update: readJson(path.join(dataDir, "update-config.json")), lastRestart: readJson(path.join(dataDir, "restart-wait-status.json")), safeMode: plugins.safeMode(), jobs: pluginHost.status() }),
   restart: () => startRestart({ app: true }),
+  // 測試版是哪個分支：由 CLI platform-test <分支> 記在 data/platform-test.json
+  testRef: () => readJson(path.join(dataDir, "platform-test.json"))?.ref || null,
+  testOn: () => { fs.writeFileSync(path.join(dataDir, "update-config.json"), JSON.stringify({ channel: "dev", ref: readJson(path.join(dataDir, "platform-test.json")).ref })); return startRestart({ app: true }); },
+  // 切回進測試版之前的更新來源（開發者是 main）；沒記錄才用公開穩定版，避免把主機降回舊的公開版
+  testOff: () => { fs.writeFileSync(path.join(dataDir, "update-config.json"), JSON.stringify(readJson(path.join(dataDir, "platform-test.json"))?.back || { channel: "stable" })); return startRestart({ app: true }); },
   safeModeRestart: () => { fs.writeFileSync(path.join(dataDir, "plugins-safe-mode"), new Date().toISOString()); return startRestart({ app: true }); },
 });
 if (!process.env.LOCAL_HUB_TEST) setInterval(() => { try { pluginHost.tick(); } catch (e) { console.error(`[外掛] ${e.message}`); } }, 10_000).unref();

@@ -22,6 +22,7 @@
 //   node src/cli.mjs job run <對話> --cwd <絕對資料夾> -- <程式> [參數…]  由平台執行並追蹤長工作
 //   node src/cli.mjs job list [--owner <對話>] [--active] | show <id> | stop <id> | waiting <id> --reason "…" | heartbeat <id> [--note "…"] | note <id> --text "…" | complete <id> [--status completed|failed] [--summary "…"]
 //   node src/cli.mjs search "<關鍵字>" [--days 7]  搜尋所有對話的近期紀錄（找「是哪個對話做的」）
+//   node src/cli.mjs ask --from <對話> --question 題目 --default 沒回就怎麼做 [--type single|multi|text] [--option 甲 --option 乙]
 //   node src/cli.mjs publish-apk [說明]              把剛建好的 debug APK 發布給手機 App 的「檢查更新」
 //   node src/cli.mjs open                        在這台電腦打開網頁版（自動配對）
 //   node src/cli.mjs pair                        產生手機 App 配對碼（一次性，10 分鐘有效）
@@ -87,6 +88,28 @@ else if (cmd === "dry-run") {
   const ni = process.argv.indexOf("--notify");
   const r = await fetch("http://127.0.0.1:8702/api/restart/request", { method: "POST", headers: { "content-type": "application/json", "x-requested-with": "local-hub", "x-relay-key": key }, body: JSON.stringify({ notify: ni > 0 ? process.argv[ni + 1] : null }) });
   out(await r.json());
+} else if (cmd === "platform-test") {
+  // platform-test <分支> --notify <對話>：把分支裝成平台測試版並安全重啟（起不來自動退回）；--off 換回正式版。手機「設定」也能換回
+  const fs = await import("node:fs");
+  const { data } = homePaths(root);
+  const off = process.argv.includes("--off"), ref = process.argv[3];
+  if (!off && (!ref || ref.startsWith("--"))) { out({ error: "用法：platform-test <分支>|--off --notify <對話>" }); process.exit(1); }
+  const file = path.join(data, "update-config.json");
+  const before = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null;
+  const testFile = path.join(data, "platform-test.json");
+  const parse = (t) => { try { return JSON.parse(String(t).replace(/^\uFEFF/, "")); } catch { return null; } };
+  const saved = fs.existsSync(testFile) ? parse(fs.readFileSync(testFile, "utf8")) : null;
+  // back＝進測試版之前的更新來源，換回正式版用它；已經在測試版時沿用原本記的
+  const prev = before === null ? null : parse(before);
+  const back = prev && prev.ref !== saved?.ref ? prev : saved?.back;
+  fs.writeFileSync(file, JSON.stringify(off ? back || { channel: "stable" } : { channel: "dev", ref }));
+  if (!off) fs.writeFileSync(testFile, JSON.stringify({ ref, back })); // 手機換回正式版後還能再換過來
+  const key = fs.readFileSync(path.join(data, "relay.key"), "utf8").trim();
+  const ni = process.argv.indexOf("--notify");
+  const r = await fetch("http://127.0.0.1:8702/api/restart/request", { method: "POST", headers: { "content-type": "application/json", "x-requested-with": "local-hub", "x-relay-key": key }, body: JSON.stringify({ notify: ni > 0 ? process.argv[ni + 1] : null }) });
+  const res = await r.json();
+  if (!r.ok) { if (before === null) fs.rmSync(file, { force: true }); else fs.writeFileSync(file, before); }
+  out(res);
 } else if (cmd === "decision") {
   // decision add（預設 decision）／task／note [專案] --from <發起對話> --title "…" --text "…" --assignee <負責對話>
   const arg = (k) => { const i = process.argv.indexOf(k); return i > 0 ? process.argv[i + 1] : undefined; };
@@ -224,11 +247,11 @@ else if (cmd === "dry-run") {
 } else if (cmd === "publish-apk") {
   const fs = await import("node:fs"); const crypto = await import("node:crypto");
   // --test：發到測試版位置，不影響正式版；--from <資料夾>：用那個分支工作區打包出來的 APK；--test --clear：撤掉測試版
-  const args = process.argv.slice(3), test = args.includes("--test"), fromAt = args.indexOf("--from");
+  const args = process.argv.slice(3), custom = args.includes("--custom"), test = custom || args.includes("--test"), slot = custom ? "custom" : "test", fromAt = args.indexOf("--from");
   const from = fromAt >= 0 ? path.resolve(args[fromAt + 1] || "") : root;
   const notes = args.filter((a, i) => !a.startsWith("--") && !(fromAt >= 0 && i === fromAt + 1)).join(" ");
   if (test && args.includes("--clear")) {
-    for (const f of ["test.json", "app-test.apk"]) fs.rmSync(path.join(root, "android-app", "dist", f), { force: true });
+    for (const f of [`${slot}.json`, `app-${slot}.apk`]) fs.rmSync(path.join(root, "android-app", "dist", f), { force: true });
     out({ cleared: true }); process.exit(0);
   }
   const out1 = path.join(from, "android-app", "app", "build", "outputs", "apk", "debug");
@@ -238,10 +261,10 @@ else if (cmd === "dry-run") {
   const buf = fs.readFileSync(src);
   const rel = { versionCode: meta.versionCode, versionName: meta.versionName, size: buf.length, sha256: crypto.createHash("sha256").update(buf).digest("hex"), publishedAt: new Date().toISOString(), notes };
   // 每版一個檔名：手機正在下載舊版時，舊檔被占用也不影響發布（Windows 不能覆蓋使用中的檔案）
-  rel.file = test ? "app-test.apk" : `app-${meta.versionCode}.apk`;
+  rel.file = test ? `app-${slot}.apk` : `app-${meta.versionCode}.apk`;
   fs.writeFileSync(path.join(dist, rel.file + ".tmp"), buf); fs.renameSync(path.join(dist, rel.file + ".tmp"), path.join(dist, rel.file));
   if (test) {
-    fs.writeFileSync(path.join(dist, "test.json"), JSON.stringify(rel, null, 2));
+    fs.writeFileSync(path.join(dist, `${slot}.json`), JSON.stringify(rel, null, 2));
     out(rel); process.exit(0);
   }
   // 只留最新 3 版（刪不掉的＝正在下載，下次再清）
@@ -272,6 +295,14 @@ else if (cmd === "dry-run") {
     const body = { project: proj, ...(sub === "join" ? { add: ids } : sub === "leave" ? { remove: ids } : { lead: ids[0] }) };
     out(await (await fetch("http://127.0.0.1:8702/api/v1/projects/members", { method: "POST", headers: H, body: JSON.stringify(body) })).json());
   } else throw new Error("用法：project create｜list｜join｜leave｜lead");
+}
+else if (cmd === "ask") {
+  // 快問：聊天裡的泡泡，不用等回覆。--option 可重複
+  const pick = (k) => process.argv.flatMap((a, i) => (a === k ? [process.argv[i + 1]] : []));
+  const { readFileSync } = await import("node:fs");
+  const H = { "content-type": "application/json", "x-requested-with": "local-hub", "x-relay-key": readFileSync(path.join(homePaths(root).data, "relay.key"), "utf8").trim() };
+  const body = JSON.stringify({ conversationId: pick("--from")[0], type: pick("--type")[0] || "single", question: pick("--question")[0], options: pick("--option"), default: pick("--default")[0] });
+  out(await (await fetch("http://127.0.0.1:8702/api/app/asks", { method: "POST", headers: H, body })).json());
 }
 else if (cmd === "pair") out(await api("POST", "/api/app/pairing"));
 else if (cmd === "open") {

@@ -1,9 +1,10 @@
+import os from "node:os";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { extractPaths, kindOf, createMentions } from "../src/app/mentions.mjs";
+import { extractPaths, kindOf, createMentions, toolPathsOf } from "../src/app/mentions.mjs";
 
 const B = String.fromCharCode(92); // 反斜線
 const win = (...parts) => parts.join(B);
@@ -42,4 +43,19 @@ test("提到的檔案：合併文字提到與工具呼叫（送出／建立／�
   assert.equal(list[0].mentions, 2); assert.equal(list[0].firstMentionedAt, "2026-11-23T00:30:00Z");
   assert.equal(await m.allowed(proj, sent), true);
   assert.equal(await m.allowed(proj, secret), false);
+});
+
+test("工具呼叫：只讀新增部分；跨區塊的長行、還沒換行的最後一行都不漏不重複", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tool-paths-"));
+  const file = path.join(dir, "t.jsonl");
+  const line = (p, pad = "") => JSON.stringify({ type: "assistant", timestamp: "2026-01-01T00:00:00Z", pad, message: { content: [{ type: "tool_use", name: "Write", input: { file_path: p } }] } });
+  fs.writeFileSync(file, line("/a/1", "中".repeat(800_000)) + "\n" + line("/a/2"));
+  const paths = async () => (await toolPathsOf(file)).map((x) => x.path);
+  assert.deepEqual(await paths(), ["/a/1", "/a/2"]);
+  fs.appendFileSync(file, "\n" + line("/a/3") + "\n");
+  const [x, y] = await Promise.all([paths(), paths()]);
+  assert.deepEqual(x, ["/a/1", "/a/2", "/a/3"]); assert.deepEqual(y, x);
+  fs.writeFileSync(file, line("/b/1") + "\n");
+  assert.deepEqual(await paths(), ["/b/1"], "檔案變小就整份重讀");
+  fs.rmSync(dir, { recursive: true, force: true });
 });

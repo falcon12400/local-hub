@@ -38,8 +38,9 @@ textarea { resize: vertical; }
 #app, .screen { height: 100%; }
 
 /* 配對 */
-#pair { display: grid; place-items: center; padding: 16px; }
+#pair-choice:not(.hidden), #pair { display: grid; place-items: center; padding: 16px; }
 .pair-box { width: min(420px, 100%); background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 24px; display: grid; gap: 12px; }
+.choice { text-align: center; padding: 10px; border-radius: 8px; background: var(--accent); color: #fff; text-decoration: none; font-weight: 600; }
 .pair-box h1 { margin: 0; font-size: 20px; }
 .pair-box label { display: grid; gap: 4px; }
 
@@ -105,8 +106,8 @@ textarea { resize: vertical; }
 .chat-dialog { background: color-mix(in srgb, #e0a800 18%, var(--panel)); border-bottom: 1px solid var(--line); padding: 8px 14px; }
 .chat-dialog pre { white-space: pre-wrap; word-break: break-all; max-height: 220px; overflow: auto; margin: 6px 0; font-size: 12px; background: var(--panel); padding: 6px; border-radius: 6px; }
 .chat-dialog button { margin-right: 8px; }
-.chat-questions { background: color-mix(in srgb, var(--chip) 72%, var(--panel)); border-bottom: 1px solid var(--line); padding: 3px 14px 8px; max-height: 42vh; overflow-y: auto; }
-.question-toggle { border: 0; background: transparent; width: 100%; display: flex; justify-content: space-between; align-items: center; padding: 6px 0; text-align: left; font-weight: 650; }
+.chat-questions { background: color-mix(in srgb, var(--chip) 72%, var(--panel)); border-bottom: 1px solid var(--line); padding: 0 14px 8px; max-height: 42vh; overflow-y: auto; }
+.question-toggle { border: 0; background: transparent; width: 100%; display: flex; justify-content: space-between; align-items: center; padding: 9px 0 6px; position: sticky; top: 0; z-index: 1; background: color-mix(in srgb, var(--chip) 72%, var(--panel)); border-radius: 0; text-align: left; font-weight: 650; }
 .question-card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 9px 10px; margin-top: 6px; display: grid; gap: 6px; }
 .question-text { white-space: pre-wrap; }
 .question-background summary { color: var(--accent); cursor: pointer; font-size: 13px; }
@@ -118,6 +119,8 @@ textarea { resize: vertical; }
 .line.right { justify-content: flex-end; }
 .bubble { max-width: min(760px, 85%); background: var(--ai); border-radius: 12px; padding: 8px 12px; overflow-wrap: anywhere; }
 .bubble.user { background: var(--me); }
+.ask-card { background: var(--warn-bg); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; display: grid; gap: 8px; margin: 6px 0; flex: none; }
+.ask-option { display: flex; gap: 8px; align-items: center; }
 .bubble.other { background: var(--other); color: var(--muted); cursor: pointer; }
 .meta { font-size: 12px; color: var(--muted); margin-bottom: 2px; }
 .text { white-space: pre-wrap; }
@@ -204,6 +207,34 @@ body.offline .chat-title .muted { color: var(--red); }
   .quota-row { grid-template-columns: 1fr; }
 }
 
+/* 手機寬度照 App 主畫面（使用者 #5908）；電腦寬度不變 */
+.arrange, .row-more, .phone-only { display: none; }
+dialog.pop { margin: 56px 12px 0 auto; width: max-content; min-width: 200px; padding: 8px 0; }
+dialog.pop button { display: block; width: 100%; text-align: left; border: 0; background: none; padding: 12px 18px; }
+.pop-sec { padding: 8px 18px 2px; font-size: 12.5px; color: var(--accent); border-top: 1px solid var(--line); margin-top: 4px; }
+.summary-body { max-height: 60vh; overflow-y: auto; }
+.summary-body h3 { font-size: 14px; margin: 10px 0 4px; }
+.summary-body p { margin: 3px 0; font-size: 13.5px; white-space: pre-wrap; }
+@media (max-width: 760px) {
+  .arrange { display: block; align-self: flex-start; margin: 4px 10px 8px; border: 0; background: none; color: var(--accent); font: inherit; }
+  .arrange.hidden, #conv-sort-mode, #conv-list-mode, #platform-admin-quick { display: none; }
+  .side-head, #side #notify-btn { display: none; }
+  #side > #list { flex: 1; min-height: 0; }
+  #main { grid-template-columns: minmax(0, 1fr); }
+  #side { padding-top: 52px; }
+  .row-more { display: inline-block; padding: 0 6px; font-size: 20px; line-height: 1; }
+  #side-title { display: block; position: fixed; top: 16px; left: 14px; font-size: 20px; font-weight: 600; z-index: 4; }
+  body.detail-open #side-title { display: none; }
+  /* 聊天標題列：← 返回、名稱與狀態、⋮、☰ */
+  #chat .chat-head { flex-wrap: nowrap; padding-right: 60px; }
+  #chat .chat-title { flex: 1 1 0; min-width: 0; overflow: hidden; }
+  .chat-head #chat-project-actions, .chat-head #admin-btn, .chat-head #model-btn, .chat-head #effort-btn, .chat-head #fresh-btn { display: none; }
+  .chat-head #chat-more { display: inline-block; border: 0; background: none; font-size: 22px; padding: 0 8px; }
+  .chat-head .back { border: 0; background: none; color: var(--accent); }
+  .chat-head .back::after { content: " 返回"; }
+  dialog.pop button:focus { outline: none; }
+}
+
 .tier-貴 { color: #e57373; }
 .tier-中 { color: #ffb74d; }
 .tier-便宜 { color: #81c784; }
@@ -222,6 +253,13 @@ body.offline .chat-title .muted { color: var(--red); }
 .chat-head { padding-right: 64px; }
 #menu-dialog { margin: 0 0 0 auto; height: 100%; max-height: 100%; width: min(420px, calc(100vw - 48px)); border-radius: 14px 0 0 14px; overflow-y: auto; }
 @media (max-width: 760px) { .side-head { padding-right: 64px; } }
+/* 手機窄螢幕：名稱一行、按鈕另起一行，不讓按鈕擠成直排（2026-12-28 使用者 #5799） */
+.chat-head button { white-space: nowrap; }
+@media (max-width: 760px) {
+  .chat-head { flex-wrap: wrap; row-gap: 6px; }
+  .chat-title { flex: 1 1 calc(100% - 64px); }
+  .chat-head > button:not(.back) { padding: 4px 9px; font-size: 13px; }
+}
 .menu-head { display: flex; justify-content: space-between; align-items: center; }
 .menu-head h2 { margin: 0; }
 .update-pill { font-size: 11px; font-weight: 600; vertical-align: middle; padding: 1px 8px; border: 0; border-radius: 999px; background: var(--red); color: #fff; cursor: pointer; }
@@ -249,3 +287,129 @@ button.menu-row.danger { color: var(--red); }
 .pa-card { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin: 8px 0; display: flex; flex-direction: column; gap: 4px; }
 .pa-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
 .pa-card pre { white-space: pre-wrap; word-break: break-all; max-height: 200px; overflow: auto; }
+#feedback-text { width: 100%; box-sizing: border-box; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 10px; padding: 10px; font: inherit; }
+
+/* 手機版目錄與各頁（phone.js） */
+dialog.pop { min-width: 220px; max-width: 280px; max-height: 80vh; overflow-y: auto; }
+dialog.pop hr { border: 0; border-top: 1px solid var(--line); margin: 4px 0; }
+.pop-sec.first { border-top: 0; margin-top: 0; }
+dialog.pop .ph-pill { width: auto; margin: 2px 12px; padding: 2px 10px; border-radius: 99px; background: #c62828; color: #fff; font-size: 12px; }
+.ph-tool { display: block; padding: 10px 18px 10px 30px; color: inherit; text-decoration: none; }
+.ph-tool span { display: block; font-size: 12.5px; color: var(--muted); }
+dialog.ph-page { width: 100%; max-width: 100%; height: 100%; max-height: 100%; margin: 0; border: 0; border-radius: 0; padding: 0; overflow-y: auto; }
+.ph-bar { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 8px; padding: 10px 8px; background: var(--panel); }
+.ph-bar h2 { margin: 0; font-size: 20px; font-weight: 500; }
+.ph-body { display: flex; flex-direction: column; gap: 8px; padding: 8px 16px 24px; }
+.ph-body hr { width: 100%; border: 0; border-top: 1px solid var(--line); margin: 6px 0; }
+.ph-body h3 { margin: 4px 0; font-size: 20px; font-weight: 500; }
+.ph-label { font-size: 13px; font-weight: 600; }
+.ph-note { margin: 0; font-size: 12.5px; color: var(--muted); white-space: pre-wrap; }
+.ph-accent { color: var(--accent); }
+.ph-text { align-self: flex-start; border: 0; background: none; color: var(--accent); padding: 6px 8px; font-weight: 600; }
+.ph-text.error { color: #c62828; }
+.ph-text:disabled, .ph-chip:disabled { opacity: .4; }
+.ph-full { width: 100%; border-radius: 99px; padding: 10px; flex: none; }
+.ph-outline { border-radius: 99px; background: none; color: var(--accent); padding: 8px 14px; }
+.ph-chips, .ph-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ph-chip { border-radius: 8px; background: none; padding: 6px 12px; }
+.ph-chip.on { background: color-mix(in srgb, var(--accent) 22%, transparent); border-color: transparent; }
+.ph-tabs { display: grid; grid-template-columns: 1fr 1fr; margin: -8px -16px 4px; border-bottom: 1px solid var(--line); }
+.ph-tabs button { border: 0; border-radius: 0; background: none; padding: 12px; }
+.ph-tabs button.on { color: var(--accent); border-bottom: 3px solid var(--accent); }
+.ph-grow { flex: 1; min-width: 0; }
+.ph-end { justify-content: flex-end; }
+.ph-col { display: flex; flex-direction: column; gap: 8px; }
+.ph-col textarea { width: 100%; }
+.ph-choice { display: block; width: 100%; text-align: left; border: 1px solid var(--line); border-radius: 12px; background: none; padding: 12px; }
+.ph-choice.on { border: 2px solid var(--accent); }
+.ph-choice span { display: block; font-size: 12.5px; color: var(--muted); }
+.ph-pre { max-height: 30vh; overflow: auto; font-size: 11px; white-space: pre-wrap; margin: 0; }
+.ph-code { font-size: 28px; letter-spacing: 3px; padding: 8px 0; }
+dialog.ph-modal { width: calc(100vw - 32px); border-radius: 20px; padding: 14px; }
+.ph-modal > * + * { margin-top: 8px; }
+.ph-modal h2 { margin: 0; font-size: 20px; font-weight: 500; }
+.ph-quota-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; max-height: 65vh; overflow-y: auto; }
+.ph-wide { grid-column: 1 / -1; }
+.ph-quota { display: flex; flex-direction: column; gap: 6px; border: 1px solid var(--line); border-radius: 12px; padding: 12px; min-width: 0; }
+.ph-quota-head { display: flex; justify-content: space-between; gap: 6px; }
+dialog.pop:focus, dialog.ph-modal:focus, .ph-bar button:focus:not(:focus-visible), dialog.pop button:focus { outline: none; }
+.ph-bar button:focus { outline: none; }
+
+/* 手機主畫面照 App（ConversationListScreen） */
+@media (max-width: 760px) {
+  #side-title { font-size: 22px; font-weight: 400; }
+  #menu-btn { border: 0; background: none; font-size: 22px; color: var(--accent); }
+  #side { padding-top: 56px; }
+  .arrange { appearance: none; -webkit-appearance: none; max-width: calc(100% - 20px); }
+}
+
+
+.ph-center { align-self: center; }
+
+/* 手機標題列：← 返回、圖示、名稱、⋮、☰ 同一條中線（使用者 #5930） */
+@media (max-width: 760px) {
+  #side-title { top: 10px; line-height: 36px; }
+  #chat .chat-head { height: 88px; padding: 0 56px 0 4px; gap: 6px; align-items: center; row-gap: 0; }
+  #chat #chat-mark { display: block; width: 26px; height: 26px; object-fit: contain; flex: none; }
+  #chat #chat-name { font-size: 22px; font-weight: 400; line-height: 1.25; }
+  #chat .chat-title > * { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #chat .chat-title .hub-id { display: block; font-size: 11.5px; font-family: inherit; }
+  #chat .chat-title .hub-id.hidden { display: none; }
+  #chat .chat-head .back, #chat .chat-head #chat-more { height: 36px; line-height: 36px; padding-top: 0; padding-bottom: 0; flex: none; }
+  body.detail-open #menu-btn { top: 26px; right: 10px; }
+  #input { resize: none; }
+}
+
+/* ⋮ 與 ☰ 不靠字型畫：各手機字型高低不一，畫成圖形才會同一條中線 */
+@media (max-width: 760px) {
+  #menu-btn, #chat .chat-head #chat-more { font-size: 0; width: 40px; height: 36px; padding: 0; display: flex; align-items: center; justify-content: center; }
+  #menu-btn::before { content: ""; width: 18px; height: 2px; background: var(--accent); box-shadow: 0 -6px var(--accent), 0 6px var(--accent); }
+  #chat .chat-head #chat-more::before { content: ""; width: 4px; height: 4px; border-radius: 2px; background: var(--accent); box-shadow: 0 -7px var(--accent), 0 7px var(--accent); }
+}
+
+/* 對話卡片（手機與電腦共用） */
+.ph-card { flex: none; margin: 0 16px 8px; padding: 12px 14px; border: 1px solid #cac4d0; border-radius: 14px; background: var(--panel); text-align: left; cursor: pointer; }
+.ph-card.sub { margin-left: 38px; padding-top: 9px; padding-bottom: 9px; }
+.ph-card.unread { background: color-mix(in srgb, var(--accent) 16%, var(--panel)); border-color: color-mix(in srgb, var(--accent) 55%, transparent); }
+.ph-card-row { display: flex; align-items: center; min-width: 0; }
+.ph-mark { width: 26px; height: 26px; object-fit: contain; margin-right: 8px; flex: none; }
+.ph-dot { width: 8px; height: 8px; border-radius: 4px; background: var(--accent); margin-right: 7px; flex: none; }
+.ph-title { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 16px; font-weight: 500; }
+.ph-card.unread .ph-title { font-weight: 700; }
+.ph-light { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: #388e3c; flex: none; }
+.ph-light::before { content: ""; width: 8px; height: 8px; border-radius: 4px; background: currentColor; }
+.ph-light.working { color: #d48a00; }
+.ph-count { margin-left: 8px; padding: 2px 8px; border-radius: 11px; background: var(--accent); color: #fff; font-size: 12px; }
+.ph-more { margin-left: 4px; width: 40px; text-align: center; font-size: 22px; color: var(--accent); flex: none; }
+.ph-sub { font-size: 12.5px; color: var(--muted); }
+.ph-collab { display: flex; justify-content: flex-end; }
+.ph-collab button { border: 0; border-radius: 99px; min-height: 32px; padding: 0 8px; font-size: 11.5px; color: var(--accent); background: color-mix(in srgb, var(--muted) 14%, transparent); }
+/* 電腦寬度（使用者 #5933）：左欄精簡、聊天標題列兩行且按鈕對齊 */
+@media (min-width: 761px) {
+  .arrange { display: block; align-self: flex-start; margin: 0 10px 8px; border: 0; background: none; color: var(--accent); font: inherit; appearance: none; -webkit-appearance: none; cursor: pointer; }
+  .arrange.hidden, #conv-sort-mode, #conv-list-mode, #platform-admin-quick { display: none; }
+  .side-head { padding: 10px 8px; gap: 4px; }
+  .side-head .tabs, .side-actions { gap: 4px; }
+  .side-head .tab, .side-head button { white-space: nowrap; padding-left: 7px; padding-right: 7px; font-size: 13.5px; }
+  .side-head .notify-btn { margin: 0; height: 36px; }
+  .side-actions { align-items: center; margin-left: auto; }
+  .side-actions #new-btn { height: 36px; }
+  .ph-card { margin: 0 10px 8px; padding: 10px 12px; }
+  .ph-card.sub { margin-left: 28px; }
+  .ph-card:hover, .ph-card.active { border-color: var(--accent); }
+  #list { scrollbar-width: thin; }
+  #chat .chat-head { flex-wrap: nowrap; height: 64px; padding: 0 60px 0 14px; gap: 10px; align-items: center; }
+  #chat #chat-mark { display: block; width: 26px; height: 26px; object-fit: contain; flex: none; }
+  #chat .chat-title > * { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #chat .chat-title .hub-id, #chat .chat-head #admin-btn, #chat .chat-head #model-btn, #chat .chat-head #effort-btn, #chat .chat-head #fresh-btn { display: none; }
+  #chat #chat-project-actions button, #chat .chat-head #chat-more, #menu-btn { height: 36px; }
+  #chat #chat-project-actions button { padding: 0 12px; font-size: 13px; }
+  #chat .chat-head #chat-more, #menu-btn { display: flex; align-items: center; justify-content: center; width: 40px; padding: 0; font-size: 0; flex: none; }
+  #menu-btn { top: 14px; }
+  #menu-btn::before { content: ""; width: 18px; height: 2px; background: var(--accent); box-shadow: 0 -6px var(--accent), 0 6px var(--accent); }
+  #chat .chat-head #chat-more::before { content: ""; width: 4px; height: 4px; border-radius: 2px; background: var(--accent); box-shadow: 0 -7px var(--accent), 0 7px var(--accent); }
+  dialog.ph-modal { max-width: 480px; }
+}
+/* 深色的卡片外框（手機與電腦共用；放在最後才蓋得過） */
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .ph-card:not(.unread, .active, :hover) { border-color: #49454f; } }
+:root[data-theme="dark"] .ph-card:not(.unread, .active, :hover) { border-color: #49454f; }

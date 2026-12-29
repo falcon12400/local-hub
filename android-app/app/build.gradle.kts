@@ -20,8 +20,8 @@ android {
         applicationId = "com.localhub.app"
         minSdk = 30
         targetSdk = 37
-        versionCode = 127
-        versionName = "0.28.25"
+        versionCode = 132
+        versionName = "0.28.30"
     }
 
     buildTypes {
@@ -50,11 +50,9 @@ dependencies {
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.ui)
     implementation(libs.compose.material3)
-    implementation(libs.compose.ui.tooling.preview)
     implementation(libs.activity.compose)
     implementation(libs.lifecycle.viewmodel.compose)
     implementation(libs.lifecycle.runtime.compose)
-    implementation(libs.code.scanner)
 
     testImplementation(libs.junit)
     testImplementation(libs.org.json)

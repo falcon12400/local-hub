@@ -131,7 +131,18 @@ data class Downloaded(val uri: android.net.Uri, val name: String)
 data class DownloadEntry(val uri: String, val name: String, val at: Long, val exists: Boolean = true)
 
 /** A registered platform, deliberately excluding its token from Compose state. */
+/** App 更新頁：source＝host｜github，channel＝official｜test｜custom */
+data class AppUpdateUi(val source: String = "host", val channel: String = "official", val text: String = "", val canInstall: Boolean = false, val progress: Float? = null, val busy: Boolean = false)
+/** 主機伺服器更新頁 */
+data class HostUpdateUi(val current: String? = null, val available: Boolean = false, val runningTest: String? = null, val testRef: String? = null, val text: String = "")
+
 data class ServerEntry(val serverId: String, val name: String, val baseUrl: String, val active: Boolean, val status: String = "unknown")
+
+/** Shown before an app-link can create or update a device pairing. */
+data class PairLinkConfirmation(
+    val pairing: Logic.PairingInput,
+    val changesExistingUrl: Boolean,
+)
 
 private data class ServerCache(
     val conversations: List<Conversation>, val groupOrder: List<String>, val memory: MemoryWarning?,
@@ -144,6 +155,7 @@ data class UiState(
     val downloads: List<DownloadEntry>? = null,
     val pairing: SecureStore.Pairing? = null,
     val servers: List<ServerEntry> = emptyList(),
+    val pairLinkConfirmation: PairLinkConfirmation? = null,
     val serverPickerOpen: Boolean = false,
     val addingServer: Boolean = false,
     val conversations: List<Conversation> = emptyList(),
@@ -179,14 +191,14 @@ data class UiState(
     /** A question remains visible and disabled until its answer request has a definite result. */
     val answeringQuestions: Set<Long> = emptySet(),
     val dialogs: Map<String, ConversationDialog> = emptyMap(),
+    /** Read-only structured context, only present on platforms which support /summary. */
+    val contextSummaries: Map<String, ConversationContextSummary> = emptyMap(),
     val pending: List<Pending> = emptyList(),
     val banner: String? = null,
     val busy: Boolean = false,
     val update: UpdateUi = UpdateUi(),
-    /** 平台上的分支測試版；沒有就是 null。 */
-    val testBuild: UpdateInfo? = null,
-    val channelText: String = "",
-    val channelBusy: Boolean = false,
+    val appUpdateUi: AppUpdateUi = AppUpdateUi(),
+    val hostUpdateUi: HostUpdateUi = HostUpdateUi(),
     /** 手機替電腦網頁簽發的一次性配對碼；不寫入磁碟。 */
     val computerPairingCode: HubApi.ComputerPairingCode? = null,
     val computerPairingCodeBusy: Boolean = false,
@@ -211,6 +223,7 @@ data class UiState(
     val maintenanceBusy: Boolean = false,
     /** 常用網頁（☰ 選單） */
     val links: List<HubLink> = emptyList(),
+    val steward: String? = null,
     /** GitHub 上的新版版號；null＝沒有（☰ 目錄的小泡泡） */
     val platformUpdate: String? = null,
     /** 設定頁（不常用的功能） */
@@ -364,7 +377,7 @@ class HubViewModel(app: Application, private val savedState: SavedStateHandle) :
     fun removeServer(serverId: String) {
         val wasActive = serverId == activeServerId()
         store.remove(serverId); serverCaches.remove(serverId)
-        if (wasActive) store.load()?.let { selectServer(it.serverId) } ?: _state.update { UiState(banner = "已移除平台；掃描 QR 可重新配對") }
+        if (wasActive) store.load()?.let { selectServer(it.serverId) } ?: _state.update { UiState(banner = "已移除平台；可用電腦設定頁的配對 QR 或手動輸入配對碼重新配對") }
         else syncServers()
     }
 
@@ -520,10 +533,10 @@ class HubViewModel(app: Application, private val savedState: SavedStateHandle) :
         val a = api() ?: return
         if (autoReportUploadJob?.isActive == true || synchronized(autoReportLock) { autoNetworkReports.isEmpty() }) return
         autoReportUploadJob = viewModelScope.launch {
-            while (true) {
-                val report = synchronized(autoReportLock) { autoNetworkReports.firstOrNull() } ?: break
+            for (report in synchronized(autoReportLock) { autoNetworkReports.toList() }) {
+                val toDeveloper = report.category.startsWith("dev-")
                 try {
-                    io { a.reportDiagnostics(JSONObject(report.payload)) }
+                    io { if (toDeveloper) a.sendFeedback(JSONObject(report.payload)) else a.reportDiagnostics(JSONObject(report.payload)) }
                     synchronized(autoReportLock) {
                         autoNetworkReports = AutoNetworkReportQueue.afterUpload(autoNetworkReports, report.id, success = true).toMutableList()
                         persistAutoNetworkReports()
@@ -532,7 +545,7 @@ class HubViewModel(app: Application, private val savedState: SavedStateHandle) :
                     traceDiagnostic("auto-network-report-uploaded", "category=${report.category}")
                 } catch (e: Throwable) {
                     traceDiagnostic("auto-network-report-retained", e.javaClass.simpleName)
-                    break
+                    if (!toDeveloper) break
                 }
             }
         }
@@ -1200,13 +1213,49 @@ class HubViewModel(app: Application, private val savedState: SavedStateHandle) :
         }
     }
 
+    private fun recentEvents(sinceMs: Long) = JSONArray().apply {
+        synchronized(diagnosticEvents) { diagnosticEvents.filter { it.atMs >= sinceMs } }.takeLast(80)
+            .forEach { put(JSONObject().put("atMs", it.atMs).put("event", it.event).put("detail", it.detail)) }
+    }
+
+    /** 寄給開發者。送不出去就先記在手機（含當時的時間與手機紀錄），之後連上再請平台送，平台附的是當時那段紀錄。 */
+    fun sendFeedback(text: String, attach: Boolean) {
+        val now = System.currentTimeMillis()
+        val body = JSONObject().put("text", text.ifBlank { "（沒有填說明）" }).put("atMs", now).put("attach", attach)
+        if (attach) body.put("events", recentEvents(now - 10 * 60_000L))
+        _state.update { it.copy(banner = "正在送出回報…") }
+        viewModelScope.launch {
+            val a = api()
+            val sent = a != null && runCatching { io { a.sendFeedback(body) } }.isSuccess
+            if (!sent) {
+                synchronized(autoReportLock) {
+                    autoNetworkReports = AutoNetworkReportQueue.enqueue(autoNetworkReports, AutoNetworkReport(UUID.randomUUID().toString(), now, "dev-$now", body.toString())).toMutableList()
+                    persistAutoNetworkReports()
+                }
+                refreshAutoNetworkReportState()
+            }
+            _state.update { it.copy(banner = if (sent) "已送出，謝謝回報" else "現在送不出去，已記在手機，之後連上會請平台送出") }
+        }
+    }
+
+    /** 送出前讓使用者看到會附什麼。 */
+    suspend fun feedbackPreview(): String {
+        val now = System.currentTimeMillis()
+        val events = recentEvents(now - 10 * 60_000L)
+        val phone = (0 until events.length()).joinToString("\n") { i -> events.getJSONObject(i).let { "${it.optString("event")} ${it.optString("detail")}" } }
+        val platform = api()?.let { a -> runCatching { io { a.feedbackPreview(now) } }.getOrNull() }
+        return "【電腦平台紀錄】\n" + (platform ?: "現在讀不到；送出時由平台附上當時那段。") +
+            "\n\n【手機紀錄】（送出前平台會拿掉網址、對話代號、路徑和中文）\n" + phone.ifBlank { "（最近 10 分鐘沒有紀錄）" }
+    }
+
     /** 使用者主動回報問題時才上傳；報告內容由平台再次白名單過濾。 */
-    fun uploadDiagnosticsReport(conversationId: String? = null, userNote: String? = null) {
+    fun uploadDiagnosticsReport(conversationId: String? = null, userNote: String? = null, attachLog: Boolean = true) {
         val a = api() ?: return
         if (_state.value.diagnostics.uploading) return
         traceDiagnostic("diagnostics-upload-requested", if (conversationId == null) "manual" else "conversation")
         _state.update { it.copy(diagnostics = it.diagnostics.copy(uploading = true, uploadText = null), banner = if (conversationId != null) "正在送出 Log…" else it.banner) }
         viewModelScope.launch {
+            var report: String? = null
             try {
                 val s = _state.value
                 val body = JSONObject()
@@ -1225,13 +1274,32 @@ class HubViewModel(app: Application, private val savedState: SavedStateHandle) :
                         put("checks", JSONArray().apply { s.diagnostics.autoTest.checks.forEach { put(JSONObject().put("name", it.name).put("status", it.status.name).put("detail", it.detail)) } })
                     })
                     .put("events", JSONArray().apply { synchronized(diagnosticEvents) { diagnosticEvents.forEach { put(JSONObject().put("atMs", it.atMs).put("event", it.event).put("detail", it.detail)) } } })
+                // 「回報問題」只附最近 10 分鐘；取消勾選就只送文字和版本
+                val since = System.currentTimeMillis() - 10 * 60_000L
+                if (userNote != null && conversationId == null) {
+                    val all = body.getJSONArray("events")
+                    body.put("events", JSONArray().apply { if (attachLog) for (i in 0 until all.length()) all.getJSONObject(i).let { if (it.optLong("atMs") >= since) put(it) } })
+                    if (!attachLog) { body.put("checks", JSONArray()); body.remove("automaticConnectionTest") }
+                }
+                report = body.toString()
                 val id = io { a.reportDiagnostics(body) }
                 traceDiagnostic("diagnostics-uploaded", id)
-                if (conversationId != null) _state.update { it.copy(banner = "Log 已送出：$id") }
+                if (conversationId != null || userNote != null) _state.update { it.copy(banner = "回報已傳到你的電腦：$id") }
                 _state.update { it.copy(diagnostics = it.diagnostics.copy(uploading = false, uploadText = "已傳給平台（$id）")) }
             } catch (e: Throwable) {
                 traceDiagnostic("diagnostics-upload-failed", e.message ?: e.javaClass.simpleName)
-                if (conversationId != null) _state.update { it.copy(banner = "Log 送出失敗：${e.message ?: e.javaClass.simpleName}") }
+                // 連不上就先存手機，連上後和自動回報一起補送
+                val payload = report
+                val queued = userNote != null && payload != null && payload.toByteArray(Charsets.UTF_8).size <= AutoNetworkReportQueue.MAX_PAYLOAD_BYTES
+                if (queued) {
+                    val now = System.currentTimeMillis()
+                    synchronized(autoReportLock) {
+                        autoNetworkReports = AutoNetworkReportQueue.enqueue(autoNetworkReports, AutoNetworkReport(UUID.randomUUID().toString(), now, "manual-$now", payload!!)).toMutableList()
+                        persistAutoNetworkReports()
+                    }
+                    refreshAutoNetworkReportState()
+                }
+                if (conversationId != null || userNote != null) _state.update { it.copy(banner = if (queued) "現在送不出去，已先存在手機，連上後自動補送" else "回報送出失敗，連上後請再按一次：${e.message ?: e.javaClass.simpleName}") }
                 _state.update { it.copy(diagnostics = it.diagnostics.copy(uploading = false, uploadText = "傳送失敗：${e.message ?: e.javaClass.simpleName}")) }
             }
         }
@@ -1246,9 +1314,43 @@ class HubViewModel(app: Application, private val savedState: SavedStateHandle) :
     fun dismissBanner() = _state.update { it.copy(banner = null) }
 
     // ---- 配對 ----
+    /** Receives a camera-app link, but deliberately waits for the person's confirmation. */
+    fun receivePairLink(rawLink: String) {
+        val link = Logic.parsePairLink(rawLink)
+        if (link == null) {
+            _state.update { it.copy(banner = "配對連結格式不正確，請用電腦設定頁重新掃描，或手動輸入配對碼") }
+            return
+        }
+        val pairing = link.pairing
+        val existing = store.servers().firstOrNull { it.serverId == pairing.serverId }
+        _state.update {
+            it.copy(
+                serverPickerOpen = false,
+                addingServer = false,
+                pairLinkConfirmation = PairLinkConfirmation(
+                    pairing = pairing,
+                    changesExistingUrl = existing != null && existing.baseUrl.trimEnd('/') != pairing.baseUrl!!.trimEnd('/'),
+                ),
+                banner = null,
+            )
+        }
+    }
+
+    fun dismissPairLinkConfirmation() = _state.update { it.copy(pairLinkConfirmation = null) }
+
+    fun confirmPairLink() {
+        val confirmation = _state.value.pairLinkConfirmation ?: return
+        _state.update { it.copy(pairLinkConfirmation = null) }
+        pairParsed(confirmation.pairing, confirmation.pairing.baseUrl.orEmpty())
+    }
+
     fun pair(baseUrlInput: String, codeInput: String) {
         val parsed = Logic.parsePairing(codeInput)
         if (parsed == null) { _state.update { it.copy(banner = "配對碼格式不對（8 碼，例如 ABCD-EFGH）") }; return }
+        pairParsed(parsed, baseUrlInput)
+    }
+
+    private fun pairParsed(parsed: Logic.PairingInput, baseUrlInput: String) {
         val baseUrl = (parsed.baseUrl ?: baseUrlInput).trim().trimEnd('/')
         if (!Logic.validBaseUrl(baseUrl)) { _state.update { it.copy(banner = "網址要以 https:// 開頭") }; return }
         _state.update { it.copy(busy = true) }
@@ -1318,6 +1420,8 @@ class HubViewModel(app: Application, private val savedState: SavedStateHandle) :
                     s.copy(conversations = r.items, groupOrder = r.groups, memory = r.memory, messages = if (stale.isEmpty()) s.messages else s.messages - stale)
                 }
                 noteTransportSuccess()
+                // 查不到就沿用上一次的值；舊平台沒有這個接口時保持 null。
+                runCatching { io { a.steward() } }.onSuccess { id -> _state.update { it.copy(steward = id) } }
             } catch (e: Throwable) { noteTransportFailure(e); fail(e) }
             finally { conversationsRefreshJob = null }
         }
@@ -1557,7 +1661,7 @@ class HubViewModel(app: Application, private val savedState: SavedStateHandle) :
             try {
                 val d = io { a.dialog(convId) }
                 _state.update { state ->
-                    state.copy(dialogs = if (d.isActionableConfirmation()) state.dialogs + (convId to d) else state.dialogs - convId)
+                    state.copy(dialogs = if (d.isActionableConfirmation() || d.recentSnapshot != null) state.dialogs + (convId to d) else state.dialogs - convId)
                 }
             }
             catch (e: Throwable) { _state.update { it.copy(banner = "讀不到對話框：${e.message}") } }
@@ -1569,11 +1673,12 @@ class HubViewModel(app: Application, private val savedState: SavedStateHandle) :
             try {
                 val d = io { a.confirmDialog(convId, option) }
                 _state.update { state ->
-                    val keepDialog = d.isActionableConfirmation()
+                    val actionable = d.isActionableConfirmation()
+                    val keepDialog = actionable || d.recentSnapshot != null
                     state.copy(
                         dialogs = if (keepDialog) state.dialogs + (convId to d) else state.dialogs - convId,
                         banner = when {
-                            d.pressed && !keepDialog -> "已代選，對話繼續執行"
+                            d.pressed && !actionable -> "已代選，對話繼續執行"
                             d.pressed -> "已代選「${option.n}. ${option.text}」"
                             else -> "平台沒有按下選項"
                         },
@@ -1633,9 +1738,26 @@ class HubViewModel(app: Application, private val savedState: SavedStateHandle) :
     private fun activateConversation(convId: String) {
         loadCachedThenNewer(convId)
         loadQuestions(convId)
+        loadContextSummary(convId)
         markConversationNotificationsRead(convId)
         // 專案可能在 App 開著時由其他對話／網頁新建；更新後 ⋮ 的目前工作才會完整。
         refreshProjects()
+    }
+
+    private fun loadContextSummary(convId: String) {
+        val a = api() ?: return
+        viewModelScope.launch {
+            try {
+                val summary = io { a.contextSummary(convId).summary }
+                _state.update { state ->
+                    val next = if (summary?.hasVisibleContent == true) state.contextSummaries + (convId to summary)
+                    else state.contextSummaries - convId
+                    state.copy(contextSummaries = next)
+                }
+            } catch (_: Throwable) {
+                // /summary is optional: older platforms remain fully usable.
+            }
+        }
     }
 
     /** Disk is read before the network page so opening a known conversation is immediate when offline. */
@@ -1791,17 +1913,17 @@ class HubViewModel(app: Application, private val savedState: SavedStateHandle) :
     }
 
     // ---- 傳訊 ----
-    fun send(convId: String, text: String) {
+    fun send(convId: String, text: String, withDraftFiles: Boolean = true) {
         if (_state.value.maintenance != null) {
             _state.update { it.copy(banner = "平台維修中，草稿已保留；恢復後再送出") }
             return
         }
         val t = text.trim()
-        val files = _state.value.drafts[convId].orEmpty()
+        val files = if (withDraftFiles) _state.value.drafts[convId].orEmpty() else emptyList()
         if (t.isEmpty() && files.isEmpty()) return
         if (t.length > 4000) { _state.update { it.copy(banner = "訊息最多 4000 字") }; return }
         val p = Pending(clientMessageId = UUID.randomUUID().toString(), convId = convId, text = t, messageId = null, state = "local", error = null, attachments = files)
-        _state.update { it.copy(pending = it.pending + p, drafts = it.drafts - convId) }
+        _state.update { it.copy(pending = it.pending + p, drafts = if (withDraftFiles) it.drafts - convId else it.drafts) }
         persistOutbox()
         submit(p)
     }
@@ -2174,7 +2296,7 @@ class HubViewModel(app: Application, private val savedState: SavedStateHandle) :
                     newer -> "有新版 ${info.versionName}（約 ${info.size / 1_048_576} MB）" + (if (info.notes.isNotBlank()) "：${info.notes}" else "")
                     else -> "已經是最新版"
                 }
-                _state.update { it.copy(update = UpdateUi(info = if (newer) info else null, text = text), banner = if (silent && newer) "有新版 ${info!!.versionName}，按右上角 ☰ →「設定」→「下載並安裝」" else it.banner) }
+                _state.update { it.copy(update = UpdateUi(info = if (newer) info else null, text = text), banner = if (silent && newer) "有新版 ${info!!.versionName}，到右上角 ☰ →「更新與修復」" else it.banner) }
             } catch (e: Throwable) {
                 if (silent) _state.update { it.copy(update = it.update.copy(busy = false)) }
                 else _state.update { it.copy(update = it.update.copy(busy = false, text = "檢查失敗：${e.message}")) }
@@ -2182,29 +2304,85 @@ class HubViewModel(app: Application, private val savedState: SavedStateHandle) :
         }
     }
 
-    fun refreshTestBuild() {
-        val a = api() ?: return
-        viewModelScope.launch { runCatching { io { a.appUpdate(test = true) } }.onSuccess { info -> _state.update { it.copy(testBuild = info, channelText = "") } } }
+    private val updatePrefs by lazy { getApplication<Application>().getSharedPreferences("update", android.content.Context.MODE_PRIVATE) }
+
+    /** 依選好的來源與版本找安裝檔；回傳版本資訊與 GitHub 下載網址（從主機下載時網址是 null）。 */
+    private suspend fun findApp(source: String, channel: String): Pair<UpdateInfo, String?>? = io {
+        if (source == "github") GithubReleases.find(channel == "test")?.let { it.first to (it.second as String?) }
+        else api()?.appUpdate(channel.takeIf { it != "official" })?.let { it to null }
     }
 
-    /** 換成測試版或換回正式版。兩邊 versionCode 相同時 Android 允許直接覆蓋，配對和設定保留。 */
-    fun switchChannel(test: Boolean) {
-        val p = _state.value.pairing ?: return
-        if (_state.value.channelBusy || _state.value.update.busy) return
+    private fun appUi(change: (AppUpdateUi) -> AppUpdateUi) = _state.update { it.copy(appUpdateUi = change(it.appUpdateUi)) }
+
+    fun pickUpdateSource(source: String) {
+        val channel = _state.value.appUpdateUi.channel.let { if (source == "github" && it == "custom") "official" else it }
+        updatePrefs.edit().putString("source", source).putString("channel", channel).apply()
+        checkAppUpdate()
+    }
+
+    fun pickUpdateChannel(channel: String) { updatePrefs.edit().putString("channel", channel).apply(); checkAppUpdate() }
+
+    fun checkAppUpdate() {
+        if (_state.value.appUpdateUi.busy) return
+        val source = updatePrefs.getString("source", "host")!!
+        val channel = updatePrefs.getString("channel", if (BuildConfig.VERSION_NAME.contains("-test.")) "test" else "official")!!
         val app = getApplication<Application>()
-        fun say(text: String, busy: Boolean) = _state.update { it.copy(channelText = text, channelBusy = busy) }
+        appUi { AppUpdateUi(source, channel, "檢查中…") }
+        viewModelScope.launch {
+            val result = runCatching { findApp(source, channel).let { found -> found to (found != null && io { Updater.isInstalled(app, found.first) }) } }
+            appUi { ui ->
+                if (ui.source != source || ui.channel != channel) return@appUi ui
+                result.fold({ (found, same) ->
+                    val info = found?.first
+                    when {
+                        info == null -> ui.copy(text = "這裡目前沒有這種版本")
+                        same -> ui.copy(text = "已經是最新版")
+                        info.versionCode < BuildConfig.VERSION_CODE -> ui.copy(text = "這裡的版本比手機上的舊，不能直接安裝")
+                        else -> ui.copy(canInstall = true, text = "可以安裝 ${info.versionName.substringBefore("-test.")}" + (if (info.notes.isNotBlank()) "：${info.notes}" else ""))
+                    }
+                }, { e -> ui.copy(text = "檢查失敗：${e.message}") })
+            }
+        }
+    }
+
+    /** 換正式／測試版也走這裡；versionCode 相同時 Android 允許直接覆蓋，配對和設定保留。 */
+    fun installApp() {
+        val p = _state.value.pairing ?: return
+        val ui = _state.value.appUpdateUi
+        if (ui.busy) return
+        val app = getApplication<Application>()
+        appUi { it.copy(busy = true, text = "下載中…", progress = 0f) }
         viewModelScope.launch {
             try {
-                say("確認版本…", true)
-                val info = io { HubApi(p.baseUrl, p.token).appUpdate(test) }
-                if (info == null) { say(if (test) "目前沒有測試版" else "平台上沒有正式版", false); return@launch }
-                if (info.versionCode < BuildConfig.VERSION_CODE) { say("這個版本比目前的舊，Android 不允許安裝，要在電腦重新打包", false); return@launch }
+                val found = findApp(ui.source, ui.channel) ?: run { appUi { it.copy(busy = false, progress = null, canInstall = false, text = "這裡目前沒有這種版本") }; return@launch }
                 val file = Updater.file(app)
-                io { Updater.download(p.baseUrl, p.token, info, file, test) { got, total -> say("下載中 ${if (total > 0) got * 100 / total else 0}%", true) } }
-                if (!Updater.ensureInstallAllowed(app)) { say("請在剛打開的設定頁允許「安裝不明應用程式」，回來再按一次", false); return@launch }
+                io { Updater.download(p.baseUrl, p.token, found.first, file, ui.channel.takeIf { it != "official" }, found.second) { got, total -> appUi { it.copy(progress = if (total > 0) got.toFloat() / total else null) } } }
+                if (!Updater.ensureInstallAllowed(app)) { appUi { it.copy(busy = false, progress = null, text = "請在剛打開的設定頁允許「安裝不明應用程式」，回來再按一次") }; return@launch }
                 Updater.install(app, file)
-                say("請在系統畫面按「更新」", false)
-            } catch (e: Throwable) { say("切換失敗：${e.message}", false) }
+                appUi { it.copy(busy = false, progress = null, text = "請在系統畫面按「更新」") }
+            } catch (e: Throwable) { appUi { it.copy(busy = false, progress = null, text = "更新失敗：${e.message}") } }
+        }
+    }
+
+    fun checkHostUpdate() {
+        val a = api() ?: return
+        refreshPlatform()
+        viewModelScope.launch {
+            // 主機第一次查 GitHub 是背景進行的，還沒有結果就過幾秒自動再問
+            for (attempt in 0 until 4) {
+                val host = runCatching { io { a.hostUpdate() } }.getOrNull() ?: return@launch
+                _state.update { it.copy(hostUpdateUi = host) }
+                if (host.current != null || host.runningTest != null) return@launch
+                delay(4_000)
+            }
+        }
+    }
+
+    fun pickHostTest(test: Boolean) {
+        val a = api() ?: return
+        viewModelScope.launch {
+            val ok = runCatching { io { a.platformTest(test) } }.isSuccess
+            _state.update { it.copy(hostUpdateUi = it.hostUpdateUi.copy(text = if (ok) "已請主機換版，等各對話告一段落後重啟" else "換版失敗，這台主機可能還不支援")) }
         }
     }
 

@@ -6,7 +6,7 @@ import path from "node:path";
 export const flatten = (n) => (n ? [n, ...(n.children ?? []).flatMap(flatten)] : []);
 const norm = (x) => String(x ?? "").replace(/\s+/g, " ").trim();
 
-export const STEP_ACTIONS = new Set(["open", "navigate", "snapshot", "screenshot", "click", "clickAt", "hover", "drag", "fill", "type", "press", "upload", "dialog", "wait", "close"]);
+export const STEP_ACTIONS = new Set(["open", "navigate", "snapshot", "screenshot", "click", "clickAt", "hover", "drag", "fill", "type", "press", "upload", "dialog", "wait", "close", "saveImages"]);
 const NEED_ELEMENT = new Set(["click", "hover", "drag", "fill", "upload"]);
 const hasTarget = (t) => Boolean(t && (t.name != null || t.nameContains || (t.role && t.nth)));
 

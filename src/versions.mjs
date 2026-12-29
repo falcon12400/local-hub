@@ -12,7 +12,6 @@ import { DatabaseSync } from "node:sqlite";
 
 const readJson = (f) => { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch { return null; } };
 // 比對內容時忽略換行格式（CRLF／LF）
-const sha = (f) => { try { return crypto.createHash("sha256").update(fs.readFileSync(f, "utf8").replace(/\r\n/g, "\n")).digest("hex"); } catch { return null; } };
 export const ID_RE = /^[0-9a-f]{7,40}$/;
 
 export function currentFile(home) { return path.join(home, "current.json"); }
@@ -32,9 +31,20 @@ export function writeCurrent(home, value) {
   fs.renameSync(tmp, f);
 }
 
+// 新版需要的套件是不是舊版的 node_modules 都已經有：只少不多、版本相同就可以共用
+export function lockCovered(newLock, haveLock) {
+  const norm = (s) => s.replace(/\r\n/g, "\n");
+  if (norm(newLock) === norm(haveLock)) return true;
+  let want, have;
+  try { want = JSON.parse(newLock).packages; have = JSON.parse(haveLock).packages; } catch { return false; }
+  if (!want || !have) return false;
+  return Object.entries(want).every(([k, v]) => !k || (have[k] && have[k].version === v.version && have[k].integrity === v.integrity));
+}
+
 // 從 git 倉庫的某個 commit 裝一版（開發版管道）。已經裝過就直接回傳。
-export function installFromGit({ home, repo, ref = "main", git = "git" }) {
+export function installFromGit({ home, repo, ref = "main", git = "git", skip = () => false }) {
   const id = execFileSync(git, ["-C", repo, "rev-parse", "--short=12", ref], { encoding: "utf8" }).trim();
+  if (skip(id)) return { id, skipped: true }; // 退回過的版本不必再解壓
   const dest = versionDir(home, id);
   if (fs.existsSync(path.join(dest, "src", "server.mjs"))) return { id, dir: dest, reused: true };
   const tmp = `${dest}.partial`;
@@ -46,26 +56,45 @@ export function installFromGit({ home, repo, ref = "main", git = "git" }) {
   // Windows 用系統內建的 tar（bsdtar）；Git 附的 GNU tar 會把「E:」當成遠端主機
   const tarExe = process.platform === "win32" ? path.join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe") : "tar";
   try { execFileSync(tarExe, ["-xf", tar, "-C", tmp]); } finally { fs.rmSync(tar, { force: true }); }
-  // 相依套件：鎖檔和開發版一樣才共用開發版的 node_modules（原生模組不重編）；不一樣就不裝，回報原因
-  const lockNew = sha(path.join(tmp, "package-lock.json")), lockRepo = sha(path.join(repo, "package-lock.json"));
-  if (lockNew !== lockRepo) { fs.rmSync(tmp, { recursive: true, force: true }); throw new Error("這一版的相依套件（package-lock.json）和開發版不同，需要先在開發版 npm ci，再裝這一版"); }
+  // 相依套件：開發版的 node_modules 涵蓋得了才共用（原生模組不重編）；多了新套件或版本不同就不裝，回報原因
+  const lockText = (dir) => { try { return fs.readFileSync(path.join(dir, "package-lock.json"), "utf8"); } catch { return ""; } };
+  if (!lockCovered(lockText(tmp), lockText(repo))) { fs.rmSync(tmp, { recursive: true, force: true }); throw new Error("這一版的相依套件（package-lock.json）有開發版沒裝的東西，需要先在開發版 npm ci，再裝這一版"); }
   if (fs.existsSync(path.join(repo, "node_modules"))) fs.symlinkSync(path.join(repo, "node_modules"), path.join(tmp, "node_modules"), "junction");
   fs.renameSync(tmp, dest);
   return { id, dir: dest, reused: false };
 }
 
-// 換版前備份資料庫（VACUUM INTO 得到一致的副本，不必停平台）；只留最近 keep 份
+// 換版前備份資料庫（VACUUM INTO 得到一致的副本，不必停平台）和 data/ 的設定 JSON；只留最近 keep 份。
+// 只備不自動還原：自動蓋回可能把已撤銷的裝置、停用的外掛又打開
 export function backupDatabases(dataDir, { keep = 3, now = new Date() } = {}) {
   const dir = path.join(dataDir, "backups", now.toISOString().replace(/[:.]/g, "-"));
   fs.mkdirSync(dir, { recursive: true });
   const files = fs.readdirSync(dataDir).filter((n) => n.endsWith(".sqlite"));
-  for (const n of files) {
-    const db = new DatabaseSync(path.join(dataDir, n), { readOnly: true });
-    try { db.exec(`VACUUM INTO '${path.join(dir, n).replace(/'/g, "''")}'`); } finally { db.close(); }
+  try {
+    for (const n of files) {
+      const db = new DatabaseSync(path.join(dataDir, n), { readOnly: true });
+      try { db.exec(`VACUUM INTO '${path.join(dir, n).replace(/'/g, "''")}'`); } finally { db.close(); }
+    }
+    for (const e of fs.readdirSync(dataDir, { withFileTypes: true })) if (e.isFile() && e.name.endsWith(".json")) { fs.copyFileSync(path.join(dataDir, e.name), path.join(dir, e.name)); files.push(e.name); }
+  } catch (error) {
+    fs.rmSync(dir, { recursive: true, force: true }); // 半套備份不能擠掉完整的舊備份
+    throw error;
   }
   const all = fs.readdirSync(path.join(dataDir, "backups")).sort();
   for (const old of all.slice(0, Math.max(0, all.length - keep))) fs.rmSync(path.join(dataDir, "backups", old), { recursive: true, force: true });
   return { dir, files };
+}
+
+// 壞版清單（S0）：退回過的版本記下來，之後的重啟不再裝回去。修好後會是新的 id／tag；要強制再試就刪掉 versions/bad.json 裡那一筆。
+const badFile = (home) => path.join(home, "versions", "bad.json");
+export function badVersions(home) { const l = readJson(badFile(home)); return Array.isArray(l) ? l : []; }
+export const isBadVersion = (home, id) => badVersions(home).some((x) => x.id === id);
+export function markBadVersion(home, id, now = new Date(), reason = "換版後健康檢查沒過") {
+  if (isBadVersion(home, id)) return;
+  fs.mkdirSync(path.join(home, "versions"), { recursive: true });
+  const f = badFile(home), tmp = `${f}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify([...badVersions(home), { id, at: now.toISOString(), reason }].slice(-20), null, 2));
+  fs.renameSync(tmp, f);
 }
 
 // 換到 id：restart() 重啟平台，healthy() 回傳 true／false（要走真實路徑）。不健康就退回上一版。
@@ -81,6 +110,8 @@ export async function switchTo({ home, id, source = "dev", restart, healthy, log
   else fs.rmSync(currentFile(home), { force: true });
   await restart();
   const back = await healthy();
+  // 舊版起得來才能確定是新版的問題；兩邊都起不來（例如磁碟太忙）就不記
+  if (back) markBadVersion(home, id);
   log({ phase: back ? "rolled-back" : "rollback-unhealthy", id: prev });
   return { ok: false, rolledBack: true, id: prev, failed: id, recovered: back };
 }

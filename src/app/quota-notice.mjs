@@ -18,10 +18,15 @@ export function codexExhausted(limits, now = Date.now()) {
 export function claudeExhausted(quota, now = Date.now()) {
   return latest([quota?.fiveHour, quota?.weekly].filter((w) => w && w.usedPercent >= 100 && notYetReset(w.resetsAt, now)));
 }
+// 讀數是否完整：有 Gemini 組、每個視窗都讀到百分比。不完整時不能拿來判斷「已恢復」。
+export function agyQuotaReadable(quota) {
+  const groups = quota?.groups || [];
+  return groups.some((g) => /GEMINI/i.test(g.id)) && groups.every((g) => [g.fiveHour, g.weekly].every((w) => !w || w.remainingPercent != null));
+}
 export function agyExhausted(quota, model, now = Date.now()) {
   const family = /claude|gpt/i.test(model || "") ? /CLAUDE/i : /GEMINI/i;
   const g = (quota?.groups || []).find((x) => family.test(x.id));
-  return g ? latest([g.fiveHour, g.weekly].filter((w) => w && w.remainingPercent === 0 && notYetReset(w.resetsAt, now))) : null;
+  return g ? latest([g.fiveHour, g.weekly].filter((w) => w && (w.remainingPercent === 0 || (w.remainingPercent < 1 && w.resetsAt)) && notYetReset(w.resetsAt, now))) : null;
 }
 
 export function createQuotaNotice({ codexLimits, claudeQuota, agyQuota, agyModelOf = () => null, timeoutMs = 8000, now = () => Date.now() }) {

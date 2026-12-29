@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { parseUsage } from "../src/agy/quota.mjs";
+import { agyExhausted } from "../src/app/quota-notice.mjs";
 
 const SCREEN = [
   "└ Models & Quota",
@@ -85,4 +86,17 @@ test("臨時推論對話的標題前綴可辨識", async () => {
   const { EPHEMERAL_TITLE } = await import("../src/agy/adapter.mjs");
   assert.ok(EPHEMERAL_TITLE.test("你是 local-hub 的一次性無狀態推論工作者。請……"));
   assert.ok(!EPHEMERAL_TITLE.test("幫我看一下範例網站"));
+});
+
+test("畫面重畫的殘字不蓋掉已讀到的百分比", () => {
+  const r = parseUsage(["GEMINI MODELS", "  Five Hour Limit Remaining", "    [█] 0.00%", "    Refreshes in 43m", ".48%            39%", "CLAUDE AND GPT MODELS", "  Five Hour Limit Remaining", "    [█] 100.00%", "    Quota available", ".48%            39%"].join("\n"), 0);
+  assert.deepEqual(r.groups.map((g) => g.fiveHour.remainingPercent), [0, 100]);
+});
+
+test("剩不到 1% 且在等恢復算用完；沒有恢復時間的小數殘字不算；重畫的第二份不收", () => {
+  const block = (five, tail) => ["GEMINI MODELS", "  Weekly Limit Remaining", "    [█] 50%", "    Refreshes in 2d", "  Five Hour Limit Remaining", `    [█] ${five}%`, `    ${tail}`];
+  const r = parseUsage([...block("0.22", "Refreshes in 34m"), ...block("100", "Quota available")].join("\n"), 0);
+  assert.equal(r.groups.length, 1);
+  assert.ok(agyExhausted(r, "gemini", 0));
+  assert.equal(agyExhausted(parseUsage(block("0.56", "Quota available").join("\n"), 0), "gemini", 0), null);
 });

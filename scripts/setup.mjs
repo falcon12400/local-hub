@@ -13,6 +13,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { WIN, claudeHomeDir, codexHomeDir, findClaudeSync, findCodexUnix, agyExePath, workRoot } from "../src/platform.mjs";
 import { homePaths } from "../src/paths.mjs";
+import { githubRepoOf } from "../src/versions.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SKILLS = ["local-hub-messaging", "ask-user-decision", "clickable-links"];
@@ -249,6 +250,17 @@ function openTerminal(exe, args, { cwd = ROOT, root = ROOT, name } = {}) {
   detach("open", [file]);
 }
 
+// 設定頁的兩個 QR：下載 App（公開發布的最新版）與配對網址（手機相機掃了開網頁版）
+async function phoneQrs({ code, baseUrl }) {
+  const list = [];
+  const gh = githubRepoOf(homePaths(ROOT).home) || githubRepoOf(ROOT);
+  if (gh) list.push({ label: "① 還沒裝 App：掃這個下載", link: `https://github.com/${gh.owner}/${gh.name}/releases/latest/download/app.apk` });
+  if (baseUrl) list.push({ label: "② 配對（10 分鐘內）", link: `${baseUrl.replace(/\/+$/, "")}/web/#pair=${code}` });
+  const { default: QRCode } = await import("qrcode");
+  for (const q of list) q.svg = await QRCode.toString(q.link, { type: "svg", errorCorrectionLevel: "M", margin: 2 });
+  return list;
+}
+
 const ACTIONS = {
   "claude-login": () => { const exe = findClaudeSync(); if (!exe) return { ok: false, message: "找不到 Claude Code" }; openTerminal(exe, ["auth", "login"], { name: "claude-login" }); return { message: "已打開登入視窗，登入完回來按頁首的「檢查並帶我到下一項」。" }; },
   "codex-login": () => { const exe = codexExe(); if (!exe) return { ok: false, message: "找不到 Codex" }; openTerminal(exe, ["login"], { name: "codex-login" }); return { message: "已打開登入視窗，登入完回來按頁首的「檢查並帶我到下一項」。" }; },
@@ -278,10 +290,12 @@ const ACTIONS = {
     return { ok: false, message: url ? "Tailscale 要你先在網頁上啟用這個功能。打開下面網址啟用後，再按一次「開啟」。" : `沒有開成功：${r.text.slice(0, 300)}`, url };
   },
   "remote-off": () => { const ts = findTailscale(); if (ts) capture(ts, ["serve", `--https=${PORT}`, "off"]); return { message: "遠端連線已關閉", refresh: true }; },
-  "phone-code": () => {
+  "phone-code": async () => {
     const r = capture(process.execPath, [path.join(ROOT, "src", "cli.mjs"), "pair"]);
-    let code = null; try { code = JSON.parse(r.text).code; } catch {}
-    return code ? { code, message: "在手機輸入：", url: remoteState().url } : { ok: false, message: "拿不到配對碼" };
+    // r.text 會把 Node 的警告（stderr）接在後面，只取 JSON 那段
+    let p = null; try { p = JSON.parse(r.text.slice(r.text.indexOf("{"), r.text.lastIndexOf("}") + 1)); } catch {}
+    if (!p?.code) return { ok: false, message: "拿不到配對碼" };
+    return { code: p.code, message: "手機相機掃下面的 QR；也可以開網址後手打配對碼。", url: remoteState().url, qrs: await phoneQrs(p) };
   },
   "open-web": () => { const r = capture(process.execPath, [path.join(ROOT, "src", "cli.mjs"), "open"]); return r.ok ? { message: "已用瀏覽器打開平台" } : { ok: false, message: "打不開，請先完成「遠端連線」。" }; },
   "keep-awake-on": () => { writeFile(path.join(homePaths(ROOT).data, "keep-awake"), "on\n"); return { message: "已開啟。平台執行中且接著電源時，電腦不會自動睡眠。", refresh: true }; },
@@ -297,14 +311,18 @@ const ACTIONS = {
 
 export function doAction(name) {
   if (!Object.hasOwn(ACTIONS, name)) return { ok: false, message: "沒有這個動作" };
-  try { return { ok: true, ...ACTIONS[name]() }; } catch (e) { return { ok: false, message: e.message }; }
+  const fail = (e) => ({ ok: false, message: e.message });
+  try {
+    const r = ACTIONS[name](); // 只有要畫 QR 的動作是非同步
+    return r?.then ? r.then((x) => ({ ok: true, ...x }), fail) : { ok: true, ...r };
+  } catch (e) { return fail(e); }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   const args = process.argv.slice(2);
   const out = [];
   if (args[0] === "--status") out.push(JSON.stringify(status()));
-  else if (args[0] === "--do") out.push(JSON.stringify(doAction(args[1])));
+  else if (args[0] === "--do") out.push(JSON.stringify(await doAction(args[1])));
   else if (args.includes("--uninstall")) out.push(...uninstall());
   else {
     if (args.includes("--apply")) out.push(...applyConfig(), ...installSkills());
